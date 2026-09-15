@@ -114,6 +114,19 @@ def _merge_tokens(*values: Any) -> dict:
     return _normalize_tokens(merged)
 
 
+def _dedupe_provider_rows(providers: dict) -> dict:
+    suffix = ":deepseek"
+    return {
+        provider: value
+        for provider, value in providers.items()
+        if not (
+            isinstance(provider, str)
+            and provider.lower().endswith(suffix)
+            and providers.get(f"{provider[:-len(suffix)]}:zai") == value
+        )
+    }
+
+
 def _max_tokens(existing: Any, live: Any) -> dict:
     existing = _normalize_tokens(existing)
     live = _normalize_tokens(live)
@@ -382,7 +395,9 @@ def get_tokens() -> dict:
         for day, sources in rollup_days.items():
             if not isinstance(sources, dict):
                 continue
-            server = sources.get("server") if isinstance(sources.get("server"), dict) else {}
+            server = _dedupe_provider_rows(
+                sources.get("server") if isinstance(sources.get("server"), dict) else {}
+            )
             mac = sources.get("mac") if isinstance(sources.get("mac"), dict) else {}
             effective[day] = {
                 provider: _merge_tokens(server.get(provider), mac.get(provider))
