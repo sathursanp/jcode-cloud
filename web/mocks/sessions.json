@@ -1,0 +1,105 @@
+{
+  "sessions": [
+    {
+      "id": "session_squid_1789224347610",
+      "title": "Gateway parity review",
+      "working_dir": "/home/ubuntu/jcode-ui",
+      "status": "Active",
+      "alive": true,
+      "last_active_at": "2026-09-12T17:22:38Z",
+      "created_at": "2026-09-12T12:03:00Z",
+      "is_internal": false
+    },
+    {
+      "id": "session_maple_1789225802577",
+      "title": "API contract tests",
+      "working_dir": "/home/ubuntu/jcode-ui/api",
+      "status": "Closed",
+      "alive": false,
+      "last_active_at": "2026-09-12T17:16:47Z",
+      "created_at": "2026-09-12T11:43:00Z",
+      "is_internal": false
+    },
+    {
+      "id": "session_humpback_1789225752943",
+      "title": "Usage snapshot",
+      "working_dir": "/home/ubuntu/jcode",
+      "status": "Closed",
+      "alive": false,
+      "last_active_at": "2026-09-12T16:51:04Z",
+      "created_at": "2026-09-12T10:18:00Z",
+      "is_internal": false
+    },
+    {
+      "id": "session_herb_1789225726860",
+      "title": "Graph indexing",
+      "working_dir": "/home/ubuntu/jcode",
+      "status": "Closed",
+      "alive": false,
+      "last_active_at": "2026-09-12T15:42:11Z",
+      "created_at": "2026-09-12T09:56:00Z",
+      "is_internal": false
+    },
+    {
+      "id": "session_t-rex_1789225487650",
+      "title": "Frontend smoke test",
+      "working_dir": "/home/ubuntu/jcode-ui/web",
+      "status": "Closed",
+      "alive": false,
+      "last_active_at": "2026-09-12T14:28:56Z",
+      "created_at": "2026-09-12T09:20:00Z",
+      "is_internal": false
+    },
+    {
+      "id": "session_bear_1789223191331",
+      "title": "Docs pass",
+      "working_dir": "/home/ubuntu/jcode",
+      "status": "Closed",
+      "alive": false,
+      "last_active_at": "2026-09-12T13:09:42Z",
+      "created_at": "2026-09-12T08:45:00Z",
+      "is_internal": false
+    },
+    {
+      "id": "session_microbe_1789201808898",
+      "title": "Telemetry scan",
+      "working_dir": "/home/ubuntu/jcode",
+      "status": "Closed",
+      "alive": false,
+      "last_active_at": "2026-09-12T12:17:03Z",
+      "created_at": "2026-09-12T07:20:00Z",
+      "is_internal": false
+    },
+    {
+      "id": "session_otter_1789201245654",
+      "title": "Model routing notes",
+      "working_dir": "/home/ubuntu/jcode",
+      "status": "Closed",
+      "alive": false,
+      "last_active_at": "2026-09-12T11:44:23Z",
+      "created_at": "2026-09-12T06:57:00Z",
+      "is_internal": false
+    },
+    {
+      "id": "session_wren_1789199825044",
+      "title": "Release checklist",
+      "working_dir": "/home/ubuntu/jcode-ui",
+      "status": "Closed",
+      "alive": false,
+      "last_active_at": "2026-09-12T10:13:52Z",
+      "created_at": "2026-09-12T05:44:00Z",
+      "is_internal": false
+    },
+    {
+      "id": "session_fox_1789191015044",
+      "title": "Earlier control room run",
+      "working_dir": "/home/ubuntu/jcode",
+      "status": "Closed",
+      "alive": false,
+      "last_active_at": "2026-09-12T09:26:14Z",
+      "created_at": "2026-09-12T04:12:00Z",
+      "is_internal": false
+    }
+  ],
+  "counts": { "total": 29, "alive": 1 }
+}

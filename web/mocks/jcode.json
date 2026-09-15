@@ -1,0 +1,22 @@
+{
+  "nodes": [
+    { "id": "dashboard", "label": "dashboard", "file": "src/app/page.tsx", "degree": 7, "community": "web" },
+    { "id": "api", "label": "api", "file": "src/lib/api.ts", "degree": 6, "community": "web" },
+    { "id": "usage", "label": "usage", "file": "api/routes.py", "degree": 5, "community": "api" },
+    { "id": "gateway", "label": "gateway", "file": "jcode/gateway.py", "degree": 4, "community": "runtime" },
+    { "id": "sessions", "label": "sessions", "file": "api/sessions.py", "degree": 3, "community": "api" },
+    { "id": "graphs", "label": "graphs", "file": "web/src/components/graphs", "degree": 4, "community": "web" }
+  ],
+  "links": [
+    { "source": "dashboard", "target": "api" },
+    { "source": "api", "target": "usage" },
+    { "source": "api", "target": "sessions" },
+    { "source": "dashboard", "target": "gateway" },
+    { "source": "dashboard", "target": "graphs" },
+    { "source": "gateway", "target": "sessions" }
+  ],
+  "total_nodes": 38,
+  "total_links": 72,
+  "trimmed": true,
+  "built_at_commit": "v2-mock-20260912"
+}

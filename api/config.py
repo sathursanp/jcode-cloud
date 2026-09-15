@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+DEFAULT_RUNTIME_DIR = "/home/ubuntu/.jcode/run"
+
+
+@dataclass(frozen=True)
+class Settings:
+    jcode_bin: str = "/home/ubuntu/.local/bin/jcode"
+    user_home: str = ""
+    runtime_dir: str = DEFAULT_RUNTIME_DIR
+    token_file: str = "/home/ubuntu/.jcode/ui-token"
+    zai_env: str = "/home/ubuntu/.config/jcode/zai.env"
+    sessions_dir: str = "/home/ubuntu/.jcode/sessions"
+    active_pids_dir: str = "/home/ubuntu/.jcode/active_pids"
+    internal_pids_dir: str = "/home/ubuntu/.jcode/internal_pids"
+    focused_session_file: str = "/home/ubuntu/.jcode/last_focused_client_session"
+    sessions_db: str = "/home/ubuntu/.jcode/session-metadata-v1.sqlite3"
+    rollup_path: str = "/home/ubuntu/.jcode/usage-rollup.json"
+    mac_usage_path: str = "/home/ubuntu/.jcode/usage-mac.json"
+    provider_activity_path: str = "/home/ubuntu/.jcode/provider_activity.json"
+    graphs_dir: str = "/home/ubuntu/.jcode/graphs"
+    brain_dir: str = "/home/ubuntu/brain"
+    usage_ttl_secs: int = 20
+    usage_tz: str = "America/Toronto"
+    graph_nodes: int = 1200
+    gateway_ws: str = ""
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def load_settings() -> Settings:
+    return Settings(
+        jcode_bin=os.environ.get("JCODE_BIN", Settings.jcode_bin),
+        user_home=os.environ.get("JCODE_USER_HOME", Settings.user_home),
+        runtime_dir=os.environ.get("JCODE_RUNTIME_DIR", DEFAULT_RUNTIME_DIR),
+        token_file=os.environ.get("JCODE_UI_TOKEN_FILE", Settings.token_file),
+        zai_env=os.environ.get("JCODE_ZAI_ENV", Settings.zai_env),
+        sessions_dir=os.environ.get("JCODE_SESSIONS_DIR", Settings.sessions_dir),
+        active_pids_dir=os.environ.get("JCODE_ACTIVE_PIDS", Settings.active_pids_dir),
+        internal_pids_dir=os.environ.get("JCODE_INTERNAL_PIDS", Settings.internal_pids_dir),
+        focused_session_file=os.environ.get(
+            "JCODE_FOCUSED_SESSION", Settings.focused_session_file
+        ),
+        sessions_db=os.environ.get("JCODE_SESSIONS_DB", Settings.sessions_db),
+        rollup_path=os.environ.get("JCODE_ROLLUP_PATH", Settings.rollup_path),
+        mac_usage_path=os.environ.get("JCODE_MAC_USAGE_PATH", Settings.mac_usage_path),
+        provider_activity_path=os.environ.get(
+            "JCODE_PROVIDER_ACTIVITY_PATH", Settings.provider_activity_path
+        ),
+        graphs_dir=os.environ.get("JCODE_GRAPHS_DIR", Settings.graphs_dir),
+        brain_dir=os.environ.get("JCODE_BRAIN_DIR", Settings.brain_dir),
+        usage_ttl_secs=_int_env("USAGE_TTL_SECS", Settings.usage_ttl_secs),
+        usage_tz=os.environ.get("JCODE_USAGE_TZ", Settings.usage_tz),
+        graph_nodes=_int_env("JCODE_GRAPH_NODES", Settings.graph_nodes),
+        gateway_ws=os.environ.get("JCODE_GATEWAY_WS", Settings.gateway_ws),
+    )
+
+
+settings = load_settings()

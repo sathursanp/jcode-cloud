@@ -1,0 +1,26 @@
+# Local environments
+api/.venv/
+.venv/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Frontend dependencies and builds
+web/node_modules/
+web/.next/
+web/out/
+*.tsbuildinfo
+
+# Environment files and credentials
+.env
+.env.*
+*.env
+credentials/
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx

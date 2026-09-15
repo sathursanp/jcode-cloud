@@ -1,0 +1,464 @@
+from __future__ import annotations
+
+import json
+import math
+import os
+import tempfile
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+try:
+    from .config import settings
+except ImportError:  # pragma: no cover - supports `cd api` local imports
+    from config import settings
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover - Python 3.12 includes zoneinfo
+    ZoneInfo = None
+
+
+SESSIONS_DIR = settings.sessions_dir
+ROLLUP_PATH = settings.rollup_path
+MAC_USAGE_PATH = settings.mac_usage_path
+PROVIDER_ACTIVITY_PATH = settings.provider_activity_path
+USAGE_TZ_NAME = settings.usage_tz
+try:
+    USAGE_TZ = ZoneInfo(USAGE_TZ_NAME) if ZoneInfo else timezone.utc
+except Exception:  # missing tzdata or an invalid configured zone
+    USAGE_TZ = timezone.utc
+
+_tokens_lock = threading.Lock()
+
+
+def _counter(value: Any) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _provider_label(provider_key: Any) -> str:
+    key = str(provider_key or "").lower()
+    if "zai" in key or "zhipu" in key:
+        return "Z.AI"
+    if "deepseek" in key:
+        return "DeepSeek"
+    if "compatible" in key:
+        return "other/openai-compatible"
+    if (
+        key == "openai"
+        or key.startswith("openai:")
+        or key.startswith("openai-oauth")
+        or "chatgpt" in key
+    ):
+        return "ChatGPT"
+    return "other/openai-compatible"
+
+
+def _normalize_tokens(raw: Any) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    input_tokens = _counter(raw.get("input", raw.get("input_tokens", 0)))
+    output_tokens = _counter(raw.get("output", raw.get("output_tokens", 0)))
+    cache_read = min(
+        input_tokens,
+        _counter(raw.get("cache_read", raw.get("cache_read_input_tokens", 0))),
+    )
+    turns = _counter(raw.get("turns", 0))
+    return {
+        "input": input_tokens,
+        "uncached_input": max(0, input_tokens - cache_read),
+        "cache_read": cache_read,
+        "output": output_tokens,
+        "total": input_tokens + output_tokens,
+        "turns": turns,
+    }
+
+
+def _rollup_tokens(value: Any) -> dict:
+    value = _normalize_tokens(value)
+    return {
+        "input": value["input"],
+        "cache_read": value["cache_read"],
+        "output": value["output"],
+        "turns": value["turns"],
+    }
+
+
+def _add_raw_tokens(
+    target: dict,
+    input_tokens: Any,
+    output_tokens: Any,
+    cache_read: Any,
+    turns: Any = 1,
+) -> None:
+    target["input"] += _counter(input_tokens)
+    target["output"] += _counter(output_tokens)
+    target["cache_read"] += _counter(cache_read)
+    target["turns"] += _counter(turns)
+
+
+def _merge_tokens(*values: Any) -> dict:
+    merged = {"input": 0, "output": 0, "cache_read": 0, "turns": 0}
+    for value in values:
+        value = value if isinstance(value, dict) else {}
+        _add_raw_tokens(
+            merged,
+            value.get("input", value.get("input_tokens", 0)),
+            value.get("output", value.get("output_tokens", 0)),
+            value.get("cache_read", value.get("cache_read_input_tokens", 0)),
+            value.get("turns", 0),
+        )
+    return _normalize_tokens(merged)
+
+
+def _max_tokens(existing: Any, live: Any) -> dict:
+    existing = _normalize_tokens(existing)
+    live = _normalize_tokens(live)
+    return _rollup_tokens(
+        {
+            "input": max(existing["input"], live["input"]),
+            "output": max(existing["output"], live["output"]),
+            "cache_read": max(existing["cache_read"], live["cache_read"]),
+            "turns": max(existing["turns"], live["turns"]),
+        }
+    )
+
+
+def _valid_day(value: Any) -> bool:
+    if not isinstance(value, str) or len(value) != 10:
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
+
+
+def _timestamp_day(timestamp: Any) -> str | None:
+    try:
+        parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(USAGE_TZ).date().isoformat()
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _live_server_tokens() -> dict:
+    live = {}
+    try:
+        names = os.listdir(SESSIONS_DIR)
+    except OSError:
+        return live
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(SESSIONS_DIR, name), "r", encoding="utf-8") as fh:
+                session = json.load(fh)
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        messages = session.get("messages") if isinstance(session, dict) else None
+        if not isinstance(messages, list):
+            continue
+        provider_key = str(session.get("provider_key") or "") if isinstance(session, dict) else ""
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            usage = message.get("token_usage")
+            timestamp = message.get("timestamp")
+            if not isinstance(usage, dict) or not isinstance(timestamp, str):
+                continue
+            day = _timestamp_day(timestamp)
+            if not day:
+                continue
+            target = live.setdefault(day, {}).setdefault(
+                provider_key, {"input": 0, "output": 0, "cache_read": 0, "turns": 0}
+            )
+            _add_raw_tokens(
+                target,
+                usage.get("input_tokens", 0),
+                usage.get("output_tokens", 0),
+                usage.get("cache_read_input_tokens", 0),
+            )
+    return {
+        day: {provider: _rollup_tokens(value) for provider, value in providers.items()}
+        for day, providers in live.items()
+    }
+
+
+def _read_rollup() -> dict:
+    try:
+        with open(ROLLUP_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {"version": 1, "days": {}}
+    if not isinstance(data, dict) or not isinstance(data.get("days"), dict):
+        return {"version": 1, "days": {}}
+    days = {}
+    for day, sources in data["days"].items():
+        if not _valid_day(day) or not isinstance(sources, dict):
+            continue
+        clean = {}
+        for source in ("server", "mac"):
+            provider_values = sources.get(source)
+            if not isinstance(provider_values, dict):
+                continue
+            if any(key in provider_values for key in ("input", "cache_read", "output", "turns")):
+                provider_values = {"": provider_values}
+            clean[source] = {
+                str(provider): _rollup_tokens(value)
+                for provider, value in provider_values.items()
+                if isinstance(value, dict)
+            }
+        if clean:
+            days[day] = clean
+    return {"version": 1, "days": days}
+
+
+def _normalize_spend(value: Any) -> dict:
+    result = {"today_usd": 0.0, "month_usd": 0.0, "lifetime_usd": 0.0}
+    if not isinstance(value, dict):
+        return result
+    for key in result:
+        try:
+            amount = float(value.get(key, 0.0))
+            if math.isfinite(amount):
+                result[key] = amount
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return result
+
+
+def _read_mac_tokens():
+    try:
+        with open(MAC_USAGE_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return False, None, {}, {}
+    if not isinstance(data, dict) or not isinstance(data.get("days"), dict):
+        return False, None, {}, {}
+    days = {}
+    for day, provider_values in data["days"].items():
+        if not _valid_day(day) or not isinstance(provider_values, dict):
+            continue
+        if any(key in provider_values for key in ("input", "cache_read", "output", "turns")):
+            provider_values = {"": provider_values}
+        days[day] = {
+            str(provider): _rollup_tokens(value)
+            for provider, value in provider_values.items()
+            if isinstance(value, dict)
+        }
+    generated_at = (
+        _counter(data.get("generated_at")) if data.get("generated_at") is not None else None
+    )
+    return True, generated_at, days, _normalize_spend(data.get("spend"))
+
+
+def _read_spend() -> dict:
+    values = {"today_usd": [], "month_usd": [], "lifetime_usd": []}
+    today = datetime.now(timezone.utc).date().isoformat()
+    current_month = today[:7]
+    try:
+        with open(PROVIDER_ACTIVITY_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        data = {}
+    entries = data.get("entries", {}) if isinstance(data, dict) else {}
+    if isinstance(entries, dict):
+        for entry in entries.values():
+            spend = entry.get("spend", {}) if isinstance(entry, dict) else {}
+            if not isinstance(spend, dict):
+                continue
+            if isinstance(spend.get("day_date"), str) and spend["day_date"] == today:
+                try:
+                    amount = float(spend.get("day_usd", 0.0))
+                    if math.isfinite(amount):
+                        values["today_usd"].append(amount)
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            if isinstance(spend.get("month"), str) and spend["month"] == current_month:
+                try:
+                    amount = float(spend.get("month_usd", 0.0))
+                    if math.isfinite(amount):
+                        values["month_usd"].append(amount)
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            try:
+                amount = float(spend.get("all_time_usd", 0.0))
+                if math.isfinite(amount):
+                    values["lifetime_usd"].append(amount)
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return {key: math.fsum(amounts) for key, amounts in values.items()}
+
+
+def _write_rollup(rollup: dict) -> None:
+    parent = os.path.dirname(os.path.abspath(ROLLUP_PATH)) or "."
+    temp_path = None
+    try:
+        os.makedirs(parent, exist_ok=True)
+        fd, temp_path = tempfile.mkstemp(prefix=".usage-rollup-", dir=parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(rollup, fh, separators=(",", ":"), sort_keys=True)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temp_path, ROLLUP_PATH)
+    except (OSError, TypeError, ValueError):
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+
+def _counts(value: Any) -> dict:
+    normalized = _normalize_tokens(value)
+    return {
+        "input": normalized["input"],
+        "output": normalized["output"],
+        "cache_read": normalized["cache_read"],
+        # The old dashboard called this remainder uncached_input. Keep both
+        # names so the v2 contract can expose cache_creation without data loss.
+        "cache_creation": normalized["uncached_input"],
+        "uncached_input": normalized["uncached_input"],
+        "total": normalized["total"],
+        "turns": normalized["turns"],
+    }
+
+
+def legacy_to_v2(legacy: dict) -> dict:
+    old_totals = legacy.get("totals", {}) if isinstance(legacy, dict) else {}
+    periods = {name: _counts(value) for name, value in old_totals.items() if isinstance(value, dict)}
+    lifetime = periods.get("lifetime") or _counts({})
+    series = []
+    for point in legacy.get("days", []) if isinstance(legacy, dict) else []:
+        if not isinstance(point, dict):
+            continue
+        day = point.get("date") or point.get("day")
+        if not isinstance(day, str):
+            continue
+        series.append({"day": day, "date": day, **_counts(point)})
+    by_provider = []
+    for provider in legacy.get("by_provider", []) if isinstance(legacy, dict) else []:
+        if not isinstance(provider, dict):
+            continue
+        by_provider.append({"label": str(provider.get("label") or ""), **_counts(provider)})
+    return {
+        "totals": lifetime,
+        "series": series,
+        "fetched_at": _counter(legacy.get("generated_at")) or int(time.time()),
+        "periods": periods,
+        "by_provider": by_provider,
+        "sources": legacy.get("sources"),
+        "spend": legacy.get("spend"),
+    }
+
+
+def get_tokens() -> dict:
+    with _tokens_lock:
+        live = _live_server_tokens()
+        rollup = _read_rollup()
+        rollup_days = rollup["days"]
+        for day, providers in live.items():
+            sources = rollup_days.setdefault(day, {})
+            server = sources.setdefault("server", {})
+            for provider, value in providers.items():
+                server[provider] = _max_tokens(server.get(provider), value)
+
+        mac_present, mac_generated_at, mac_days, mac_spend = _read_mac_tokens()
+        for sources in rollup_days.values():
+            sources.pop("mac", None)
+        if mac_present:
+            for day, value in mac_days.items():
+                rollup_days.setdefault(day, {})["mac"] = value
+        _write_rollup(rollup)
+
+        effective = {}
+        for day, sources in rollup_days.items():
+            if not isinstance(sources, dict):
+                continue
+            server = sources.get("server") if isinstance(sources.get("server"), dict) else {}
+            mac = sources.get("mac") if isinstance(sources.get("mac"), dict) else {}
+            effective[day] = {
+                provider: _merge_tokens(server.get(provider), mac.get(provider))
+                for provider in set(server) | set(mac)
+            }
+        today = datetime.now(USAGE_TZ).date()
+
+        def between(start, end):
+            result = {"input": 0, "output": 0, "cache_read": 0, "turns": 0}
+            for day, providers in effective.items():
+                try:
+                    current = datetime.strptime(day, "%Y-%m-%d").date()
+                except ValueError:
+                    continue
+                if start <= current <= end:
+                    for value in providers.values():
+                        _add_raw_tokens(
+                            result,
+                            value["input"],
+                            value["output"],
+                            value["cache_read"],
+                            value["turns"],
+                        )
+            return _normalize_tokens(result)
+
+        series = []
+        for offset in range(29, -1, -1):
+            day = (today - timedelta(days=offset)).isoformat()
+            values = effective.get(day, {})
+            series.append({"date": day, **_merge_tokens(*values.values())})
+        totals = {
+            "today": between(today, today),
+            "week": between(today - timedelta(days=6), today),
+            "month": between(today.replace(day=1), today),
+            "lifetime": between(datetime.min.date(), datetime.max.date()),
+        }
+        provider_totals = {}
+        for providers in effective.values():
+            for provider, value in providers.items():
+                label = _provider_label(provider)
+                target = provider_totals.setdefault(
+                    label, {"input": 0, "output": 0, "cache_read": 0, "turns": 0}
+                )
+                _add_raw_tokens(
+                    target,
+                    value["input"],
+                    value["output"],
+                    value["cache_read"],
+                    value["turns"],
+                )
+        by_provider = [
+            {"label": label, **_normalize_tokens(value)}
+            for label, value in provider_totals.items()
+        ]
+        by_provider.sort(
+            key=lambda value: (
+                value["label"] == "other/openai-compatible",
+                -value["total"],
+                value["label"],
+            )
+        )
+        server_spend = _read_spend()
+        spend = {
+            key: server_spend[key] + mac_spend.get(key, 0.0)
+            for key in server_spend
+        }
+        legacy = {
+            "generated_at": int(time.time()),
+            "sources": {
+                "server": True,
+                "mac": mac_present,
+                "mac_generated_at": mac_generated_at,
+            },
+            "totals": totals,
+            "by_provider": by_provider,
+            "days": series,
+            "spend": spend,
+        }
+        return legacy_to_v2(legacy)

@@ -1,0 +1,234 @@
+import cliptonGraph from "../../mocks/clipton.json";
+import jcodeGraph from "../../mocks/jcode.json";
+import sessionsMock from "../../mocks/sessions.json";
+import telemetryGraph from "../../mocks/telemetry.json";
+import tokensMock from "../../mocks/tokens.json";
+import usageMock from "../../mocks/usage.json";
+import gatewayTokenMock from "../../mocks/gateway-token.json";
+import healthMock from "../../mocks/health.json";
+
+export type GraphName = "jcode" | "telemetry" | "clipton";
+export type Timestamp = string | null;
+
+export interface ProviderWindow {
+  label: string;
+  percent_used: number;
+  percent_left: number;
+  resets_at: Timestamp;
+}
+
+export interface ProviderUsage {
+  id: string;
+  name: string;
+  kind: string;
+  source: string;
+  windows: ProviderWindow[];
+  last_used: Timestamp;
+}
+
+export interface UsageResponse {
+  providers: ProviderUsage[];
+  fetched_at: string;
+}
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+  uptime_secs: number;
+}
+
+export interface TokenTotals {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_creation: number;
+}
+
+export interface TokenSeriesPoint {
+  day: string;
+  input: number;
+  output: number;
+}
+
+export interface TokensResponse {
+  totals: TokenTotals;
+  series: TokenSeriesPoint[];
+  fetched_at: string;
+}
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  working_dir: string;
+  status: string;
+  alive: boolean;
+  last_active_at: number | Timestamp;
+  created_at: Timestamp;
+  is_internal: boolean;
+}
+
+export interface SessionsResponse {
+  sessions: SessionSummary[];
+  counts: { total: number; alive: number };
+}
+
+export interface GatewayTokenResponse {
+  token: string;
+  session_id: string | null;
+  gateway_ws: string;
+}
+
+export interface GraphNode {
+  id: string | number;
+  label?: string;
+  file?: string;
+  degree?: number;
+  community?: string;
+  [key: string]: unknown;
+}
+
+export interface GraphLink {
+  source: string | number;
+  target: string | number;
+  [key: string]: unknown;
+}
+
+export interface GraphResponse {
+  nodes: GraphNode[];
+  links: GraphLink[];
+  total_nodes?: number;
+  total_links?: number;
+  trimmed?: boolean;
+  built_at_commit?: string;
+}
+
+export interface BrainPageSummary {
+  path: string;
+  mtime: number;
+  size: number;
+  tags: string[];
+  title: string;
+}
+
+export interface BrainPage {
+  path: string;
+  content: string;
+  revision: string;
+  mtime: number;
+  tags: string[];
+  title: string;
+}
+
+export type BrainPutPageResponse = BrainPage;
+
+export interface BrainSearchResult {
+  path: string;
+  snippet: string;
+}
+
+export interface BrainBacklink {
+  path: string;
+  snippet: string;
+}
+
+export interface BrainGraphResponse {
+  nodes: { id: string; label: string }[];
+  links: { source: string; target: string }[];
+}
+
+const MOCKS_ENABLED = process.env.NEXT_PUBLIC_MOCKS === "1";
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+async function apiError(response: Response): Promise<ApiError> {
+  let detail = "";
+  try {
+    const body = (await response.json()) as { detail?: unknown };
+    if (typeof body.detail === "string") detail = body.detail;
+  } catch {
+    // Keep the status fallback when the server does not return JSON.
+  }
+  return new ApiError(response.status, detail || `API request failed (${response.status})`);
+}
+
+async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`/api/v2${path}`, {
+    ...init,
+    headers: { Accept: "application/json", ...(init?.headers ?? {}) },
+  });
+
+  if (!response.ok) {
+    throw await apiError(response);
+  }
+
+  return response.json() as Promise<T>;
+}
+
+function encodeBrainPath(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
+}
+
+export const brainPages = () => fetchJson<BrainPageSummary[]>("/brain/pages");
+
+export const brainPage = (path: string) => fetchJson<BrainPage>(`/brain/pages/${encodeBrainPath(path)}`);
+
+export const brainPutPage = (path: string, content: string, expectedRevision?: string) =>
+  fetchJson<BrainPutPageResponse>(`/brain/pages/${encodeBrainPath(path)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content, ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}) }),
+  });
+
+export const brainSearch = (query: string) =>
+  fetchJson<BrainSearchResult[]>(`/brain/search?${new URLSearchParams({ q: query }).toString()}`);
+
+export const brainBacklinks = (path: string) =>
+  fetchJson<BrainBacklink[]>(`/brain/backlinks/${encodeBrainPath(path)}`);
+
+export const brainGraph = () => fetchJson<BrainGraphResponse>("/brain/graph");
+
+const mockGraphs: Record<GraphName, GraphResponse> = {
+  jcode: jcodeGraph as GraphResponse,
+  telemetry: telemetryGraph as GraphResponse,
+  clipton: cliptonGraph as GraphResponse,
+};
+
+export const api = {
+  health: () => (MOCKS_ENABLED ? Promise.resolve(healthMock as HealthResponse) : fetchJson<HealthResponse>("/health")),
+  usage: () => (MOCKS_ENABLED ? Promise.resolve(usageMock as UsageResponse) : fetchJson<UsageResponse>("/usage")),
+  tokens: () => (MOCKS_ENABLED ? Promise.resolve(tokensMock as TokensResponse) : fetchJson<TokensResponse>("/tokens")),
+  sessions: (limit = 10, includeInternal = false) => {
+    if (MOCKS_ENABLED) {
+      const response = sessionsMock as SessionsResponse;
+      return Promise.resolve({
+        ...response,
+        sessions: response.sessions.filter((session) => includeInternal || !session.is_internal).slice(0, limit),
+      });
+    }
+
+    const query = new URLSearchParams({ limit: String(limit), include_internal: String(includeInternal) });
+    return fetchJson<SessionsResponse>(`/sessions?${query.toString()}`);
+  },
+  gatewayToken: () =>
+    MOCKS_ENABLED
+      ? Promise.resolve(gatewayTokenMock as GatewayTokenResponse)
+      : fetchJson<GatewayTokenResponse>("/gateway-token", { method: "POST" }),
+  graph: (name: GraphName) =>
+    MOCKS_ENABLED ? Promise.resolve(mockGraphs[name]) : fetchJson<GraphResponse>(`/graphs/${name}`),
+  brainPages,
+  brainPage,
+  brainPutPage,
+  brainSearch,
+  brainBacklinks,
+  brainGraph,
+};
+
+export const mocksEnabled = MOCKS_ENABLED;
