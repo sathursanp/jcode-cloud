@@ -16,7 +16,6 @@ export interface LiveTurnState {
   input: number;
   output: number;
   cacheRead: number;
-  cacheCreation: number;
   turns: number;
 }
 
@@ -44,7 +43,7 @@ interface GatewayEvent {
   [key: string]: unknown;
 }
 
-const emptyLive: LiveTurnState = { input: 0, output: 0, cacheRead: 0, cacheCreation: 0, turns: 0 };
+const emptyLive: LiveTurnState = { input: 0, output: 0, cacheRead: 0, turns: 0 };
 
 function numberValue(value: unknown): number {
   const number = Number(value);
@@ -106,7 +105,6 @@ export function useGateway(): GatewayState {
               input: current.live.input + numberValue(message.input),
               output: current.live.output + numberValue(message.output),
               cacheRead: current.live.cacheRead + numberValue(message.cache_read_input),
-              cacheCreation: current.live.cacheCreation + numberValue(message.cache_creation_input),
               turns: current.live.turns + 1,
             },
           }));
@@ -217,7 +215,6 @@ export function useGateway(): GatewayState {
           input: 2800,
           output: 420,
           cache_read_input: 1900,
-          cache_creation_input: 90,
         });
         handleEvent({ type: "status_detail", detail: "mock turn telemetry" });
       }, 2400);

@@ -23,6 +23,7 @@ export interface ProviderUsage {
   kind: string;
   source: string;
   windows: ProviderWindow[];
+  extra_info?: [string, unknown][];
   last_used: Timestamp;
 }
 

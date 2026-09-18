@@ -33,7 +33,6 @@ export function LiveGaugePanel({ gateway }: { gateway: GatewayState }) {
           <Metric label="input" value={gateway.live.input} />
           <Metric label="output" value={gateway.live.output} accent />
           <Metric label="cache read" value={gateway.live.cacheRead} />
-          <Metric label="cache write" value={gateway.live.cacheCreation} />
         </div>
       </div>
       <p className="live-total">{formatValue(total)} tokens observed on the attached session</p>
