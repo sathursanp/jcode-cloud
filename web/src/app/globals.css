@@ -104,8 +104,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .provider-name { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.02em; }
 .provider-meta, .provider-last, .provider-empty, .usage-reset { margin: 4px 0 0; color: var(--muted); font-size: 10px; }
 .provider-orb { width: 9px; height: 9px; margin: 4px 2px 0 0; border-radius: 999px; background: var(--mint); box-shadow: 0 0 14px rgba(59, 169, 240, .65); }
-.provider-card:nth-child(2) .provider-orb { background: var(--cyan); box-shadow: 0 0 14px rgba(110, 199, 255, .65); }
-.provider-card:nth-child(3) .provider-orb { background: var(--amber); box-shadow: 0 0 14px rgba(247, 200, 115, .55); }
+.provider-card.provider-zai:not(.is-depleted) .provider-orb { background: var(--cyan); box-shadow: 0 0 14px rgba(110, 199, 255, .65); }
+.provider-card.is-depleted .provider-orb { background: var(--amber); box-shadow: 0 0 14px rgba(247, 200, 115, .55); }
 .usage-bars { display: grid; gap: 15px; padding-top: 23px; }
 .usage-bar-label { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 10px; }
 .usage-bar-label strong { color: var(--mint); font-weight: 600; white-space: nowrap; }

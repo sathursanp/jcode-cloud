@@ -26,11 +26,16 @@ export function UsagePanel() {
         <div className="provider-grid" data-testid="provider-cards">
           {data.providers.map((provider) => {
             const extraInfo = provider.extra_info?.filter(([label]) => label.trim().toLowerCase() !== "last used") ?? [];
+            const keyStatus = extraInfo.find(([label]) => label.trim().toLowerCase() === "key status")?.[1];
+            const balance = Number.parseFloat(String(extraInfo.find(([label]) => label.trim().toLowerCase() === "balance")?.[1] ?? ""));
+            const depleted = provider.id === "deepseek"
+              ? /exhausted|invalid/i.test(String(keyStatus ?? "")) || (Number.isFinite(balance) && balance <= 0)
+              : provider.windows.some((window) => clampPercent(window.percent_left) <= 0);
 
             return (
               <SpotlightCard
                 key={provider.id}
-                className="provider-card"
+                className={`provider-card provider-${provider.id}${depleted ? " is-depleted" : ""}`}
                 spotlightColor="rgba(59, 169, 240, 0.2)"
               >
                 <div className="provider-card-head">
@@ -73,7 +78,7 @@ export function UsagePanel() {
                 ) : (
                   <p className="provider-empty">no usage window reported</p>
                 )}
-                <p className="provider-last">last used {formatRelativeTime(provider.last_used)}</p>
+                <p className="provider-last">last used {provider.last_used == null ? "never used" : formatRelativeTime(provider.last_used)}</p>
               </SpotlightCard>
             );
           })}

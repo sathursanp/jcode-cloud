@@ -8,6 +8,7 @@ export function formatExact(value: number): string {
 
 export function formatRelativeTime(value: string | number | null): string {
   if (value === null || value === undefined || value === "") return "unknown";
+  if (typeof value === "string" && /^(?:just now|.+\sago)$/i.test(value.trim())) return value;
 
   // The API sends unix seconds for last_active_at and ISO strings for reset
   // times. Normalize: numeric (or numeric-string) values are unix seconds.
