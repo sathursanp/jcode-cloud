@@ -84,8 +84,20 @@ export interface GraphNode {
   label?: string;
   file?: string;
   degree?: number;
-  community?: string;
+  source_file?: string;
+  community?: string | number;
+  community_name?: string;
   [key: string]: unknown;
+}
+
+export function nodeCommunity(node: GraphNode): string {
+  if (typeof node.community_name === "string" && node.community_name.trim()) {
+    return node.community_name.trim();
+  }
+  if (node.community !== undefined && node.community !== null && String(node.community).trim() !== "") {
+    return String(node.community).trim();
+  }
+  return "(none)";
 }
 
 export interface GraphLink {
