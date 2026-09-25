@@ -6,6 +6,7 @@ import Aurora from "@/components/Aurora";
 
 const navigation = [
   { href: "/", label: "Dashboard", shortLabel: "Home" },
+  { href: "/chat", label: "Chat", shortLabel: "Chat" },
   { href: "/brain", label: "Brain", shortLabel: "Brain" },
   { href: "/graphs", label: "Graphs", shortLabel: "Graph" },
 ];

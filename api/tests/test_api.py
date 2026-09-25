@@ -87,3 +87,137 @@ def test_gateway_graph_and_sessions_routes(monkeypatch, tmp_path):
     assert graphs.graph_names() == {"jcode", "telemetry"}
     assert client.get("/api/v2/graphs/unknown").status_code == 404
     assert client.get("/api/v2/sessions?limit=1").status_code == 200
+
+
+def test_session_detail_validates_ids_and_reports_missing_files(monkeypatch, tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    client = TestClient(create_app())
+
+    invalid = client.get("/api/v2/sessions/not-a-session")
+    missing = client.get("/api/v2/sessions/session_missing")
+
+    assert invalid.status_code == 400
+    assert invalid.json() == {"detail": "Invalid session id"}
+    assert missing.status_code == 404
+    assert missing.json() == {"detail": "Session not found"}
+
+
+def test_session_detail_route_returns_typed_transcript_fields(monkeypatch, tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_detail_1700000000000_ab"
+    (session_dir / f"{session_id}.json").write_text(
+        json.dumps(
+            {
+                "title": "Detail",
+                "working_dir": "/tmp/project",
+                "status": "Active",
+                "provider_key": "openai-oauth",
+                "model": "gpt-6-luna",
+                "parent_id": "session_parent",
+                "reasoning_effort": "high",
+                "messages": [
+                    {"id": "u1", "role": "user", "content": [{"type": "text", "text": "hello"}]}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(tmp_path / "active"))
+
+    response = TestClient(create_app()).get(f"/api/v2/sessions/{session_id}")
+    body = response.json()
+
+    assert response.status_code == 200
+    assert body["session"]["id"] == session_id
+    assert body["session"]["parent_id"] == "session_parent"
+    assert body["session"]["reasoning_effort"] == "high"
+    assert body["messages"][0]["content"] == "hello"
+    assert body["token_totals"] == {"input": 0, "output": 0}
+
+
+def test_models_route_merges_configured_models_and_available_cli_routes(monkeypatch, tmp_path):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        '''default_model = "openai-oauth:gpt-6-luna"
+model_picker_providers = ["zai", "openai-oauth"]
+[agents]
+swarm_effort = "high"
+[providers.zai]
+[[providers.zai.models]]
+id = "glm-5.3"
+[providers.openai-oauth]
+[[providers.openai-oauth.models]]
+id = "gpt-6-luna"
+''',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sessions, "CONFIG_PATH", str(config_path))
+    monkeypatch.setattr(sessions, "_models_cache", {"expires": 0, "payload": None})
+
+    class Result:
+        returncode = 0
+        stdout = json.dumps(
+            {
+                "routes": [
+                    {"provider": "OpenAI", "model": "gpt-6-luna", "available": True},
+                    {"provider": "Z.AI", "model": "glm-5.3", "available": True},
+                    {"provider": "Anthropic", "model": "claude-opus-5", "available": True},
+                ]
+            }
+        )
+        stderr = ""
+
+    monkeypatch.setattr(sessions.subprocess, "run", lambda *args, **kwargs: Result())
+
+    response = TestClient(create_app()).get("/api/v2/models")
+    body = response.json()
+
+    assert response.status_code == 200
+    assert body["selected_model"] == "openai-oauth:gpt-6-luna"
+    assert body["default_effort"] == "high"
+    assert [item["id"] for item in body["models"][:1]] == ["openai-oauth:gpt-6-luna"]
+    assert {item["id"] for item in body["models"]} >= {
+        "openai-oauth:gpt-6-luna",
+        "zai:glm-5.3",
+    }
+    assert all(item["provider"].lower() != "anthropic" for item in body["models"])
+
+
+def test_create_session_and_action_routes_return_service_results(monkeypatch):
+    monkeypatch.setattr(
+        sessions,
+        "create_session",
+        lambda working_dir, title=None: {"session_id": "session_new", "working_dir": working_dir},
+    )
+    monkeypatch.setattr(
+        sessions,
+        "perform_session_action",
+        lambda session_id, action: {
+            "ok": True,
+            "session_id": session_id,
+            "action": action["action"],
+            "delivery": "gateway_background",
+        },
+    )
+    client = TestClient(create_app())
+
+    created = client.post("/api/v2/sessions", json={"working_dir": "/tmp/project", "title": "New"})
+    action = client.post(
+        "/api/v2/sessions/session_new/messages",
+        json={"action": "message", "content": "Hello"},
+    )
+
+    assert created.status_code == 200
+    assert created.json() == {"session_id": "session_new", "working_dir": "/tmp/project"}
+    assert action.status_code == 200
+    assert action.json() == {
+        "ok": True,
+        "session_id": "session_new",
+        "action": "message",
+        "delivery": "gateway_background",
+        "detail": None,
+    }

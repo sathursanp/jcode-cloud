@@ -1,0 +1,360 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { api, type ModelOption, type SessionSummary, type SwarmWorkerSummary, type TranscriptMessage, type TranscriptToolCall } from "@/lib/api";
+import { formatCompact, formatRelativeTime, shortSessionName } from "@/lib/format";
+import { ChatMarkdown } from "./ChatMarkdown";
+import { SwarmInspector } from "./SwarmInspector";
+import { useSessionChat } from "./use-session-chat";
+
+const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const SLASH_COMMANDS = [
+  { command: "/model", description: "Choose a model" },
+  { command: "/effort", description: "Set reasoning effort" },
+  { command: "/compact", description: "Compact this session" },
+  { command: "/clear", description: "Clear the transcript" },
+  { command: "/handoff", description: "Hand off to Discord" },
+  { command: "/new", description: "Create a new session" },
+  { command: "/rename", description: "Rename this session" },
+];
+
+function displayName(session: SessionSummary): string {
+  return session.short_name || shortSessionName(session.id) || session.title || "session";
+}
+
+function timeLabel(value: TranscriptMessage["timestamp"]): string {
+  if (value === null || value === undefined) return "";
+  const date = typeof value === "number" ? new Date(value < 1e12 ? value * 1000 : value) : new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function modelIdFor(sessionModel: string | undefined, models: ModelOption[]): string {
+  if (!sessionModel) return "";
+  return models.find((model) => model.id === sessionModel || model.model === sessionModel || model.id.endsWith(`:${sessionModel}`))?.id ?? sessionModel;
+}
+
+export function ChatWorkspace() {
+  const router = useRouter();
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [sessionsError, setSessionsError] = useState("");
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [workerContext, setWorkerContext] = useState<{ id: string; label: string } | null>(null);
+  const [search, setSearch] = useState("");
+  const [draft, setDraft] = useState("");
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [mobilePanel, setMobilePanel] = useState<"sessions" | "chat" | "inspector">("chat");
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const [notice, setNotice] = useState("");
+  const streamRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const modelSelectRef = useRef<HTMLSelectElement>(null);
+  const renameRef = useRef<HTMLInputElement>(null);
+
+  const refreshSessions = useCallback(async () => {
+    setSessionsLoading(true);
+    try {
+      const response = await api.sessions(30, false);
+      setSessions(response.sessions);
+      setSessionsError("");
+      return response.sessions;
+    } catch (reason) {
+      setSessionsError(reason instanceof Error ? reason.message : "Unable to load sessions");
+      return [];
+    } finally {
+      setSessionsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const initialId = new URLSearchParams(window.location.search).get("session");
+    const popstate = () => setSessionId(new URLSearchParams(window.location.search).get("session"));
+    window.addEventListener("popstate", popstate);
+    void api.sessions(30, false).then((response) => {
+      if (!active) return;
+      setSessions(response.sessions);
+      setSessionsError("");
+      const selected = initialId ?? response.sessions[0]?.id ?? null;
+      setSessionId(selected);
+      if (selected && !initialId) router.replace(`/chat?session=${encodeURIComponent(selected)}`, { scroll: false });
+    }).catch((reason: unknown) => {
+      if (active) setSessionsError(reason instanceof Error ? reason.message : "Unable to load sessions");
+    }).finally(() => { if (active) setSessionsLoading(false); });
+    return () => { active = false; window.removeEventListener("popstate", popstate); };
+  }, [router]);
+
+  const sessionHint = useMemo(() => sessions.find((item) => item.id === sessionId) ?? null, [sessionId, sessions]);
+  const chat = useSessionChat(sessionId, sessionHint);
+  const session = chat.session;
+  const title = session?.title || displayName(session ?? { id: sessionId ?? "", title: "New session", working_dir: "", status: "idle", alive: false, last_active_at: null, created_at: null, is_internal: false });
+  const name = session ? displayName(session) : "new session";
+  const workers = chat.swarmWorkers;
+  const workerCount = workers.length;
+  const modelValue = modelIdFor(session?.model || chat.selectedModel, chat.availableModels);
+  const filteredSessions = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return sessions;
+    return sessions.filter((item) => [item.title, item.short_name, item.id, item.working_dir].some((value) => value?.toLowerCase().includes(query)));
+  }, [search, sessions]);
+  const slashSuggestions = useMemo(() => {
+    if (!draft.startsWith("/")) return [];
+    const first = draft.trimStart().split(/\s/, 1)[0].toLowerCase();
+    return SLASH_COMMANDS.filter((item) => item.command.startsWith(first));
+  }, [draft]);
+
+  const lastMessage = chat.messages.at(-1);
+  useEffect(() => {
+    const node = streamRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [chat.messages.length, lastMessage?.content, lastMessage?.reasoning]);
+  useEffect(() => {
+    if (renameOpen) { setRenameDraft(session?.title ?? ""); renameRef.current?.focus(); }
+  }, [renameOpen, session?.title]);
+  useEffect(() => { setNotice(chat.notice); }, [chat.notice]);
+
+  const selectSession = useCallback((id: string, workerLabel?: string) => {
+    setWorkerContext(workerLabel ? { id, label: workerLabel } : null);
+    setSessionId(id);
+    setMobilePanel("chat");
+    router.replace(`/chat?session=${encodeURIComponent(id)}`, { scroll: false });
+  }, [router]);
+
+  const createSession = useCallback(async () => {
+    setCreating(true);
+    try {
+      const created = await api.createSession({ working_dir: session?.working_dir || "/home/ubuntu" });
+      const list = await refreshSessions();
+      if (!list.some((item) => item.id === created.session_id)) {
+        setSessions((current) => [{ id: created.session_id, title: "New session", short_name: shortSessionName(created.session_id), working_dir: created.working_dir, status: "New", alive: true, last_active_at: Date.now(), created_at: new Date().toISOString(), is_internal: false }, ...current]);
+      }
+      selectSession(created.session_id);
+    } catch (reason) {
+      setSessionsError(reason instanceof Error ? reason.message : "Unable to create session");
+    } finally {
+      setCreating(false);
+    }
+  }, [refreshSessions, selectSession, session?.working_dir]);
+
+  const onModelChange = (value: string) => {
+    if (value) void chat.setModel(value).catch(() => undefined);
+  };
+  const onEffortChange = (value: string) => {
+    if (value) void chat.setReasoningEffort(value).catch(() => undefined);
+  };
+
+  const submit = async () => {
+    const value = draft.trim();
+    if (!value || !sessionId) return;
+    if (value.startsWith("/")) {
+      const [command, ...args] = value.split(/\s+/);
+      const argument = args.join(" ");
+      if (command === "/model") {
+        if (!argument) { modelSelectRef.current?.focus(); setDraft(""); return; }
+        const option = chat.availableModels.find((item) => item.id.toLowerCase() === argument.toLowerCase() || item.model.toLowerCase() === argument.toLowerCase() || item.label.toLowerCase() === argument.toLowerCase());
+        onModelChange(option?.id ?? argument);
+        setDraft("");
+        return;
+      }
+      if (command === "/effort") {
+        if (EFFORTS.includes(argument)) onEffortChange(argument);
+        else if (!argument) {
+          const current = session?.reasoning_effort ?? chat.defaultEffort;
+          onEffortChange(EFFORTS[(EFFORTS.indexOf(current) + 1 + EFFORTS.length) % EFFORTS.length]);
+        }
+        setDraft("");
+        return;
+      }
+      if (command === "/compact" || command === "/clear" || command === "/handoff") {
+        try {
+          const response = await chat.runAction({ action: command.slice(1) as "compact" | "clear" | "handoff" });
+          if (command === "/handoff") setNotice(response?.detail || "Handoff sent to Discord.");
+        } catch { /* The hook exposes the request error in the stream header. */ }
+        setDraft("");
+        return;
+      }
+      if (command === "/new") { setDraft(""); await createSession(); return; }
+      if (command === "/rename") {
+        if (argument) {
+          try { await chat.runAction({ action: "rename", content: argument }); setRenameOpen(false); } catch { /* Keep the error visible in the header. */ }
+        } else setRenameOpen(true);
+        setDraft("");
+        return;
+      }
+    }
+    try {
+      await chat.sendMessage(value);
+      setDraft("");
+      if (textareaRef.current) textareaRef.current.style.height = "auto";
+    } catch { /* The hook exposes delivery errors. */ }
+  };
+
+  const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slashSuggestions.length && event.key === "ArrowDown") { event.preventDefault(); setSlashIndex((index) => (index + 1) % slashSuggestions.length); return; }
+    if (slashSuggestions.length && event.key === "ArrowUp") { event.preventDefault(); setSlashIndex((index) => (index + slashSuggestions.length - 1) % slashSuggestions.length); return; }
+    if (slashSuggestions.length && event.key === "Enter" && !event.shiftKey) {
+      const [command] = draft.trim().split(/\s+/, 1);
+      const complete = SLASH_COMMANDS.some((item) => item.command === command);
+      if (!complete || draft.trim() === command) {
+        event.preventDefault();
+        if (draft.trim() === command && ["/effort", "/compact", "/clear", "/handoff", "/new", "/rename"].includes(command)) void submit();
+        else {
+          setDraft(`${slashSuggestions[slashIndex]?.command ?? slashSuggestions[0].command} `);
+          setSlashIndex(0);
+          if (command === "/model") window.setTimeout(() => modelSelectRef.current?.focus(), 0);
+        }
+        return;
+      }
+    }
+    if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void submit(); }
+  };
+
+  const setWorkerSession = (worker: SwarmWorkerSummary) => selectSession(worker.id, worker.label || worker.short_name);
+  const parentId = session?.parent_id;
+  const parentName = parentId ? sessions.find((item) => item.id === parentId)?.short_name || shortSessionName(parentId) : "";
+  const isOffline = chat.connection === "offline" || chat.phase === "offline";
+  const phaseLabel = isOffline ? "offline" : chat.isProcessing ? chat.phase.startsWith("running ") ? chat.phase : chat.phase === "thinking" ? "thinking" : "streaming" : "idle";
+  const currentModel = modelValue || chat.availableModels[0]?.id || "";
+
+  return (
+    <div className={`chat-workspace ${inspectorOpen ? "" : "inspector-collapsed"}`}>
+      <nav className="chat-mobile-switcher" aria-label="Chat workspace panels">
+        <button type="button" className={mobilePanel === "sessions" ? "active" : ""} onClick={() => setMobilePanel("sessions")}>Sessions <span>{sessions.length}</span></button>
+        <button type="button" className={mobilePanel === "chat" ? "active" : ""} onClick={() => setMobilePanel("chat")}>Chat</button>
+        <button type="button" className={mobilePanel === "inspector" ? "active" : ""} onClick={() => { setInspectorOpen(true); setMobilePanel("inspector"); }}>Swarm <span>{workerCount}</span></button>
+      </nav>
+
+      <aside className={`chat-sidebar ${mobilePanel === "sessions" ? "mobile-visible" : ""}`} aria-label="Sessions">
+        <header className="chat-sidebar-head">
+          <div><p className="chat-eyebrow">sessions</p><h1>Workspace <span>{sessions.length}</span></h1></div>
+          <button className="chat-new-button" type="button" onClick={() => void createSession()} disabled={creating}>{creating ? "…" : "+ New"}</button>
+        </header>
+        <label className="chat-search"><span aria-hidden="true">⌕</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search sessions" aria-label="Search sessions" /></label>
+        {sessionsError ? <p className="chat-inline-error">{sessionsError}</p> : null}
+        <div className="chat-session-list">
+          {filteredSessions.map((item) => <button type="button" key={item.id} className={`chat-session-row ${sessionId === item.id ? "active" : ""}`} onClick={() => selectSession(item.id)}>
+            <span className={`liveness-dot ${item.alive ? "alive" : ""}`} aria-label={item.alive ? "live" : "not live"} />
+            <span className="chat-session-copy">
+              <span className="chat-session-title">{item.title || item.short_name || shortSessionName(item.id)}<small>{item.short_name || shortSessionName(item.id)}</small></span>
+              <span className="chat-session-row-meta"><span className="chat-model-badge">{item.model || "model n/a"}</span><time>{formatRelativeTime(item.last_active_at)}</time></span>
+              <span className="chat-session-dir" title={item.working_dir}>{item.working_dir}</span>
+            </span>
+          </button>)}
+          {!sessionsLoading && filteredSessions.length === 0 ? <p className="chat-sidebar-empty">{search ? "No matching sessions." : "No sessions yet."}</p> : null}
+          {sessionsLoading && sessions.length === 0 ? <p className="chat-sidebar-empty">Loading sessions…</p> : null}
+        </div>
+        <footer className="chat-sidebar-foot"><span className="connection-dot connected" />{sessions.filter((item) => item.alive).length} live · {sessions.length} shown</footer>
+      </aside>
+
+      <section className={`chat-center ${mobilePanel === "chat" ? "mobile-visible" : ""}`} aria-label="Chat conversation">
+        {session ? <>
+          {parentId ? <div className="chat-parent-banner">
+            <button type="button" onClick={() => selectSession(parentId)}>← Back to lead session <strong>{parentName}</strong></button>
+            <span>Swarm worker · {workerContext?.id === sessionId ? workerContext.label : session.title || name}</span>
+          </div> : null}
+          <header className="chat-header">
+            <div className="chat-heading-block">
+              <p className="chat-eyebrow">{name} <span>·</span> conversation</p>
+              {renameOpen ? <form className="chat-rename-form" onSubmit={(event) => { event.preventDefault(); void chat.runAction({ action: "rename", content: renameDraft }).then(() => setRenameOpen(false)).catch(() => undefined); }}>
+                <input ref={renameRef} value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)} aria-label="Session title" />
+                <button type="submit">Save</button><button type="button" onClick={() => setRenameOpen(false)}>Cancel</button>
+              </form> : <div className="chat-title-row"><h2>{title}</h2><button type="button" className="chat-icon-button" aria-label="Rename session" onClick={() => setRenameOpen(true)}>✎</button></div>}
+              <div className="chat-header-meta"><span className={`turn-phase ${isOffline ? "offline" : chat.isProcessing ? "busy" : ""}`}><i />{phaseLabel}</span><span className={`chat-connection-state ${chat.connection}`}>{chat.connection === "connected" ? "live" : chat.connection}</span><span className="chat-path" title={session.working_dir}>{session.working_dir}</span></div>
+            </div>
+            <div className="chat-header-controls">
+              <div className="chat-header-selects">
+                <label className="chat-select-label">Model<select ref={modelSelectRef} value={currentModel} onChange={(event) => onModelChange(event.target.value)} aria-label="Model">
+                  {chat.availableModels.length ? chat.availableModels.map((model) => <option key={model.id} value={model.id} disabled={!model.available}>{model.label} · {model.provider}</option>) : <option value={currentModel}>{session.model || "Loading models…"}</option>}
+                </select></label>
+                <label className="chat-select-label">Effort<select value={session.reasoning_effort || chat.defaultEffort} onChange={(event) => onEffortChange(event.target.value)} aria-label="Reasoning effort">{EFFORTS.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</select></label>
+              </div>
+              <span className="chat-token-count" title="Cumulative session tokens">{formatCompact(chat.tokenTotals.input)} in <i>/</i> {formatCompact(chat.tokenTotals.output)} out</span>
+              <button className={`chat-inspector-toggle ${inspectorOpen ? "active" : ""}`} type="button" onClick={() => setInspectorOpen((open) => !open)} aria-expanded={inspectorOpen} aria-label="Toggle swarm and todo inspector">⌘ <span>{workerCount}</span></button>
+            </div>
+          </header>
+          {chat.error ? <div className="chat-error-banner" role="alert">{chat.error}<button type="button" onClick={() => void chat.refresh()}>Retry</button></div> : null}
+          {notice ? <div className="chat-notice" role="status">{/^https?:\/\//i.test(notice) ? <><span>Discord thread ready</span><a href={notice} target="_blank" rel="noreferrer">Open thread ↗</a></> : <span>{notice}</span>}<button type="button" aria-label="Dismiss notice" onClick={() => setNotice("")}>×</button></div> : null}
+          <div className="chat-stream" ref={streamRef} aria-live="polite">
+            {chat.messages.length ? chat.messages.map((message) => <MessageTurn key={message.id} message={message} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id))} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
+          </div>
+          <div className="chat-composer-wrap">
+            {slashSuggestions.length ? <div className="slash-menu" role="listbox" aria-label="Slash commands">
+              {slashSuggestions.map((item, index) => <button type="button" role="option" aria-selected={index === slashIndex} key={item.command} onMouseDown={(event) => event.preventDefault()} onClick={() => { setDraft(`${item.command} `); setSlashIndex(0); textareaRef.current?.focus(); if (item.command === "/model") window.setTimeout(() => modelSelectRef.current?.focus(), 0); }}><strong>{item.command}</strong><span>{item.description}</span><kbd>↵</kbd></button>)}
+            </div> : null}
+            <div className="chat-composer">
+              <textarea ref={textareaRef} value={draft} onChange={(event) => { setDraft(event.target.value); setSlashIndex(0); event.currentTarget.style.height = "auto"; event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 190)}px`; }} onKeyDown={handleComposerKeyDown} placeholder="Message this session…" aria-label="Message this session" rows={1} />
+              <div className="chat-composer-toolbar">
+                <div className="chat-composer-context">
+                  <label className="chat-tool-pill"><span>model</span><select value={currentModel} onChange={(event) => onModelChange(event.target.value)} aria-label="Composer model selector">{chat.availableModels.length ? chat.availableModels.map((model) => <option key={model.id} value={model.id} disabled={!model.available}>{model.label}</option>) : <option value={currentModel}>{session.model || "default"}</option>}</select></label>
+                  <label className="chat-tool-pill"><span>effort:</span><select value={session.reasoning_effort || chat.defaultEffort} onChange={(event) => onEffortChange(event.target.value)} aria-label="Composer effort selector">{EFFORTS.map((effort) => <option value={effort} key={effort}>{effort}</option>)}</select></label>
+                  <span className="composer-working-dir" title={session.working_dir}>⌁ {session.working_dir.split("/").filter(Boolean).slice(-2).join("/") || "/"}</span>
+                </div>
+                <div className="chat-composer-actions">
+                  {chat.isProcessing ? <button className="chat-stop-button" type="button" onClick={() => void chat.runAction({ action: "cancel" }).catch(() => undefined)}>Stop</button> : null}
+                  <button className="chat-send-button" type="button" onClick={() => void submit()} disabled={!draft.trim()}>{chat.isProcessing ? "Queue interrupt" : "Send"}<span aria-hidden="true">↗</span></button>
+                </div>
+              </div>
+            </div>
+            <p className="composer-hint">Enter to send <span>·</span> Shift+Enter for a new line <span>·</span> / for commands</p>
+          </div>
+        </> : <div className="chat-no-session"><div><p className="chat-eyebrow">sessions</p><h2>{sessionsLoading ? "Loading workspace…" : "No session selected"}</h2><p>{sessionsError || "Create a session to start a persistent conversation."}</p><button className="chat-send-button" type="button" onClick={() => void createSession()} disabled={creating}>{creating ? "Creating…" : "+ New session"}</button></div></div>}
+      </section>
+
+      <div className={`chat-inspector-wrap ${inspectorOpen ? "open" : ""} ${mobilePanel === "inspector" ? "mobile-visible" : ""}`}>
+        {session ? <SwarmInspector workers={workers} todos={chat.todos} swarmPlan={chat.swarmPlan} onSelectWorker={setWorkerSession} /> : null}
+      </div>
+    </div>
+  );
+}
+
+function MessageTurn({ message, onCancelQueued, onOpenWorker }: { message: TranscriptMessage; onCancelQueued: (id: string) => void; onOpenWorker: (id: string) => void }) {
+  const user = message.role === "user";
+  const timestamp = timeLabel(message.timestamp);
+  if (message.role === "system") return <div className="chat-system-message">{message.content}</div>;
+  return user ? <article className="user-turn">
+    <div className="user-turn-meta"><span>you</span>{timestamp ? <time>{timestamp}</time> : null}{message.isQueued ? <span className="queued-pill">queued interrupt</span> : null}{message.isQueued ? <button type="button" className="queued-cancel" onClick={() => onCancelQueued(message.id)}>cancel</button> : null}</div>
+    <p>{message.content}</p>
+  </article> : <article className="assistant-turn">
+    <div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span>{timestamp ? <time>{timestamp}</time> : null}{message.isStreaming ? <span className="streaming-label"><i /> live</span> : null}</div>
+    {message.reasoning ? <ThoughtPill reasoning={message.reasoning} streaming={Boolean(message.isStreaming)} /> : null}
+    {message.tool_calls?.map((call) => <ToolCallPill key={call.id} call={call} onOpenWorker={onOpenWorker} />)}
+    {message.content ? <ChatMarkdown content={message.content} /> : message.isStreaming && !message.reasoning && !message.tool_calls?.length ? <p className="assistant-thinking">Thinking…</p> : null}
+  </article>;
+}
+
+function ThoughtPill({ reasoning, streaming }: { reasoning: string; streaming: boolean }) {
+  const [open, setOpen] = useState(false);
+  const preview = reasoning.split(/\s+/).slice(0, 12).join(" ");
+  return <div className={`thought-group ${open ? "expanded" : ""}`}>
+    <button type="button" className="thought-pill" onClick={() => setOpen((value) => !value)} aria-expanded={open}><span className={`thought-chevron ${open ? "open" : ""}`}>▸</span>{streaming ? <span className="thinking-dot" /> : null}<strong>{streaming ? "Thinking…" : "Thought"}</strong><span className="thought-preview">{preview}{reasoning.split("\n").length > 1 ? ` · ${reasoning.split("\n").length} lines` : ""}</span></button>
+    {open ? <pre className="thought-content">{reasoning}</pre> : null}
+  </div>;
+}
+
+function ToolCallPill({ call, onOpenWorker }: { call: TranscriptToolCall; onOpenWorker: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const status = call.status === "succeeded" ? "done" : call.status === "failed" ? "failed" : call.status === "streaming" ? "streaming" : "running";
+  const summary = call.intent || call.input?.split("\n")[0] || "tool call";
+  const terminal = call.error || call.output || call.input || "No tool output yet.";
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(terminal); setCopied(true); window.setTimeout(() => setCopied(false), 1300); } catch { setCopied(false); }
+  };
+  return <div className={`tool-call-group ${open ? "expanded" : ""}`}>
+    <div className="tool-call-pill-row">
+      <button type="button" className="tool-call-pill" onClick={() => setOpen((value) => !value)} aria-expanded={open}><span className={`thought-chevron ${open ? "open" : ""}`}>▸</span><strong>{call.name}</strong><span className="tool-intent">· {summary}</span></button>
+      <span className={`tool-status ${status}`}>{status}</span>
+      {call.spawned_session_id ? <button className="open-worker-chip" type="button" onClick={() => onOpenWorker(call.spawned_session_id!)}>Open worker ({shortSessionName(call.spawned_session_id)}) →</button> : null}
+    </div>
+    {open ? <div className="tool-terminal"><header><span>tool details</span><button type="button" onClick={() => void copy()}>{copied ? "Copied" : "Copy"}</button></header>
+      {call.input ? <div><small>Input</small><pre>{call.input}</pre></div> : null}
+      {call.output ? <div><small>Output</small><pre>{call.output}</pre></div> : null}
+      {call.error ? <div><small>Error</small><pre className="tool-error-text">{call.error}</pre></div> : null}
+      {!call.input && !call.output && !call.error ? <pre>{terminal}</pre> : null}
+    </div> : null}
+  </div>;
+}

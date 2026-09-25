@@ -6,6 +6,8 @@ import tokensMock from "../../mocks/tokens.json";
 import usageMock from "../../mocks/usage.json";
 import gatewayTokenMock from "../../mocks/gateway-token.json";
 import healthMock from "../../mocks/health.json";
+import sessionDetailMock from "../../mocks/session-detail.json";
+import modelsMock from "../../mocks/models.json";
 
 export type GraphName = "jcode" | "telemetry" | "clipton";
 export type Timestamp = string | null;
@@ -59,13 +61,111 @@ export interface TokensResponse {
 
 export interface SessionSummary {
   id: string;
+  parent_id?: string | null;
+  short_name?: string;
   title: string;
   working_dir: string;
+  provider?: string;
+  model?: string;
+  reasoning_effort?: string;
   status: string;
   alive: boolean;
   last_active_at: number | Timestamp;
   created_at: Timestamp;
   is_internal: boolean;
+  pid?: number | null;
+  saved?: boolean;
+}
+
+export interface TranscriptToolCall {
+  id: string;
+  name: string;
+  intent?: string;
+  input?: string;
+  output?: string;
+  error?: string | null;
+  status: "streaming" | "running" | "succeeded" | "failed";
+  spawned_session_id?: string | null;
+}
+
+export interface TranscriptMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  timestamp?: number | string | null;
+  reasoning?: string;
+  tool_calls?: TranscriptToolCall[];
+  isStreaming?: boolean;
+  isQueued?: boolean;
+}
+
+export interface SessionTodoItem {
+  id: string;
+  content: string;
+  status: string;
+  priority?: string;
+  confidence?: string;
+  group?: string | null;
+}
+
+export interface SwarmWorkerSummary {
+  id: string;
+  short_name: string;
+  label: string;
+  title: string;
+  status: string;
+  alive: boolean;
+  model: string;
+  provider: string;
+  working_dir: string;
+  last_active_at: number | Timestamp;
+  created_at: number | Timestamp;
+  todos_completed: number;
+  todos_total: number;
+  todos?: SessionTodoItem[];
+  output_tail?: string;
+  parent_id?: string | null;
+}
+
+export interface SessionDetailResponse {
+  session: SessionSummary;
+  messages: TranscriptMessage[];
+  todos: SessionTodoItem[];
+  swarm_workers: SwarmWorkerSummary[];
+  token_totals: { input: number; output: number };
+  fetched_at: number;
+}
+
+export interface ModelOption {
+  id: string;
+  model: string;
+  provider: string;
+  label: string;
+  available: boolean;
+}
+
+export interface ModelsResponse {
+  selected_model: string;
+  default_effort: string;
+  efforts: string[];
+  models: ModelOption[];
+  fetched_at: number;
+}
+
+export interface SessionActionRequest {
+  action: "message" | "soft_interrupt" | "cancel" | "set_model" | "set_reasoning_effort" | "compact" | "clear" | "rename" | "handoff";
+  content?: string;
+  model?: string;
+  effort?: string;
+  urgent?: boolean;
+}
+
+export interface SessionActionResponse {
+  ok: boolean;
+  session_id: string;
+  action: string;
+  delivery: string;
+  detail?: string | null;
 }
 
 export interface SessionsResponse {
@@ -213,6 +313,7 @@ const mockGraphs: Record<GraphName, GraphResponse> = {
   telemetry: telemetryGraph as GraphResponse,
   clipton: cliptonGraph as GraphResponse,
 };
+const mockCreatedSessions = new Map<string, SessionSummary>();
 
 export const api = {
   health: () => (MOCKS_ENABLED ? Promise.resolve(healthMock as HealthResponse) : fetchJson<HealthResponse>("/health")),
@@ -221,14 +322,93 @@ export const api = {
   sessions: (limit = 10, includeInternal = false) => {
     if (MOCKS_ENABLED) {
       const response = sessionsMock as SessionsResponse;
+      const workers = (sessionDetailMock as SessionDetailResponse).swarm_workers.map((worker) => ({
+        ...((sessionDetailMock as SessionDetailResponse).session),
+        id: worker.id,
+        parent_id: worker.parent_id ?? (sessionDetailMock as SessionDetailResponse).session.id,
+        short_name: worker.short_name,
+        title: worker.title,
+        status: worker.status,
+        alive: worker.alive,
+        model: worker.model,
+        working_dir: worker.working_dir,
+      }));
+      const allSessions = [...mockCreatedSessions.values(), ...response.sessions, ...workers].filter((session) => includeInternal || !session.is_internal);
       return Promise.resolve({
-        ...response,
-        sessions: response.sessions.filter((session) => includeInternal || !session.is_internal).slice(0, limit),
+        sessions: allSessions.slice(0, limit),
+        counts: {
+          total: response.counts.total + workers.length + mockCreatedSessions.size,
+          alive: response.counts.alive + workers.filter((worker) => worker.alive).length + [...mockCreatedSessions.values()].filter((session) => session.alive).length,
+        },
       });
     }
 
     const query = new URLSearchParams({ limit: String(limit), include_internal: String(includeInternal) });
     return fetchJson<SessionsResponse>(`/sessions?${query.toString()}`);
+  },
+  session: (sessionId: string) => {
+    if (MOCKS_ENABLED) {
+      const mock = sessionDetailMock as SessionDetailResponse;
+      const worker = mock.swarm_workers.find((item) => item.id === sessionId);
+      const summary = (sessionsMock as SessionsResponse).sessions.find((item) => item.id === sessionId) ?? mockCreatedSessions.get(sessionId) ?? (worker ? {
+        ...mock.session,
+        id: worker.id,
+        parent_id: worker.parent_id ?? mock.session.id,
+        short_name: worker.short_name,
+        title: worker.title,
+        status: worker.status,
+        alive: worker.alive,
+        model: worker.model,
+        working_dir: worker.working_dir,
+      } : undefined);
+      return Promise.resolve({
+        ...mock,
+        session: summary ?? { ...mock.session, id: sessionId, short_name: sessionId, title: "New session", status: "New", alive: true },
+        messages: worker ? [{ id: `worker-${worker.id}`, role: "assistant" as const, content: worker.output_tail ?? "Worker session transcript is ready.", timestamp: worker.last_active_at }] : sessionId === mock.session.id ? mock.messages : [],
+        todos: worker ? worker.todos ?? [] : sessionId === mock.session.id ? mock.todos : [],
+        swarm_workers: worker || sessionId !== mock.session.id ? [] : mock.swarm_workers,
+        token_totals: sessionId === mock.session.id ? mock.token_totals : { input: 0, output: 0 },
+      });
+    }
+    return fetchJson<SessionDetailResponse>(`/sessions/${encodeURIComponent(sessionId)}`);
+  },
+  models: () =>
+    MOCKS_ENABLED ? Promise.resolve(modelsMock as ModelsResponse) : fetchJson<ModelsResponse>("/models"),
+  createSession: (body: { working_dir?: string; title?: string } = {}) => {
+    if (MOCKS_ENABLED) {
+      const session_id = `session_chat_${Date.now()}`;
+      const working_dir = body.working_dir ?? "/home/ubuntu/jcode";
+      mockCreatedSessions.set(session_id, {
+        id: session_id,
+        short_name: "chat",
+        title: body.title || "New session",
+        working_dir,
+        provider: "openai-oauth",
+        model: "gpt-6-luna",
+        reasoning_effort: "max",
+        status: "New",
+        alive: true,
+        last_active_at: Date.now(),
+        created_at: new Date().toISOString(),
+        is_internal: false,
+      });
+      return Promise.resolve({ session_id, working_dir });
+    }
+    return fetchJson<{ session_id: string; working_dir: string }>("/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  },
+  sessionAction: (sessionId: string, body: SessionActionRequest): Promise<SessionActionResponse> => {
+    if (MOCKS_ENABLED) {
+      return Promise.resolve({ ok: true, session_id: sessionId, action: body.action, delivery: "mock" });
+    }
+    return fetchJson<SessionActionResponse>(`/sessions/${encodeURIComponent(sessionId)}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
   },
   gatewayToken: () =>
     MOCKS_ENABLED

@@ -1,6 +1,7 @@
 "use client";
 
 import { formatRelativeTime, shortSessionName } from "@/lib/format";
+import Link from "next/link";
 import type { SessionSummary } from "@/lib/api";
 import { Panel, PanelError, PanelSkeleton } from "./panel";
 import { useSessions } from "./use-sessions";
@@ -37,7 +38,7 @@ export function SessionsPanel() {
 
 function SessionRow({ session }: { session: SessionSummary }) {
   return (
-    <article className="session-row">
+    <Link className="session-row" href={`/chat?session=${encodeURIComponent(session.id)}`} aria-label={`Open ${session.title || shortSessionName(session.id)} in chat`}>
       <span className={`liveness-dot ${session.alive ? "alive" : ""}`} aria-label={session.alive ? "live" : "not live"} />
       <div className="session-main">
         <div className="session-title-line">
@@ -48,6 +49,7 @@ function SessionRow({ session }: { session: SessionSummary }) {
           {formatRelativeTime(session.last_active_at)} · {session.working_dir}
         </p>
       </div>
-    </article>
+      <span className="session-chat-link">chat →</span>
+    </Link>
   );
 }

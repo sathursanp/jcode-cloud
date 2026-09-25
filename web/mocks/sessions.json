@@ -2,6 +2,10 @@
   "sessions": [
     {
       "id": "session_squid_1789224347610",
+      "short_name": "squid",
+      "provider": "openai-oauth",
+      "model": "gpt-6-luna",
+      "reasoning_effort": "max",
       "title": "Gateway parity review",
       "working_dir": "/home/ubuntu/jcode-ui",
       "status": "Active",
@@ -12,6 +16,9 @@
     },
     {
       "id": "session_maple_1789225802577",
+      "short_name": "maple",
+      "provider": "openai-oauth",
+      "model": "gpt-6-luna",
       "title": "API contract tests",
       "working_dir": "/home/ubuntu/jcode-ui/api",
       "status": "Closed",
@@ -22,6 +29,9 @@
     },
     {
       "id": "session_humpback_1789225752943",
+      "short_name": "humpback",
+      "provider": "deepseek",
+      "model": "deepseek-chat",
       "title": "Usage snapshot",
       "working_dir": "/home/ubuntu/jcode",
       "status": "Closed",
@@ -32,6 +42,9 @@
     },
     {
       "id": "session_herb_1789225726860",
+      "short_name": "herb",
+      "provider": "zai",
+      "model": "glm-5.3-flash",
       "title": "Graph indexing",
       "working_dir": "/home/ubuntu/jcode",
       "status": "Closed",
@@ -42,6 +55,9 @@
     },
     {
       "id": "session_t-rex_1789225487650",
+      "short_name": "t-rex",
+      "provider": "openai-oauth",
+      "model": "gpt-6-luna",
       "title": "Frontend smoke test",
       "working_dir": "/home/ubuntu/jcode-ui/web",
       "status": "Closed",
@@ -52,6 +68,9 @@
     },
     {
       "id": "session_bear_1789223191331",
+      "short_name": "bear",
+      "provider": "openai-oauth",
+      "model": "gpt-6-luna",
       "title": "Docs pass",
       "working_dir": "/home/ubuntu/jcode",
       "status": "Closed",
@@ -62,6 +81,9 @@
     },
     {
       "id": "session_microbe_1789201808898",
+      "short_name": "microbe",
+      "provider": "zai",
+      "model": "glm-5.3-flash",
       "title": "Telemetry scan",
       "working_dir": "/home/ubuntu/jcode",
       "status": "Closed",
@@ -72,6 +94,9 @@
     },
     {
       "id": "session_otter_1789201245654",
+      "short_name": "otter",
+      "provider": "deepseek",
+      "model": "deepseek-chat",
       "title": "Model routing notes",
       "working_dir": "/home/ubuntu/jcode",
       "status": "Closed",
@@ -82,6 +107,9 @@
     },
     {
       "id": "session_wren_1789199825044",
+      "short_name": "wren",
+      "provider": "openai-oauth",
+      "model": "gpt-6-luna",
       "title": "Release checklist",
       "working_dir": "/home/ubuntu/jcode-ui",
       "status": "Closed",
@@ -92,6 +120,9 @@
     },
     {
       "id": "session_fox_1789191015044",
+      "short_name": "fox",
+      "provider": "openai-oauth",
+      "model": "gpt-6-luna",
       "title": "Earlier control room run",
       "working_dir": "/home/ubuntu/jcode",
       "status": "Closed",

@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
 from api import sessions
 
 
@@ -28,6 +30,53 @@ def test_last_active_uses_newest_file_timestamp_then_sqlite_fallback():
     assert sessions.derive_last_active(data, ("id", "", "", "", 0, 123, 0)) == 1767484800
     assert sessions.derive_last_active({}, ("id", "", "", "", 0, 456, 0)) == 456
     assert sessions._created_at("session_alpha_1700000000000_ab", {}) == 1700000000
+    assert sessions.get_session_detail("../outside") is None
+
+
+def test_load_session_file_merges_journal_metadata_and_deduplicates_messages(tmp_path):
+    session_id = "session_journal_1700000000000_ab"
+    write_session(
+        tmp_path,
+        session_id,
+        title="Compacted title",
+        updated_at="old",
+        parent_id=None,
+        messages=[{"id": "existing", "role": "user", "content": "base"}],
+    )
+    journal = tmp_path / f"{session_id}.journal.jsonl"
+    journal.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "meta": {
+                            "parent_id": "session_parent",
+                            "title": "Journal title",
+                            "updated_at": "fresh",
+                        },
+                        "append_messages": [
+                            {"id": "existing", "role": "user", "content": "duplicate"},
+                            {"id": "new", "role": "assistant", "content": "journal"},
+                        ],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "meta": {"title": None, "updated_at": "newest"},
+                        "append_messages": [{"id": "newest", "role": "assistant", "content": "latest"}],
+                    }
+                ),
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    data = sessions._load_session_file(session_id, str(tmp_path))
+
+    assert data["parent_id"] == "session_parent"
+    assert data["title"] == "Journal title"
+    assert data["updated_at"] == "newest"
+    assert [message["id"] for message in data["messages"]] == ["existing", "new", "newest"]
 
 
 def test_focused_session_staleness_guard_requires_live_nonterminal_file(tmp_path):
@@ -114,3 +163,527 @@ def test_internal_filter_and_cap_keep_true_counts(tmp_path):
     )
     assert with_internal["counts"]["total"] == 15
     assert sum(item["is_internal"] for item in with_internal["sessions"]) == 3
+
+
+def test_session_list_includes_parent_and_reasoning_effort(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_parent_1700000000000_ab"
+    write_session(
+        session_dir,
+        session_id,
+        parent_id="session_root_1700000000000_ab",
+        reasoning_effort="high",
+    )
+
+    result = sessions.get_sessions(
+        include_internal=True,
+        sessions_dir=str(session_dir),
+        db_path=str(tmp_path / "missing.sqlite3"),
+        proc_root=str(tmp_path / "missing-proc"),
+    )
+
+    session = next(item for item in result["sessions"] if item["id"] == session_id)
+    assert session["parent_id"] == "session_root_1700000000000_ab"
+    assert session["reasoning_effort"] == "high"
+
+
+def test_session_detail_normalizes_transcript_todos_and_swarm_workers(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    todos_dir = tmp_path / "todos"
+    session_dir.mkdir()
+    todos_dir.mkdir()
+    parent_id = "session_parent_1700000000000_ab"
+    child_id = "session_worker_1700000000001_cd"
+    write_session(
+        session_dir,
+        parent_id,
+        messages=[
+            {
+                "id": "internal",
+                "role": "system",
+                "content": [{"type": "text", "text": "<system-reminder>ignore</system-reminder>"}],
+            },
+            {
+                "id": "user1",
+                "role": "user",
+                "timestamp": 1700000000,
+                "content": [{"type": "text", "text": "<system-reminder>context</system-reminder>\nPlease inspect"}],
+                "token_usage": {"input_tokens": 10, "output_tokens": 2},
+            },
+            {
+                "id": "assistant1",
+                "role": "assistant",
+                "reasoning_trace": [{"type": "reasoning_trace", "text": "Plan"}],
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "tool1",
+                        "name": "swarm",
+                        "input": {"label": "API worker", "intent": "Inspect APIs"},
+                    },
+                    {"type": "text", "text": "Delegated."},
+                ],
+                "token_usage": {"input_tokens": 3, "output_tokens": 7},
+            },
+            {
+                "id": "tool-result",
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "tool1",
+                        "content": "Spawned new agent: session_worker_1700000000001_cd",
+                    }
+                ],
+            },
+            {
+                "id": "image-metadata",
+                "role": "user",
+                "content": "[Attached image associated with the preceding tool result: image.png]",
+            },
+        ],
+    )
+    write_session(
+        session_dir,
+        child_id,
+        parent_id=parent_id,
+        title="Worker detail",
+        messages=[{"id": "child1", "role": "assistant", "content": [{"type": "text", "text": "Finished worker analysis."}]}],
+    )
+    (todos_dir / f"{parent_id}.json").write_text(
+        json.dumps([{"id": "t1", "content": "Review API", "status": "completed", "priority": "high"}]),
+        encoding="utf-8",
+    )
+    (todos_dir / f"{child_id}.json").write_text(
+        json.dumps([{"id": "w1", "content": "Inspect routes", "status": "completed"}]),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "TODOS_DIR", str(todos_dir))
+    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(tmp_path / "active"))
+
+    detail = sessions.get_session_detail(parent_id, proc_root=str(tmp_path / "missing-proc"))
+
+    assert detail["token_totals"] == {"input": 13, "output": 9}
+    assert [message["id"] for message in detail["messages"]] == ["user1", "assistant1"]
+    assert detail["messages"][0]["content"] == "Please inspect"
+    assert detail["messages"][1]["reasoning"] == "Plan"
+    tool = detail["messages"][1]["tool_calls"][0]
+    assert tool["intent"] == "Inspect APIs"
+    assert tool["output"] == "Spawned new agent: session_worker_1700000000001_cd"
+    assert tool["spawned_session_id"] == child_id
+    assert detail["todos"][0]["status"] == "completed"
+    assert len(detail["swarm_workers"]) == 1
+    worker = detail["swarm_workers"][0]
+    assert worker["id"] == child_id
+    assert worker["label"] == "API worker"
+    assert worker["todos_completed"] == worker["todos_total"] == 1
+    assert worker["output_tail"] == "Finished worker analysis."
+
+
+def test_batch_spawn_and_failed_tool_results_are_normalized():
+    child_id = "session_batch_worker"
+    long_command = "x" * 100
+    messages, totals, spawned = sessions._normalize_transcript(
+        [
+            {
+                "id": "tools",
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "failed", "name": "bash", "input": {"command": long_command}},
+                    {
+                        "type": "tool_use",
+                        "id": "batch1",
+                        "name": "batch",
+                        "input": {"tool_calls": [{"tool": "swarm", "input": {"label": "Batch worker"}}]},
+                    },
+                ],
+            },
+            {
+                "id": "results",
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "failed", "content": "command failed", "is_error": True},
+                    {"type": "tool_result", "tool_use_id": "batch1", "content": f"Spawned new agent: {child_id}"},
+                ],
+            },
+        ]
+    )
+
+    calls = messages[0]["tool_calls"]
+    assert calls[0]["intent"] == long_command[:80]
+    assert calls[0]["status"] == "failed"
+    assert calls[0]["error"] == "command failed"
+    assert calls[1]["spawned_session_id"] == child_id
+    assert spawned == {child_id: "Batch worker"}
+    assert totals == {"input": 0, "output": 0}
+
+
+def test_batch_spawn_maps_multiple_worker_ids_to_nested_labels_in_order():
+    child_ids = ["session_batch_first", "session_batch_second"]
+    messages, _, spawned = sessions._normalize_transcript(
+        [
+            {
+                "id": "batch-tools",
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "batch-multi",
+                        "name": "batch",
+                        "input": {
+                            "tool_calls": [
+                                {"tool": "swarm", "input": {"label": "First worker"}},
+                                {"tool": "bash", "input": {"command": "echo hi"}},
+                                {"name": "swarm", "arguments": {"intent": "Second worker"}},
+                            ]
+                        },
+                    }
+                ],
+            },
+            {
+                "id": "batch-results",
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "batch-multi",
+                        "content": "Spawned new agent: session_batch_first\nSpawned new agent: session_batch_second",
+                    }
+                ],
+            },
+        ]
+    )
+
+    assert messages[0]["tool_calls"][0]["spawned_session_id"] == child_ids[0]
+    assert spawned == {
+        child_ids[0]: "First worker",
+        child_ids[1]: "Second worker",
+    }
+
+
+def test_batch_spawn_reads_labels_from_flat_swarm_spawn_entries():
+    child_ids = ["session_flat_first", "session_flat_second"]
+    messages, _, spawned = sessions._normalize_transcript(
+        [
+            {
+                "id": "flat-batch-tools",
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "flat-batch",
+                        "name": "batch",
+                        "input": {
+                            "tool_calls": [
+                                {"tool": "swarm", "action": "spawn", "label": "Flat API worker"},
+                                {"tool": "swarm", "action": "join", "label": "Not a spawn"},
+                                {"tool": "swarm", "action": "spawn", "intent": "Inspect tests"},
+                            ]
+                        },
+                    }
+                ],
+            },
+            {
+                "id": "flat-batch-results",
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "flat-batch",
+                        "content": "Spawned new agent: session_flat_first\nSpawned new agent: session_flat_second",
+                    }
+                ],
+            },
+        ]
+    )
+
+    assert messages[0]["tool_calls"][0]["spawned_session_id"] == child_ids[0]
+    assert spawned == {
+        child_ids[0]: "Flat API worker",
+        child_ids[1]: "Inspect tests",
+    }
+
+
+def test_create_session_subscribes_without_takeover_and_renames(monkeypatch):
+    from types import SimpleNamespace
+
+    class FakeGateway:
+        def __init__(self):
+            self.sock = SimpleNamespace(settimeout=lambda value: None)
+            self.sent = []
+            self.events = iter(
+                [
+                    {"type": "session", "session_id": "session_new"},
+                    {"type": "done", "id": 1},
+                    {"type": "done", "id": 2},
+                ]
+            )
+            self.closed = False
+
+        def send_json(self, value):
+            self.sent.append(value)
+
+        def recv_json(self):
+            return next(self.events)
+
+        def close(self):
+            self.closed = True
+
+    gateway = FakeGateway()
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: gateway)
+
+    result = sessions.create_session("/tmp/project", "Session title")
+
+    assert result == {"session_id": "session_new", "working_dir": "/tmp/project"}
+    assert gateway.sent[0] == {
+        "type": "subscribe",
+        "id": 1,
+        "working_dir": "/tmp/project",
+        "allow_session_takeover": False,
+        "crash_on_disconnect": False,
+    }
+    assert gateway.sent[1] == {"type": "rename_session", "id": 2, "title": "Session title"}
+    assert gateway.closed
+
+
+def test_message_falls_back_to_persistent_gateway_delivery(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_message_1700000000000_ab"
+    write_session(session_dir, session_id, working_dir="/tmp/project")
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "_scan_session_processes", lambda values, **kwargs: values[0].update(alive=False))
+
+    class FakeGateway:
+        def __init__(self):
+            self.sock = SimpleNamespace(settimeout=lambda value: None)
+            self.sent = []
+            self.events = iter(
+                [
+                    {"type": "session", "session_id": session_id},
+                    {"type": "done", "id": 1},
+                    {"type": "history", "id": 1, "activity": {"is_processing": False}},
+                    {"type": "done", "id": 2},
+                ]
+            )
+
+        def send_json(self, value):
+            self.sent.append(value)
+
+        def recv_json(self):
+            return next(self.events)
+
+        def close(self):
+            pass
+
+    gateway = FakeGateway()
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: gateway)
+    monkeypatch.setattr(sessions.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("TUI path must not run")))
+
+    result = sessions.perform_session_action(session_id, {"action": "message", "content": "hello"})
+
+    assert result["ok"] is True
+    assert result["delivery"] == "gateway_background"
+    assert gateway.sent[1] == {"type": "get_history", "id": 1}
+    assert gateway.sent[-1] == {"type": "message", "id": 2, "content": "hello"}
+    assert gateway.sent[0]["target_session_id"] == session_id
+    assert gateway.sent[0]["allow_session_takeover"] is False
+    assert gateway.sent[0]["crash_on_disconnect"] is False
+
+
+def test_live_session_message_uses_transcript_command(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_live_1700000000000_ab"
+    write_session(session_dir, session_id)
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "_scan_session_processes", lambda values, **kwargs: values[0].update(alive=True))
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(sessions.subprocess, "run", run)
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda **kwargs: (_ for _ in ()).throw(AssertionError("gateway should not be used")))
+
+    result = sessions.perform_session_action(session_id, {"action": "message", "content": "send this"})
+
+    assert result == {"ok": True, "delivery": "transcript"}
+    assert calls[0][0] == [sessions.settings.jcode_bin, "transcript", "-S", session_id, "--mode", "send"]
+    assert calls[0][1]["input"] == "send this"
+    assert calls[0][1]["timeout"] == 10
+    assert calls[0][1]["env"]["JCODE_RUNTIME_DIR"] == sessions.settings.runtime_dir
+
+
+def test_processing_session_message_uses_soft_interrupt(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_busy_1700000000000_ab"
+    write_session(session_dir, session_id)
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "_scan_session_processes", lambda values, **kwargs: values[0].update(alive=False))
+
+    class FakeGateway:
+        def __init__(self):
+            self.sock = SimpleNamespace(settimeout=lambda value: None)
+            self.sent = []
+            self.events = iter(
+                [
+                    {"type": "session", "session_id": session_id},
+                    {"type": "done", "id": 1},
+                    {"type": "history", "id": 1, "activity": {"is_processing": True}},
+                    {"type": "ack", "id": 2},
+                ]
+            )
+
+        def send_json(self, value):
+            self.sent.append(value)
+
+        def recv_json(self):
+            return next(self.events)
+
+        def close(self):
+            pass
+
+    gateway = FakeGateway()
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: gateway)
+
+    result = sessions.perform_session_action(
+        session_id,
+        {"action": "message", "content": "urgent note", "urgent": True},
+    )
+
+    assert result["ok"] is True
+    assert gateway.sent[-1] == {
+        "type": "soft_interrupt",
+        "id": 2,
+        "content": "urgent note",
+        "urgent": True,
+    }
+
+
+def test_handoff_action_posts_label_and_returns_thread_url(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_handoff_1700000000000_ab"
+    write_session(session_dir, session_id, short_name="handoff-short")
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    requests = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return b'{"thread_url":"https://discord.com/channels/g/t"}'
+
+    def open_url(request, timeout):
+        requests.append((request, timeout))
+        return Response()
+
+    monkeypatch.setattr(sessions, "urlopen", open_url)
+
+    result = sessions.perform_session_action(session_id, {"action": "handoff", "content": "Custom label"})
+
+    assert result == {"ok": True, "delivery": "handoff", "detail": "https://discord.com/channels/g/t"}
+    assert requests[0][0].full_url.endswith("/handoff/start")
+    assert json.loads(requests[0][0].data) == {"session_id": session_id, "label": "Custom label"}
+    assert requests[0][1] == 10
+
+
+def test_model_change_persists_atomically_only_when_not_processing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_change_1700000000000_ab"
+    write_session(session_dir, session_id, model="old-model", reasoning_effort="low")
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+
+    class FakeGateway:
+        def __init__(self, is_processing, completion_event):
+            self.sock = SimpleNamespace(settimeout=lambda value: None)
+            self.sent = []
+            self.events = iter(
+                [
+                    {"type": "session", "session_id": session_id},
+                    {"type": "done", "id": 1},
+                    {"type": "history", "id": 1, "activity": {"is_processing": is_processing}},
+                    completion_event,
+                ]
+            )
+
+        def send_json(self, value):
+            self.sent.append(value)
+
+        def recv_json(self):
+            return next(self.events)
+
+        def close(self):
+            pass
+
+    idle = FakeGateway(False, {"type": "model_changed", "id": 2, "model": "new-model"})
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: idle)
+    result = sessions.perform_session_action(session_id, {"action": "set_model", "model": "new-model"})
+    saved = json.loads((session_dir / f"{session_id}.json").read_text(encoding="utf-8"))
+    assert result["ok"] is True
+    assert idle.sent[-1] == {"type": "set_model", "id": 2, "model": "new-model"}
+    assert saved["model"] == "new-model"
+
+    busy = FakeGateway(True, {"type": "done", "id": 2})
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: busy)
+    result = sessions.perform_session_action(session_id, {"action": "rename", "content": "busy title"})
+    saved = json.loads((session_dir / f"{session_id}.json").read_text(encoding="utf-8"))
+    assert result["ok"] is True
+    assert busy.sent[-1] == {"type": "rename_session", "id": 2, "title": "busy title"}
+    assert saved.get("title") is None
+
+
+@pytest.mark.parametrize(
+    ("event", "request_type", "raises", "message"),
+    [
+        ({"type": "model_changed", "id": 2}, "set_model", False, None),
+        ({"type": "reasoning_effort_changed", "id": 2}, "set_reasoning_effort", False, None),
+        ({"type": "compact_result", "id": 2, "success": True}, "compact", False, None),
+        ({"type": "ack", "id": 2}, "soft_interrupt", False, None),
+        ({"type": "ack", "id": 2}, "cancel", False, None),
+        ({"type": "interrupted"}, "cancel", False, None),
+        ({"type": "model_changed", "id": 2, "error": "unknown model"}, "set_model", True, "unknown model"),
+        ({"type": "reasoning_effort_changed", "id": 2, "error": "unsupported effort"}, "set_reasoning_effort", True, "unsupported effort"),
+        ({"type": "compact_result", "id": 2, "success": False}, "compact", True, "Compaction failed"),
+    ],
+)
+def test_gateway_action_accepts_protocol_specific_completion_events(event, request_type, raises, message):
+    from types import SimpleNamespace
+
+    class FakeGateway:
+        def __init__(self):
+            self.sock = SimpleNamespace(settimeout=lambda value: None)
+            self.events = iter([event])
+
+        def send_json(self, value):
+            pass
+
+        def recv_json(self):
+            return next(self.events)
+
+    gateway = FakeGateway()
+    request = {"type": request_type, "id": 2}
+
+    if raises:
+        with pytest.raises(sessions.GatewayError, match=message):
+            sessions._gateway_action_request(gateway, request, timeout=0.01)
+    else:
+        assert sessions._gateway_action_request(gateway, request, timeout=0.01) == event

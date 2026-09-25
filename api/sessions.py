@@ -1,12 +1,22 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
+import socket
 import sqlite3
+import struct
+import subprocess
+import tempfile
+import threading
+import tomllib
 import time
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, urlopen
 
 try:
     from .config import settings
@@ -19,7 +29,11 @@ ACTIVE_PIDS_DIR = settings.active_pids_dir
 INTERNAL_PIDS_DIR = settings.internal_pids_dir
 SESSIONS_DB = settings.sessions_db
 FOCUSED_SESSION_FILE = settings.focused_session_file
+TODOS_DIR = settings.todos_dir
+CONFIG_PATH = settings.config_path
 SESSION_CAP = 10
+_models_cache: dict[str, Any] = {"expires": 0.0, "payload": None}
+_session_write_lock = threading.Lock()
 
 TERMINAL_STATUSES = {
     "cancelled",
@@ -58,9 +72,51 @@ def _load_session_file(session_id: str, sessions_dir: str | None = None) -> dict
     try:
         with open(os.path.join(sessions_dir, f"{session_id}.json"), "r", encoding="utf-8") as fh:
             data = json.load(fh)
-        return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return {}
+    if not isinstance(data, dict):
+        return {}
+
+    journal_path = os.path.join(sessions_dir, f"{session_id}.journal.jsonl")
+    try:
+        with open(journal_path, "r", encoding="utf-8") as fh:
+            journal_lines = fh.readlines()
+    except OSError:
+        return data
+    messages = data.get("messages")
+    if not isinstance(messages, list):
+        messages = []
+        data["messages"] = messages
+    message_ids = {
+        str(message["id"])
+        for message in messages
+        if isinstance(message, dict) and message.get("id") is not None
+    }
+    for line in journal_lines:
+        try:
+            record = json.loads(line)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        meta = record.get("meta")
+        if isinstance(meta, dict):
+            for field in ("parent_id", "title", "updated_at"):
+                if meta.get(field) is not None:
+                    data[field] = meta[field]
+        appended = record.get("append_messages")
+        if not isinstance(appended, list):
+            continue
+        for message in appended:
+            if not isinstance(message, dict):
+                continue
+            message_id = message.get("id")
+            if message_id is not None and str(message_id) in message_ids:
+                continue
+            messages.append(message)
+            if message_id is not None:
+                message_ids.add(str(message_id))
+    return data
 
 
 def _session_status(value: Any) -> str:
@@ -283,6 +339,8 @@ def get_sessions(
                 "working_dir": data.get("working_dir") or (row[1] if len(row) > 1 else "") or "",
                 "provider": data.get("provider_key") or "",
                 "model": data.get("model") or "",
+                "parent_id": data.get("parent_id"),
+                "reasoning_effort": data.get("reasoning_effort") or "",
                 "status": _session_status(data.get("status")),
                 "last_active_at": derive_last_active(data, row),
                 "created_at": _created_at(session_id, data),
@@ -317,3 +375,896 @@ def get_sessions(
         "sessions": sessions[:requested],
         "fetched_at": int(time.time()),
     }
+
+
+def _block_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(text for item in value if (text := _block_text(item)))
+    if isinstance(value, dict):
+        for key in ("text", "content"):
+            if key in value:
+                return _block_text(value[key])
+    return "" if value is None else str(value)
+
+
+def _content_blocks(content: Any) -> list[Any]:
+    if isinstance(content, list):
+        return content
+    return [content] if content is not None else []
+
+
+def _strip_system_reminders(text: str) -> str:
+    prefix = re.compile(r"^\s*<system-reminder>.*?</system-reminder>\s*", re.DOTALL)
+    while prefix.match(text):
+        text = prefix.sub("", text, count=1)
+    return text
+
+
+def _tool_intent(value: Any) -> str:
+    if not isinstance(value, dict):
+        return ""
+    for key in ("intent", "label", "command", "file_path", "path", "query", "action"):
+        item = value.get(key)
+        if item not in (None, ""):
+            result = str(item)
+            return result[:80] if key == "command" else result
+    return ""
+
+
+def _nested_swarm_labels(value: Any) -> list[str]:
+    labels = []
+    if isinstance(value, list):
+        for item in value:
+            labels.extend(_nested_swarm_labels(item))
+    elif isinstance(value, dict):
+        name = str(value.get("tool") or value.get("name") or "").lower()
+        arguments = value.get("input") or value.get("arguments") or value.get("params") or {}
+        if name == "swarm":
+            if value.get("action") not in (None, "", "spawn"):
+                return labels
+            if not isinstance(arguments, dict) or not arguments:
+                arguments = value
+            labels.append(
+                str(
+                    arguments.get("label")
+                    or value.get("label")
+                    or arguments.get("intent")
+                    or value.get("intent")
+                    or ""
+                )
+            )
+        else:
+            for item in value.values():
+                labels.extend(_nested_swarm_labels(item))
+    return labels
+
+
+def _contains_nested_swarm(value: Any) -> bool:
+    if isinstance(value, list):
+        return any(_contains_nested_swarm(item) for item in value)
+    if isinstance(value, dict):
+        if str(value.get("tool") or value.get("name") or "").lower() == "swarm":
+            return True
+        return any(_contains_nested_swarm(item) for item in value.values())
+    return False
+
+
+def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int], dict[str, str]]:
+    normalized: list[dict] = []
+    tools: dict[str, dict] = {}
+    tool_inputs: dict[str, Any] = {}
+    spawned: dict[str, str] = {}
+    totals = {"input": 0, "output": 0}
+    if not isinstance(raw_messages, list):
+        return normalized, totals, spawned
+
+    for index, raw in enumerate(raw_messages):
+        if not isinstance(raw, dict):
+            continue
+        usage = raw.get("token_usage")
+        if isinstance(usage, dict):
+            for key, field in (("input_tokens", "input"), ("output_tokens", "output")):
+                try:
+                    totals[field] += max(0, int(usage.get(key) or 0))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+
+        role = str(raw.get("role") or "").lower()
+        if role not in {"user", "assistant", "system"}:
+            continue
+        blocks = _content_blocks(raw.get("content"))
+        text_blocks = [
+            block if isinstance(block, str) else block.get("text", "")
+            for block in blocks
+            if isinstance(block, str) or (isinstance(block, dict) and block.get("type") == "text")
+        ]
+        if isinstance(raw.get("content"), str):
+            text_blocks = [raw["content"]]
+        elif not blocks and isinstance(raw.get("text"), str):
+            text_blocks = [raw["text"]]
+        internal_reminder = any(str(value).lstrip().startswith("<system-reminder>") for value in text_blocks)
+        if internal_reminder:
+            embedded_user_text = role == "user" and any(
+                _strip_system_reminders(str(value)).strip() for value in text_blocks
+            )
+            if not embedded_user_text:
+                continue
+
+        text: list[str] = []
+        reasoning: list[str] = []
+        tool_calls: list[dict] = []
+        for block in blocks:
+            if isinstance(block, str):
+                if not re.match(r"^\s*\[Attached image associated with the preceding tool result:", block):
+                    text.append(block)
+                continue
+            if not isinstance(block, dict):
+                continue
+            kind = str(block.get("type") or "")
+            if kind == "text":
+                value = str(block.get("text") or "")
+                if not re.match(r"^\s*\[Attached image associated with the preceding tool result:", value):
+                    text.append(value)
+            elif kind in {"reasoning", "reasoning_trace"}:
+                reasoning.append(_block_text(block.get("text") or block.get("content")))
+            elif kind == "tool_use":
+                tool_id = str(block.get("id") or f"tool_{index}_{len(tool_calls)}")
+                tool_input = block.get("input")
+                try:
+                    formatted_input = json.dumps(tool_input, ensure_ascii=False, separators=(",", ":")) if isinstance(tool_input, (dict, list)) else str(tool_input or "")
+                except (TypeError, ValueError):
+                    formatted_input = str(tool_input)
+                call = {
+                    "id": tool_id,
+                    "name": str(block.get("name") or ""),
+                    "intent": _tool_intent(tool_input),
+                    "input": formatted_input,
+                    "output": "",
+                    "error": None,
+                    "status": "running",
+                    "spawned_session_id": None,
+                }
+                tool_calls.append(call)
+                tools[tool_id] = call
+                tool_inputs[tool_id] = tool_input
+            elif kind == "tool_result":
+                tool_id = str(block.get("tool_use_id") or "")
+                call = tools.get(tool_id)
+                result = block.get("content", "")
+                result_text = str(result)
+                if call is not None:
+                    failed = bool(block.get("is_error"))
+                    call["output"] = result_text
+                    call["status"] = "failed" if failed else "succeeded"
+                    call["error"] = result_text if failed else None
+                    matches = re.findall(r"Spawned new agent:\s*(session_[A-Za-z0-9_-]+)", result_text)
+                    name = call["name"].lower()
+                    label = call["intent"]
+                    if name == "swarm":
+                        tool_input = tool_inputs.get(tool_id)
+                        if isinstance(tool_input, dict):
+                            label = str(tool_input.get("label") or tool_input.get("intent") or label)
+                    elif name == "batch":
+                        labels = _nested_swarm_labels(tool_inputs.get(tool_id))
+                        label = (labels[0] if labels else "") or label
+                    else:
+                        labels = []
+                    if matches and (name == "swarm" or (name == "batch" and _contains_nested_swarm(tool_inputs.get(tool_id)))):
+                        call["spawned_session_id"] = matches[0]
+                        if name == "swarm":
+                            spawned[matches[0]] = label
+                        else:
+                            for child_index, child_id in enumerate(matches):
+                                spawned[child_id] = labels[child_index] if child_index < len(labels) else ""
+
+        message_text = "\n".join(part for part in text if part)
+        if role == "user":
+            message_text = _strip_system_reminders(message_text)
+        if role == "user" and not message_text.strip() and not tool_calls:
+            continue
+
+        for field in ("reasoning", "reasoning_trace"):
+            value = raw.get(field)
+            if value:
+                reasoning.append(_block_text(value))
+        message_id = str(raw.get("id") or f"message_{index}")
+        normalized.append(
+            {
+                "id": message_id,
+                "role": role,
+                "content": message_text,
+                "timestamp": _unix_seconds(raw.get("timestamp")),
+                "reasoning": "\n".join(value for value in reasoning if value),
+                "tool_calls": tool_calls,
+            }
+        )
+    return normalized, totals, spawned
+
+
+def _load_todos(session_id: str, todos_dir: str | None = None) -> list[dict]:
+    todos_dir = todos_dir or TODOS_DIR
+    if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
+        return []
+    try:
+        with open(os.path.join(todos_dir, f"{session_id}.json"), "r", encoding="utf-8") as handle:
+            value = json.load(handle)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    return [
+        {
+            "id": str(item.get("id") or ""),
+            "content": str(item["content"]),
+            "status": str(item.get("status") or "pending"),
+            "priority": str(item.get("priority") or "medium"),
+            "confidence": str(item.get("confidence") or ""),
+            "group": item.get("group"),
+        }
+        for item in value
+        if isinstance(item, dict) and isinstance(item.get("content"), str)
+    ] if isinstance(value, list) else []
+
+
+def _session_summary(session_id: str, data: dict) -> dict:
+    short_name = str(data.get("short_name") or "")
+    if not short_name:
+        parts = session_id.split("_", 2)
+        short_name = parts[1] if len(parts) > 1 else session_id
+    return {
+        "id": session_id,
+        "title": str(data.get("title") or ""),
+        "short_name": short_name,
+        "working_dir": str(data.get("working_dir") or ""),
+        "status": _session_status(data.get("status")),
+        "alive": False,
+        "last_active_at": derive_last_active(data),
+        "created_at": _created_at(session_id, data),
+        "is_internal": bool(data.get("parent_id") or data.get("is_debug")),
+        "provider": str(data.get("provider_key") or ""),
+        "model": str(data.get("model") or ""),
+        "parent_id": data.get("parent_id"),
+        "reasoning_effort": str(data.get("reasoning_effort") or ""),
+        "pid": None,
+        "saved": bool(data.get("saved", False)),
+    }
+
+
+def _last_assistant_text(messages: list[dict]) -> str:
+    for message in reversed(messages):
+        if message.get("role") == "assistant" and message.get("content", "").strip():
+            return message["content"][-240:]
+    return ""
+
+
+def get_session_detail(
+    session_id: str,
+    *,
+    sessions_dir: str | None = None,
+    todos_dir: str | None = None,
+    proc_root: str = "/proc",
+) -> dict | None:
+    sessions_dir = sessions_dir or SESSIONS_DIR
+    if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
+        return None
+    if not os.path.isfile(os.path.join(sessions_dir, f"{session_id}.json")):
+        return None
+    data = _load_session_file(session_id, sessions_dir)
+    session = _session_summary(session_id, data)
+    _scan_session_processes([session], proc_root=proc_root, active_pids_dir=ACTIVE_PIDS_DIR)
+    messages, totals, spawned = _normalize_transcript(data.get("messages"))
+    todos = _load_todos(session_id, todos_dir)
+
+    candidates: dict[str, dict] = {}
+    try:
+        names = os.listdir(sessions_dir)
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        worker_id = name[:-5]
+        if worker_id == session_id:
+            continue
+        worker_data = _load_session_file(worker_id, sessions_dir)
+        if worker_data and (worker_data.get("parent_id") == session_id or worker_id in spawned):
+            candidates[worker_id] = worker_data
+
+    workers = []
+    for worker_id, worker_data in candidates.items():
+        worker = _session_summary(worker_id, worker_data)
+        worker_todos = _load_todos(worker_id, todos_dir)
+        worker_messages, _, _ = _normalize_transcript(worker_data.get("messages"))
+        worker["label"] = spawned.get(worker_id) or worker["title"] or worker["short_name"]
+        worker["todos"] = worker_todos
+        worker["todos_total"] = len(worker_todos)
+        worker["todos_completed"] = sum(todo["status"] == "completed" for todo in worker_todos)
+        worker["output_tail"] = _last_assistant_text(worker_messages)
+        workers.append(worker)
+    _scan_session_processes(workers, proc_root=proc_root, active_pids_dir=ACTIVE_PIDS_DIR)
+    workers.sort(key=lambda item: item.get("created_at") or item.get("last_active_at") or 0, reverse=True)
+    return {
+        "session": session,
+        "messages": messages,
+        "todos": todos,
+        "swarm_workers": workers,
+        "token_totals": totals,
+        "fetched_at": int(time.time()),
+    }
+
+
+def _provider_key(value: str, providers: dict) -> str:
+    name = value.strip().lower()
+    normalized = re.sub(r"[^a-z0-9]", "", name)
+    for key, data in providers.items():
+        if normalized == re.sub(r"[^a-z0-9]", "", str(key).lower()):
+            return str(key)
+        if isinstance(data, dict):
+            for label in (data.get("name"), data.get("display_name"), data.get("label")):
+                if label and normalized == re.sub(r"[^a-z0-9]", "", str(label).lower()):
+                    return str(key)
+    aliases = {"openai": "openai-oauth", "zai": "zai", "deepseek": "deepseek"}
+    return aliases.get(normalized, re.sub(r"[^a-z0-9_-]", "", name).replace(" ", "-"))
+
+
+def _picker_matches(key: str, display: str, allowed: set[str]) -> bool:
+    candidates = {key.lower(), display.lower()}
+    normalized = {re.sub(r"[^a-z0-9]", "", value) for value in candidates}
+    allowed_normalized = {re.sub(r"[^a-z0-9]", "", value) for value in allowed}
+    return bool(normalized & allowed_normalized)
+
+
+def _model_option(provider: str, model: str, available: bool = True) -> dict:
+    return {
+        "id": f"{provider}:{model}",
+        "model": model,
+        "provider": provider,
+        "label": f"{provider}: {model}",
+        "available": bool(available),
+    }
+
+
+def get_models() -> dict:
+    now = time.monotonic()
+    if _models_cache["payload"] is not None and now < _models_cache["expires"]:
+        return json.loads(json.dumps(_models_cache["payload"]))
+
+    config: dict = {}
+    try:
+        with open(os.path.expanduser(CONFIG_PATH), "rb") as handle:
+            config = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError):
+        pass
+    providers = config.get("providers", {}) if isinstance(config.get("providers"), dict) else {}
+    selected = str(config.get("default_model") or "openai-oauth:gpt-6-luna")
+    agents = config.get("agents", {}) if isinstance(config.get("agents"), dict) else {}
+    effort = str(agents.get("swarm_effort") or "max")
+    picker = config.get("model_picker_providers", [])
+    allowed = {str(value) for value in picker} if isinstance(picker, list) else set()
+
+    routes: list[dict] = []
+    try:
+        result = subprocess.run(
+            [settings.jcode_bin, "model", "list", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            env={**os.environ, "JCODE_RUNTIME_DIR": settings.runtime_dir},
+            check=False,
+        )
+        if result.returncode == 0:
+            output = json.loads(result.stdout)
+            routes = output.get("routes", []) if isinstance(output, dict) else []
+            if not routes and isinstance(output, dict) and isinstance(output.get("models"), list):
+                routes = [
+                    {"provider": output.get("provider", ""), "model": model, "available": True}
+                    for model in output["models"]
+                    if isinstance(model, str)
+                ]
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        routes = []
+
+    route_options = []
+    for route in routes:
+        if not isinstance(route, dict) or not isinstance(route.get("model"), str):
+            continue
+        display = str(route.get("provider") or "")
+        key = _provider_key(display, providers)
+        if allowed and not _picker_matches(key, display, allowed):
+            continue
+        route_options.append(_model_option(key, route["model"], route.get("available", True)))
+    effective_allowed = allowed
+    if not route_options and allowed:
+        effective_allowed = set()
+        route_options = [
+            _model_option(_provider_key(str(route.get("provider") or ""), providers), route["model"], route.get("available", True))
+            for route in routes
+            if isinstance(route, dict) and isinstance(route.get("model"), str)
+        ]
+
+    options: dict[str, dict] = {}
+    for option in route_options:
+        options[option["id"]] = option
+    for provider, data in providers.items():
+        if not isinstance(data, dict):
+            continue
+        display = str(data.get("name") or data.get("display_name") or provider)
+        if effective_allowed and not _picker_matches(str(provider), display, effective_allowed):
+            continue
+        models = data.get("models", [])
+        if not isinstance(models, list):
+            continue
+        for model_data in models:
+            model = model_data.get("id") if isinstance(model_data, dict) else model_data
+            if isinstance(model, str) and model:
+                option = _model_option(str(provider), model, options.get(f"{provider}:{model}", {}).get("available", True))
+                options[option["id"]] = option
+
+    preferred = _model_option("openai-oauth", "gpt-6-luna", True)
+    options.pop(preferred["id"], None)
+    ordered = [preferred]
+    if selected not in options and selected != preferred["id"]:
+        provider, separator, model = selected.partition(":")
+        if separator and provider and model:
+            selected_option = _model_option(provider, model, True)
+            options[selected_option["id"]] = selected_option
+    if selected in options:
+        ordered.append(options.pop(selected))
+    ordered.extend(options[key] for key in sorted(options))
+    payload = {
+        "selected_model": selected,
+        "default_effort": effort,
+        "efforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+        "models": ordered,
+        "fetched_at": int(time.time()),
+    }
+    _models_cache.update(payload=payload, expires=time.monotonic() + 60)
+    return json.loads(json.dumps(payload))
+
+
+class GatewayError(RuntimeError):
+    pass
+
+
+class GatewayWebSocket:
+    """Small RFC6455 client for the loopback Jcode gateway."""
+
+    def __init__(self, sock: socket.socket):
+        self.sock = sock
+
+    @classmethod
+    def connect(cls, url: str, timeout: float = 8) -> "GatewayWebSocket":
+        parsed = urlsplit(url)
+        if parsed.scheme != "ws" or not parsed.hostname:
+            raise GatewayError("gateway URL must use ws")
+        raw = socket.create_connection((parsed.hostname, parsed.port or 80), timeout=timeout)
+        try:
+            key = base64.b64encode(os.urandom(16)).decode("ascii")
+            path = parsed.path or "/"
+            if parsed.query:
+                path += "?" + parsed.query
+            request = (
+                f"GET {path} HTTP/1.1\r\nHost: {parsed.netloc}\r\n"
+                "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            )
+            raw.sendall(request.encode("ascii"))
+            response = bytearray()
+            while b"\r\n\r\n" not in response:
+                part = raw.recv(1)
+                if not part:
+                    raise GatewayError("gateway closed during websocket handshake")
+                response.extend(part)
+                if len(response) > 65536:
+                    raise GatewayError("gateway handshake too large")
+            lines = response.decode("latin1").split("\r\n")
+            if not lines or len(lines[0].split()) < 2 or lines[0].split()[1] != "101":
+                raise GatewayError("gateway websocket handshake failed")
+            headers = {}
+            for line in lines[1:]:
+                if ":" in line:
+                    name, value = line.split(":", 1)
+                    headers[name.lower().strip()] = value.strip()
+            expected = base64.b64encode(
+                hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+            ).decode("ascii")
+            if headers.get("sec-websocket-accept") != expected:
+                raise GatewayError("gateway websocket accept mismatch")
+            return cls(raw)
+        except Exception:
+            raw.close()
+            raise
+
+    def _read_exact(self, length: int) -> bytes:
+        result = bytearray()
+        while len(result) < length:
+            part = self.sock.recv(length - len(result))
+            if not part:
+                raise GatewayError("gateway socket closed")
+            result.extend(part)
+        return bytes(result)
+
+    def _send_frame(self, opcode: int, payload: bytes) -> None:
+        size = len(payload)
+        if size < 126:
+            header = bytes((0x80 | opcode, 0x80 | size))
+        elif size <= 65535:
+            header = bytes((0x80 | opcode, 0x80 | 126)) + struct.pack("!H", size)
+        else:
+            header = bytes((0x80 | opcode, 0x80 | 127)) + struct.pack("!Q", size)
+        mask = os.urandom(4)
+        masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+        self.sock.sendall(header + mask + masked)
+
+    def send_json(self, value: dict) -> None:
+        self._send_frame(1, json.dumps(value, separators=(",", ":")).encode("utf-8"))
+
+    def recv_json(self) -> dict:
+        fragments: list[bytes] = []
+        while True:
+            first, second = self._read_exact(2)
+            final = bool(first & 0x80)
+            opcode = first & 0x0F
+            length = second & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", self._read_exact(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self._read_exact(8))[0]
+            if length > 16 * 1024 * 1024:
+                raise GatewayError("gateway frame too large")
+            mask = self._read_exact(4) if second & 0x80 else b""
+            payload = bytearray(self._read_exact(length))
+            if mask:
+                for index in range(length):
+                    payload[index] ^= mask[index % 4]
+            if opcode == 9:
+                self._send_frame(10, bytes(payload))
+                continue
+            if opcode == 10:
+                continue
+            if opcode == 8:
+                raise GatewayError("gateway sent close")
+            if opcode == 0:
+                if not fragments:
+                    raise GatewayError("orphan websocket continuation")
+                fragments.append(bytes(payload))
+                if not final:
+                    continue
+                payload = bytearray(b"".join(fragments))
+                fragments = []
+                opcode = 1
+            elif opcode in {1, 2} and not final:
+                fragments = [bytes(payload)]
+                continue
+            elif opcode not in {1, 2}:
+                continue
+            try:
+                value = json.loads(payload.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise GatewayError("gateway sent invalid JSON") from exc
+            if not isinstance(value, dict):
+                raise GatewayError("gateway response was not an object")
+            return value
+
+    def close(self) -> None:
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+
+
+def _gateway_url() -> str:
+    configured = settings.gateway_ws or "ws://127.0.0.1:7643/ws"
+    parsed = urlsplit(configured)
+    if parsed.scheme != "ws" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        configured = "ws://127.0.0.1:7643/ws"
+        parsed = urlsplit(configured)
+    try:
+        with open(settings.token_file, "r", encoding="utf-8") as handle:
+            token = handle.read().strip()
+    except OSError as exc:
+        raise GatewayError("gateway token unavailable") from exc
+    if not token:
+        raise GatewayError("gateway token unavailable")
+    query = parsed.query
+    query += ("&" if query else "") + urlencode({"token": token})
+    return parsed._replace(query=query).geturl()
+
+
+def _gateway_connect(timeout: float = 8) -> GatewayWebSocket:
+    return GatewayWebSocket.connect(_gateway_url(), timeout)
+
+
+def _gateway_error(event: dict) -> str | None:
+    if event.get("type") != "error":
+        return None
+    return str(event.get("message") or event.get("detail") or "Gateway request failed")
+
+
+def _wait_gateway_done(
+    client: GatewayWebSocket,
+    request_id: int,
+    timeout: float = 8,
+    request_type: str | None = None,
+) -> dict | None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        client.sock.settimeout(max(0.1, deadline - time.monotonic()))
+        event = client.recv_json()
+        event_type = event.get("type")
+        matching_request = event.get("id") == request_id
+        if event_type == "error" and event.get("id") in (None, request_id):
+            raise GatewayError(_gateway_error(event) or "Gateway request failed")
+        if event_type == "interrupted" and request_type in {"soft_interrupt", "cancel"}:
+            return event
+        if matching_request:
+            if error := _gateway_error(event):
+                raise GatewayError(error)
+            if event_type in {"model_changed", "reasoning_effort_changed"} and event.get("error"):
+                raise GatewayError(str(event["error"]))
+            if event_type == "compact_result" and event.get("success") is False:
+                raise GatewayError(str(event.get("message") or "Compaction failed"))
+            if event_type in {"model_changed", "reasoning_effort_changed", "compact_result"}:
+                return event
+            if event_type == "done" or (
+                request_type in {"soft_interrupt", "cancel"} and event_type == "ack"
+            ):
+                return event
+    raise GatewayError("gateway request timed out")
+
+
+def _gateway_subscribe(
+    client: GatewayWebSocket,
+    *,
+    working_dir: str = "",
+    target_session_id: str | None = None,
+    timeout: float = 8,
+) -> str | None:
+    request = {
+        "type": "subscribe",
+        "id": 1,
+        "working_dir": working_dir,
+        "allow_session_takeover": False,
+        "crash_on_disconnect": False,
+    }
+    if target_session_id:
+        request["target_session_id"] = target_session_id
+    client.send_json(request)
+    deadline = time.monotonic() + timeout
+    session_id = None
+    done = False
+    while time.monotonic() < deadline and not done:
+        client.sock.settimeout(max(0.1, deadline - time.monotonic()))
+        event = client.recv_json()
+        if event.get("type") == "session":
+            session_id = event.get("session_id") or session_id
+        if event.get("id") == 1:
+            if error := _gateway_error(event):
+                raise GatewayError(error)
+            done = event.get("type") == "done"
+        elif event.get("type") == "error" and event.get("id") is None:
+            raise GatewayError(_gateway_error(event) or "Gateway subscribe failed")
+    if not done:
+        raise GatewayError("gateway subscribe timed out")
+    return str(session_id) if session_id else None
+
+
+def _gateway_history(client: GatewayWebSocket, timeout: float = 8) -> dict:
+    request_id = 1
+    client.send_json({"type": "get_history", "id": request_id})
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        client.sock.settimeout(max(0.1, deadline - time.monotonic()))
+        event = client.recv_json()
+        if event.get("type") == "history" and event.get("id") == request_id:
+            return event
+        if event.get("type") == "error" and event.get("id") in (None, request_id):
+            raise GatewayError(_gateway_error(event) or "Gateway history request failed")
+    raise GatewayError("gateway history timed out")
+
+
+def create_session(working_dir: str = "/home/ubuntu", title: str | None = None) -> dict:
+    client = _gateway_connect()
+    try:
+        session_id = _gateway_subscribe(client, working_dir=working_dir)
+        if not session_id:
+            raise GatewayError("gateway did not return a session id")
+        if title is not None:
+            client.send_json({"type": "rename_session", "id": 2, "title": title})
+            _wait_gateway_done(client, 2)
+        return {"session_id": session_id, "working_dir": working_dir}
+    finally:
+        client.close()
+
+
+def _persist_session_field(session_id: str, field: str, value: Any) -> bool:
+    if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
+        return False
+    path = os.path.join(SESSIONS_DIR, f"{session_id}.json")
+    with _session_write_lock:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict):
+                return False
+            data[field] = value
+            directory = os.path.dirname(path)
+            fd, temporary = tempfile.mkstemp(prefix=f".{session_id}.", dir=directory, text=True)
+            try:
+                os.chmod(temporary, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(data, handle, ensure_ascii=False, separators=(",", ":"))
+                    handle.write("\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, path)
+            except Exception:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+                raise
+            return True
+        except (OSError, ValueError, TypeError):
+            return False
+
+
+def _history_is_processing(history: dict | None) -> bool | None:
+    if not isinstance(history, dict):
+        return None
+    activity = history.get("activity")
+    if isinstance(activity, dict) and isinstance(activity.get("is_processing"), bool):
+        return activity["is_processing"]
+    if isinstance(history.get("is_processing"), bool):
+        return history["is_processing"]
+    # The gateway omits activity when idle and emits a snapshot only while processing.
+    return False
+
+
+def _gateway_action_request(client: GatewayWebSocket, request: dict, timeout: float = 8) -> dict | None:
+    client.send_json(request)
+    return _wait_gateway_done(client, int(request["id"]), timeout, request.get("type"))
+
+
+def _send_message_in_background(
+    session_id: str,
+    working_dir: str,
+    content: str,
+    urgent: bool = False,
+) -> dict:
+    dispatched = threading.Event()
+    result: dict[str, Any] = {}
+
+    def run() -> None:
+        client = None
+        request_id = 2
+        try:
+            client = _gateway_connect(timeout=8)
+            _gateway_subscribe(
+                client,
+                working_dir=working_dir,
+                target_session_id=session_id,
+                timeout=10,
+            )
+            history = _gateway_history(client, timeout=10)
+            processing = _history_is_processing(history)
+            kind = "soft_interrupt" if processing else "message"
+            request = {"type": kind, "id": request_id, "content": content}
+            if kind == "soft_interrupt":
+                request["urgent"] = urgent
+            client.send_json(request)
+            result["ok"] = True
+            result["action"] = kind
+            dispatched.set()
+            _wait_gateway_done(client, request_id, timeout=15 * 60, request_type=kind)
+        except Exception as exc:
+            result["turn_error" if dispatched.is_set() else "error"] = str(exc)
+        finally:
+            if not dispatched.is_set():
+                dispatched.set()
+            if client is not None:
+                client.close()
+
+    threading.Thread(target=run, name=f"session-message-{session_id}", daemon=True).start()
+    if not dispatched.wait(20):
+        return {"ok": False, "detail": "Gateway did not dispatch the message in time"}
+    if result.get("error"):
+        return {"ok": False, "detail": result["error"]}
+    return {"ok": True, "delivery": "gateway_background", "detail": result.get("action", "message")}
+
+
+def _send_handoff(session_id: str, content: str, data: dict) -> dict:
+    label = content or str(data.get("short_name") or session_id.split("_", 2)[1])
+    body = json.dumps({"session_id": session_id, "label": label}).encode("utf-8")
+    request = Request(
+        settings.handoff_url.rstrip("/") + "/handoff/start",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=10) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        return {"ok": False, "detail": str(exc)}
+    if not isinstance(result, dict):
+        return {"ok": False, "detail": "Handoff service returned an invalid response"}
+    url = result.get("thread_url") or result.get("url") or result.get("thread")
+    return {"ok": True, "delivery": "handoff", "detail": str(url or "Handoff started")}
+
+
+def perform_session_action(session_id: str, action: dict) -> dict:
+    if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
+        return {"ok": False, "detail": "Invalid session id"}
+    data = _load_session_file(session_id)
+    if not data:
+        return {"ok": False, "detail": "Session not found"}
+    kind = str(action.get("action") or "message")
+    content = str(action.get("content") or "")
+    working_dir = str(data.get("working_dir") or "/home/ubuntu")
+
+    if kind == "handoff":
+        return _send_handoff(session_id, content, data)
+    if kind == "message":
+        probe = _session_summary(session_id, data)
+        _scan_session_processes([probe], active_pids_dir=ACTIVE_PIDS_DIR)
+        if probe["alive"]:
+            try:
+                result = subprocess.run(
+                    [settings.jcode_bin, "transcript", "-S", session_id, "--mode", "send"],
+                    input=content,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    env={**os.environ, "JCODE_RUNTIME_DIR": settings.runtime_dir},
+                    check=False,
+                )
+                if result.returncode == 0:
+                    return {"ok": True, "delivery": "transcript"}
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return _send_message_in_background(session_id, working_dir, content, bool(action.get("urgent")))
+
+    types = {
+        "soft_interrupt": "soft_interrupt",
+        "cancel": "cancel",
+        "set_model": "set_model",
+        "set_reasoning_effort": "set_reasoning_effort",
+        "compact": "compact",
+        "clear": "clear",
+        "rename": "rename_session",
+    }
+    if kind not in types:
+        return {"ok": False, "detail": f"Unsupported action: {kind}"}
+    client = None
+    try:
+        client = _gateway_connect(timeout=8)
+        _gateway_subscribe(client, working_dir=working_dir, target_session_id=session_id)
+        field = {"set_model": "model", "set_reasoning_effort": "reasoning_effort", "rename": "title"}.get(kind)
+        if field:
+            try:
+                history = _gateway_history(client, timeout=5)
+            except Exception:
+                history = None
+        else:
+            history = None
+        request = {"type": types[kind], "id": 2}
+        if kind == "soft_interrupt":
+            request.update(content=content, urgent=bool(action.get("urgent")))
+        elif kind == "set_model":
+            request["model"] = action.get("model") or ""
+        elif kind == "set_reasoning_effort":
+            request["effort"] = action.get("effort") or ""
+        elif kind == "rename":
+            request["title"] = content
+        _gateway_action_request(client, request)
+        value = {"set_model": action.get("model"), "set_reasoning_effort": action.get("effort"), "rename": content}.get(kind)
+        if field and value is not None and _history_is_processing(history) is False:
+            _persist_session_field(session_id, field, value)
+        return {"ok": True, "delivery": "gateway"}
+    except Exception as exc:
+        return {"ok": False, "detail": str(exc)}
+    finally:
+        if client is not None:
+            client.close()

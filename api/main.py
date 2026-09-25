@@ -1,16 +1,23 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 
-from fastapi import APIRouter, FastAPI, Query, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 try:
     from . import brain, gateway_token, graphs, sessions, tokens, usage
     from .models import (
+        CreateSessionRequest,
+        CreateSessionResponse,
         GatewayTokenResponse,
         HealthResponse,
+        ModelsResponse,
+        SessionActionRequest,
+        SessionActionResponse,
+        SessionDetailResponse,
         SessionsResponse,
         TokensResponse,
         UsageResponse,
@@ -23,8 +30,14 @@ except ImportError:  # pragma: no cover - supports `cd api` local imports
     import tokens
     import usage
     from models import (
+        CreateSessionRequest,
+        CreateSessionResponse,
         GatewayTokenResponse,
         HealthResponse,
+        ModelsResponse,
+        SessionActionRequest,
+        SessionActionResponse,
+        SessionDetailResponse,
         SessionsResponse,
         TokensResponse,
         UsageResponse,
@@ -61,6 +74,38 @@ def create_app() -> FastAPI:
         include_internal: bool = False,
     ):
         return sessions.get_sessions(limit=limit, include_internal=include_internal)
+
+    @router.get("/sessions/{session_id}", response_model=SessionDetailResponse)
+    def get_session_detail(session_id: str):
+        if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
+            raise HTTPException(status_code=400, detail="Invalid session id")
+        session_path = os.path.join(sessions.SESSIONS_DIR, f"{session_id}.json")
+        if not os.path.isfile(session_path):
+            raise HTTPException(status_code=404, detail="Session not found")
+        result = sessions.get_session_detail(session_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return result
+
+    @router.get("/models", response_model=ModelsResponse)
+    def get_models():
+        return sessions.get_models()
+
+    @router.post("/sessions", response_model=CreateSessionResponse)
+    def create_session(body: CreateSessionRequest):
+        try:
+            return sessions.create_session(body.working_dir, body.title)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @router.post("/sessions/{session_id}/messages", response_model=SessionActionResponse)
+    def session_action(session_id: str, body: SessionActionRequest):
+        if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
+            raise HTTPException(status_code=400, detail="Invalid session id")
+        result = sessions.perform_session_action(session_id, body.model_dump())
+        if result.get("detail") == "Session not found":
+            raise HTTPException(status_code=404, detail="Session not found")
+        return {**result, "session_id": session_id, "action": body.action}
 
     @router.post("/gateway-token", response_model=GatewayTokenResponse)
     def get_gateway_token(request: Request):

@@ -13,8 +13,10 @@ class Settings:
     user_home: str = ""
     runtime_dir: str = DEFAULT_RUNTIME_DIR
     token_file: str = "/home/ubuntu/.jcode/ui-token"
+    config_path: str = "/home/ubuntu/.jcode/config.toml"
     zai_env: str = "/home/ubuntu/.config/jcode/zai.env"
     sessions_dir: str = "/home/ubuntu/.jcode/sessions"
+    todos_dir: str = "/home/ubuntu/.jcode/todos"
     active_pids_dir: str = "/home/ubuntu/.jcode/active_pids"
     internal_pids_dir: str = "/home/ubuntu/.jcode/internal_pids"
     focused_session_file: str = "/home/ubuntu/.jcode/last_focused_client_session"
@@ -28,6 +30,7 @@ class Settings:
     usage_tz: str = "America/Toronto"
     graph_nodes: int = 1200
     gateway_ws: str = ""
+    handoff_url: str = "http://127.0.0.1:8090"
 
 
 def _int_env(name: str, default: int) -> int:
@@ -43,8 +46,10 @@ def load_settings() -> Settings:
         user_home=os.environ.get("JCODE_USER_HOME", Settings.user_home),
         runtime_dir=os.environ.get("JCODE_RUNTIME_DIR", DEFAULT_RUNTIME_DIR),
         token_file=os.environ.get("JCODE_UI_TOKEN_FILE", Settings.token_file),
+        config_path=os.environ.get("JCODE_CONFIG_PATH", Settings.config_path),
         zai_env=os.environ.get("JCODE_ZAI_ENV", Settings.zai_env),
         sessions_dir=os.environ.get("JCODE_SESSIONS_DIR", Settings.sessions_dir),
+        todos_dir=os.environ.get("JCODE_TODOS_DIR", Settings.todos_dir),
         active_pids_dir=os.environ.get("JCODE_ACTIVE_PIDS", Settings.active_pids_dir),
         internal_pids_dir=os.environ.get("JCODE_INTERNAL_PIDS", Settings.internal_pids_dir),
         focused_session_file=os.environ.get(
@@ -62,6 +67,7 @@ def load_settings() -> Settings:
         usage_tz=os.environ.get("JCODE_USAGE_TZ", Settings.usage_tz),
         graph_nodes=_int_env("JCODE_GRAPH_NODES", Settings.graph_nodes),
         gateway_ws=os.environ.get("JCODE_GATEWAY_WS", Settings.gateway_ws),
+        handoff_url=os.environ.get("JCODE_HANDOFF_URL", Settings.handoff_url),
     )
 
 
