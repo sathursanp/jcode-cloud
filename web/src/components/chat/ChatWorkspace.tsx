@@ -11,7 +11,7 @@ import { useSessionChat } from "./use-session-chat";
 
 const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 /** Sessions requested for the sidebar, and for a server-side search, which matches beyond this page. */
-const SESSION_LIST_LIMIT = 30;
+const SESSION_LIST_LIMIT = 10;
 const SESSION_SEARCH_LIMIT = 50;
 const SEARCH_DEBOUNCE_MS = 300;
 const SLASH_COMMANDS = [

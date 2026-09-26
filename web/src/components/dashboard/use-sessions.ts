@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type SessionsResponse } from "@/lib/api";
 
 /** Latest sessions shown on the dashboard panel. The full list lives in the chat sidebar. */
-export const SESSION_LIMIT = 5;
+export const SESSION_LIMIT = 10;
 
 export function useSessions() {
   const [data, setData] = useState<SessionsResponse | null>(null);
@@ -18,7 +18,7 @@ export function useSessions() {
     try {
       const response = await api.sessions(SESSION_LIMIT, false);
       if (seq !== requestSeq.current) return;
-      // The panel renders the newest few; `counts` still carries the full total.
+      // The panel renders the newest 10; `counts` still carries the full total.
       setData({ ...response, sessions: response.sessions.slice(0, SESSION_LIMIT) });
       setError(null);
     } catch (reason) {
