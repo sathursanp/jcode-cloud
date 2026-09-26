@@ -677,11 +677,23 @@ def test_live_session_message_uses_gateway_background_not_transcript(tmp_path, m
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("TUI transcript path must not run")),
     )
 
-    result = sessions.perform_session_action(session_id, {"action": "message", "content": "send this"})
+    result = sessions.perform_session_action(
+        session_id,
+        {
+            "action": "message",
+            "content": "send this",
+            "images": [{"mime_type": "image/jpeg", "data_base64": "/9j/"}],
+        },
+    )
 
     assert result == {"ok": True, "delivery": "gateway_background", "detail": "message"}
     assert gateway.sent[1] == {"type": "get_history", "id": 1}
-    assert gateway.sent[-1] == {"type": "message", "id": 2, "content": "send this"}
+    assert gateway.sent[-1] == {
+        "type": "message",
+        "id": 2,
+        "content": "send this",
+        "images": [("image/jpeg", "/9j/")],
+    }
     assert gateway.sent[0]["target_session_id"] == session_id
 
 
@@ -722,7 +734,12 @@ def test_processing_session_message_uses_soft_interrupt(tmp_path, monkeypatch):
 
     result = sessions.perform_session_action(
         session_id,
-        {"action": "message", "content": "urgent note", "urgent": True},
+        {
+            "action": "message",
+            "content": "urgent note",
+            "urgent": True,
+            "images": [{"mime_type": "image/jpeg", "data_base64": "/9j/"}],
+        },
     )
 
     assert result["ok"] is True
@@ -731,7 +748,26 @@ def test_processing_session_message_uses_soft_interrupt(tmp_path, monkeypatch):
         "id": 2,
         "content": "urgent note",
         "urgent": True,
+        "images": [("image/jpeg", "/9j/")],
     }
+
+
+def test_transcript_messages_include_reported_input_token_usage():
+    messages, totals, _ = sessions._normalize_transcript(
+        [
+            {
+                "id": "assistant-with-usage",
+                "role": "assistant",
+                "content": "Answer",
+                "token_usage": {"input_tokens": 1234, "output_tokens": 21},
+            },
+            {"id": "user-without-usage", "role": "user", "content": "Question"},
+        ]
+    )
+
+    assert messages[0]["input_tokens"] == 1234
+    assert "input_tokens" not in messages[1]
+    assert totals == {"input": 1234, "output": 21}
 
 
 def test_handoff_action_posts_label_and_returns_thread_url(tmp_path, monkeypatch):

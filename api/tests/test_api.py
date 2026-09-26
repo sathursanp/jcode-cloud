@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import pytest
 
 from api import gateway_token, graphs, sessions, tokens, usage
 from api.main import create_app
+from api.models import SessionActionRequest
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -119,7 +122,12 @@ def test_session_detail_route_returns_typed_transcript_fields(monkeypatch, tmp_p
                 "parent_id": "session_parent",
                 "reasoning_effort": "high",
                 "messages": [
-                    {"id": "u1", "role": "user", "content": [{"type": "text", "text": "hello"}]}
+                    {
+                        "id": "u1",
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "hello"}],
+                        "token_usage": {"input_tokens": 123, "output_tokens": 7},
+                    }
                 ],
             }
         ),
@@ -136,7 +144,8 @@ def test_session_detail_route_returns_typed_transcript_fields(monkeypatch, tmp_p
     assert body["session"]["parent_id"] == "session_parent"
     assert body["session"]["reasoning_effort"] == "high"
     assert body["messages"][0]["content"] == "hello"
-    assert body["token_totals"] == {"input": 0, "output": 0}
+    assert body["messages"][0]["input_tokens"] == 123
+    assert body["token_totals"] == {"input": 123, "output": 7}
 
 
 def test_models_route_merges_configured_models_and_available_cli_routes(monkeypatch, tmp_path):
@@ -152,6 +161,7 @@ id = "glm-5.3"
 [providers.openai-oauth]
 [[providers.openai-oauth.models]]
 id = "gpt-6-luna"
+context_window = 1000000
 ''',
         encoding="utf-8",
     )
@@ -185,6 +195,89 @@ id = "gpt-6-luna"
         "zai:glm-5.3",
     }
     assert all(item["provider"].lower() != "anthropic" for item in body["models"])
+    options = {item["id"]: item for item in body["models"]}
+    assert options["openai-oauth:gpt-6-luna"]["context_window"] == 1000000
+    assert options["zai:glm-5.3"].get("context_window") is None
+
+
+def test_session_action_request_accepts_bounded_jpeg_attachments():
+    request = SessionActionRequest.model_validate(
+        {
+            "action": "message",
+            "content": "Describe this",
+            "images": [{"mime_type": "image/jpeg", "data_base64": "/9j/"}],
+        }
+    )
+
+    assert request.images[0].mime_type == "image/jpeg"
+    assert request.model_dump()["images"] == [
+        {"mime_type": "image/jpeg", "data_base64": "/9j/"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        {"mime_type": "image/jpeg", "data_base64": "not-base64"},
+        {"mime_type": "image/jpeg", "data_base64": "iVBORw0KGgo="},
+        {"mime_type": "text/plain", "data_base64": "aGVsbG8="},
+    ],
+)
+def test_session_action_request_rejects_invalid_image_payloads(image):
+    with pytest.raises(ValueError):
+        SessionActionRequest.model_validate(
+            {"action": "message", "content": "Inspect", "images": [image]}
+        )
+
+
+def test_session_action_request_rejects_per_image_and_aggregate_limits():
+    oversized = b"\xff\xd8\xff" + b"x" * (4 * 1024 * 1024)
+    with pytest.raises(ValueError):
+        SessionActionRequest.model_validate(
+            {
+                "action": "message",
+                "images": [
+                    {"mime_type": "image/jpeg", "data_base64": base64.b64encode(oversized).decode()}
+                ],
+            }
+        )
+
+    one = (12 * 1024 * 1024) // 4 + 1
+    payload = base64.b64encode(b"\xff\xd8\xff" + b"x" * (one - 3)).decode()
+    with pytest.raises(ValueError):
+        SessionActionRequest.model_validate(
+            {
+                "action": "message",
+                "images": [{"mime_type": "image/jpeg", "data_base64": payload}] * 4,
+            }
+        )
+
+
+def test_session_action_request_rejects_more_than_eight_images():
+    image = {"mime_type": "image/jpeg", "data_base64": "/9j/"}
+    with pytest.raises(ValueError):
+        SessionActionRequest.model_validate(
+            {"action": "message", "images": [image] * 9}
+        )
+
+
+def test_session_action_route_returns_422_for_invalid_media(monkeypatch):
+    monkeypatch.setattr(
+        sessions,
+        "perform_session_action",
+        lambda *args, **kwargs: pytest.fail("invalid payload reached session dispatch"),
+    )
+
+    response = TestClient(create_app()).post(
+        "/api/v2/sessions/session_media/messages",
+        json={
+            "action": "message",
+            "content": "Look",
+            "images": [{"mime_type": "image/jpeg", "data_base64": "broken"}],
+        },
+    )
+
+    assert response.status_code == 422
 
 
 def test_models_route_uses_provider_config_and_human_labels(monkeypatch, tmp_path):
@@ -290,27 +383,33 @@ id = "glm-5.3"
 
 
 def test_create_session_and_action_routes_return_service_results(monkeypatch):
+    dispatched = []
     monkeypatch.setattr(
         sessions,
         "create_session",
         lambda working_dir, title=None: {"session_id": "session_new", "working_dir": working_dir},
     )
-    monkeypatch.setattr(
-        sessions,
-        "perform_session_action",
-        lambda session_id, action: {
+
+    def perform_action(session_id, action):
+        dispatched.append(action)
+        return {
             "ok": True,
             "session_id": session_id,
             "action": action["action"],
             "delivery": "gateway_background",
-        },
-    )
+        }
+
+    monkeypatch.setattr(sessions, "perform_session_action", perform_action)
     client = TestClient(create_app())
 
     created = client.post("/api/v2/sessions", json={"working_dir": "/tmp/project", "title": "New"})
     action = client.post(
         "/api/v2/sessions/session_new/messages",
-        json={"action": "message", "content": "Hello"},
+        json={
+            "action": "message",
+            "content": "Hello",
+            "images": [{"mime_type": "image/jpeg", "data_base64": "/9j/"}],
+        },
     )
 
     assert created.status_code == 200
@@ -323,3 +422,6 @@ def test_create_session_and_action_routes_return_service_results(monkeypatch):
         "delivery": "gateway_background",
         "detail": None,
     }
+    assert dispatched[0]["images"] == [
+        {"mime_type": "image/jpeg", "data_base64": "/9j/"}
+    ]

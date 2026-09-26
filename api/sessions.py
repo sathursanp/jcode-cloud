@@ -470,12 +470,19 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
         if not isinstance(raw, dict):
             continue
         usage = raw.get("token_usage")
+        message_input_tokens = None
         if isinstance(usage, dict):
             for key, field in (("input_tokens", "input"), ("output_tokens", "output")):
                 try:
                     totals[field] += max(0, int(usage.get(key) or 0))
                 except (TypeError, ValueError, OverflowError):
                     pass
+            try:
+                value = usage.get("input_tokens")
+                if value is not None and not isinstance(value, bool):
+                    message_input_tokens = max(0, int(value))
+            except (TypeError, ValueError, OverflowError):
+                pass
 
         role = str(raw.get("role") or "").lower()
         if role not in {"user", "assistant", "system"}:
@@ -577,16 +584,17 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
             if value:
                 reasoning.append(_block_text(value))
         message_id = str(raw.get("id") or f"message_{index}")
-        normalized.append(
-            {
-                "id": message_id,
-                "role": role,
-                "content": message_text,
-                "timestamp": _unix_seconds(raw.get("timestamp")),
-                "reasoning": "\n".join(value for value in reasoning if value),
-                "tool_calls": tool_calls,
-            }
-        )
+        message = {
+            "id": message_id,
+            "role": role,
+            "content": message_text,
+            "timestamp": _unix_seconds(raw.get("timestamp")),
+            "reasoning": "\n".join(value for value in reasoning if value),
+            "tool_calls": tool_calls,
+        }
+        if message_input_tokens is not None:
+            message["input_tokens"] = message_input_tokens
+        normalized.append(message)
     return normalized, totals, spawned
 
 
@@ -793,8 +801,13 @@ def _internal_model(model: str) -> bool:
     return re.match(r"^(?:chat_\d+|tab_)", model) is not None
 
 
-def _model_option(provider: str, model: str, available: bool = True) -> dict:
-    return {
+def _model_option(
+    provider: str,
+    model: str,
+    available: bool = True,
+    context_window: Any = None,
+) -> dict:
+    option = {
         "id": f"{provider}:{model}",
         "model": model,
         "provider": provider,
@@ -802,6 +815,9 @@ def _model_option(provider: str, model: str, available: bool = True) -> dict:
         "label": _model_label(model),
         "available": bool(available),
     }
+    if type(context_window) is int and context_window > 0:
+        option["context_window"] = context_window
+    return option
 
 
 def get_models() -> dict:
@@ -817,6 +833,17 @@ def get_models() -> dict:
         pass
     providers = config.get("providers", {}) if isinstance(config.get("providers"), dict) else {}
     provider_cfg = config.get("provider", {}) if isinstance(config.get("provider"), dict) else {}
+    configured_context_windows: dict[str, int] = {}
+    for provider, data in providers.items():
+        if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+            continue
+        for model_data in data["models"]:
+            if not isinstance(model_data, dict):
+                continue
+            model = model_data.get("id")
+            context_window = model_data.get("context_window")
+            if isinstance(model, str) and type(context_window) is int and context_window > 0:
+                configured_context_windows[f"{provider}:{model}"] = context_window
     selected = str(
         provider_cfg.get("default_model")
         or config.get("default_model")
@@ -862,7 +889,12 @@ def get_models() -> dict:
         model = route["model"]
         if _internal_model(model):
             continue
-        option = _model_option(key, model, route.get("available", True))
+        option = _model_option(
+            key,
+            model,
+            route.get("available", True),
+            configured_context_windows.get(f"{key}:{model}"),
+        )
         route_availability[option["id"]] = option["available"]
         if option["available"] or option["id"] == selected:
             unfiltered_options.append(option)
@@ -895,19 +927,28 @@ def get_models() -> dict:
             )
             if not available and model_id != selected:
                 continue
-            option = _model_option(str(provider), model, available)
+            context_window = model_data.get("context_window") if isinstance(model_data, dict) else None
+            option = _model_option(str(provider), model, available, context_window)
             options[option["id"]] = option
 
     preferred_id = "openai-oauth:gpt-6-luna"
     preferred = options.pop(preferred_id, None)
     if preferred is None and route_availability.get(preferred_id) is not False:
-        preferred = _model_option("openai-oauth", "gpt-6-luna", True)
+        preferred = _model_option(
+            "openai-oauth",
+            "gpt-6-luna",
+            True,
+            configured_context_windows.get(preferred_id),
+        )
     ordered = [preferred] if preferred else []
     if selected not in options and (preferred is None or selected != preferred["id"]):
         provider, separator, model = selected.partition(":")
         if separator and provider and model and not _internal_model(model):
             selected_option = _model_option(
-                provider, model, route_availability.get(selected, True)
+                provider,
+                model,
+                route_availability.get(selected, True),
+                configured_context_windows.get(selected),
             )
             options[selected_option["id"]] = selected_option
     if selected in options:
@@ -1254,6 +1295,7 @@ def _send_message_in_background(
     working_dir: str,
     content: str,
     urgent: bool = False,
+    images: list[tuple[str, str]] | None = None,
 ) -> dict:
     dispatched = threading.Event()
     result: dict[str, Any] = {}
@@ -1275,6 +1317,8 @@ def _send_message_in_background(
             request = {"type": kind, "id": request_id, "content": content}
             if kind == "soft_interrupt":
                 request["urgent"] = urgent
+            if images:
+                request["images"] = images
             client.send_json(request)
             result["ok"] = True
             result["action"] = kind
@@ -1325,11 +1369,21 @@ def perform_session_action(session_id: str, action: dict) -> dict:
     kind = str(action.get("action") or "message")
     content = str(action.get("content") or "")
     working_dir = str(data.get("working_dir") or "/home/ubuntu")
+    images = [
+        (image["mime_type"], image["data_base64"])
+        for image in action.get("images", [])
+    ]
 
     if kind == "handoff":
         return _send_handoff(session_id, content, data)
     if kind == "message":
-        return _send_message_in_background(session_id, working_dir, content, bool(action.get("urgent")))
+        return _send_message_in_background(
+            session_id,
+            working_dir,
+            content,
+            bool(action.get("urgent")),
+            images,
+        )
 
     types = {
         "soft_interrupt": "soft_interrupt",
@@ -1357,6 +1411,8 @@ def perform_session_action(session_id: str, action: dict) -> dict:
         request = {"type": types[kind], "id": 2}
         if kind == "soft_interrupt":
             request.update(content=content, urgent=bool(action.get("urgent")))
+            if images:
+                request["images"] = images
         elif kind == "set_model":
             request["model"] = action.get("model") or ""
         elif kind == "set_reasoning_effort":

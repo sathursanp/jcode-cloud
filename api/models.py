@@ -1,8 +1,17 @@
 from __future__ import annotations
 
-from typing import Any
+import base64
+import binascii
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+MAX_TOTAL_IMAGE_BYTES = 12 * 1024 * 1024
+MAX_IMAGE_COUNT = 8
+MAX_IMAGE_BASE64_CHARS = ((MAX_IMAGE_BYTES + 2) // 3) * 4
+MAX_TOTAL_IMAGE_BASE64_CHARS = MAX_TOTAL_IMAGE_BYTES * 4 // 3 + MAX_IMAGE_COUNT * 4
 
 
 class APIModel(BaseModel):
@@ -121,6 +130,7 @@ class TranscriptMessage(APIModel):
     timestamp: int | None = None
     reasoning: str = ""
     tool_calls: list[TranscriptToolCall] = Field(default_factory=list)
+    input_tokens: int | None = Field(default=None, ge=0)
 
 
 class SessionTodoItem(APIModel):
@@ -171,6 +181,7 @@ class ModelOption(APIModel):
     provider_label: str = ""
     label: str
     available: bool = True
+    context_window: int | None = Field(default=None, ge=1)
 
 
 class ModelsResponse(APIModel):
@@ -193,12 +204,75 @@ class CreateSessionResponse(APIModel):
     working_dir: str
 
 
+class SessionImageAttachment(APIModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mime_type: Literal["image/jpeg", "image/png", "image/webp"]
+    data_base64: str = Field(min_length=4, max_length=MAX_IMAGE_BASE64_CHARS)
+
+    @field_validator("data_base64")
+    @classmethod
+    def validate_image_data(cls, value: str) -> str:
+        try:
+            decoded = base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("image data must be strict base64") from exc
+        if base64.b64encode(decoded).decode("ascii") != value:
+            raise ValueError("image data must use canonical base64 encoding")
+        if len(decoded) > MAX_IMAGE_BYTES:
+            raise ValueError("image exceeds the 4 MiB limit")
+        return value
+
+    @model_validator(mode="after")
+    def validate_mime_signature(self) -> SessionImageAttachment:
+        decoded = base64.b64decode(self.data_base64)
+        if self.mime_type == "image/jpeg":
+            valid = decoded.startswith(b"\xff\xd8\xff")
+        elif self.mime_type == "image/png":
+            valid = decoded.startswith(b"\x89PNG\r\n\x1a\n")
+        else:
+            valid = len(decoded) >= 12 and decoded[:4] == b"RIFF" and decoded[8:12] == b"WEBP"
+        if not valid:
+            raise ValueError("image data does not match its supported MIME type")
+        return self
+
+
 class SessionActionRequest(APIModel):
     action: str = "message"
     content: str = ""
     model: str | None = None
     effort: str | None = None
     urgent: bool = False
+    images: list[SessionImageAttachment] = Field(default_factory=list, max_length=MAX_IMAGE_COUNT)
+
+    @model_validator(mode="before")
+    @classmethod
+    def bound_encoded_image_payload(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        images = value.get("images", [])
+        if isinstance(images, list):
+            if len(images) > MAX_IMAGE_COUNT:
+                raise ValueError(f"at most {MAX_IMAGE_COUNT} image frames may be sent")
+            encoded_chars = sum(
+                len(image.get("data_base64", ""))
+                for image in images
+                if isinstance(image, dict) and isinstance(image.get("data_base64"), str)
+            )
+            if encoded_chars > MAX_TOTAL_IMAGE_BASE64_CHARS:
+                raise ValueError("combined image data exceeds the 12 MiB limit")
+        return value
+
+    @model_validator(mode="after")
+    def validate_action_images(self) -> SessionActionRequest:
+        if self.images and self.action not in {"message", "soft_interrupt"}:
+            raise ValueError("images are only supported for message actions")
+        if self.action in {"message", "soft_interrupt"} and not self.content.strip() and not self.images:
+            raise ValueError("message content or at least one image is required")
+        total_bytes = sum(len(base64.b64decode(image.data_base64)) for image in self.images)
+        if total_bytes > MAX_TOTAL_IMAGE_BYTES:
+            raise ValueError("combined image data exceeds the 12 MiB limit")
+        return self
 
 
 class SessionActionResponse(APIModel):
