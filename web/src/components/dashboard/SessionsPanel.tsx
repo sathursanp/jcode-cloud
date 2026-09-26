@@ -4,7 +4,7 @@ import { formatRelativeTime, shortSessionName } from "@/lib/format";
 import Link from "next/link";
 import type { SessionSummary } from "@/lib/api";
 import { Panel, PanelError, PanelSkeleton } from "./panel";
-import { useSessions } from "./use-sessions";
+import { SESSION_LIMIT, useSessions } from "./use-sessions";
 
 export function SessionsPanel() {
   const { data, error, isLoading, refresh } = useSessions();
@@ -12,7 +12,7 @@ export function SessionsPanel() {
   return (
     <Panel
       title="Sessions"
-      eyebrow={`latest ${data?.sessions.length ?? 30}`}
+      eyebrow={`latest ${data?.sessions.length ?? SESSION_LIMIT}`}
       description={data ? `${data.counts.alive} live · ${data.counts.total} total` : "loading"}
       className="sessions-panel"
       action={

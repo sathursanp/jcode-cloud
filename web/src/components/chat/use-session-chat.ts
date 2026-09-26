@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ApiError,
   api,
   isCursorStale,
   mocksEnabled,
@@ -43,6 +42,8 @@ interface ChatState {
   notice: string;
   /** True until the inspector metadata read settles; worker and todo counts are partial before that. */
   metadataLoading: boolean;
+  /** True when that read failed, so the inspector can say so instead of claiming there is nothing. */
+  metadataError: boolean;
   /** True while the loaded window has a page before it. */
   hasOlder: boolean;
   loadingOlder: boolean;
@@ -63,6 +64,7 @@ const INITIAL_STATE: ChatState = {
   defaultEffort: "max",
   notice: "",
   metadataLoading: false,
+  metadataError: false,
   hasOlder: false,
   loadingOlder: false,
   olderToken: 0,
@@ -207,22 +209,6 @@ function reconcileLocalMessages(messages: TranscriptMessage[], isProcessing: boo
 interface MetadataSeed {
   todos: SessionTodoItem[];
   swarm_workers: SwarmWorkerSummary[];
-}
-
-/**
- * Metadata for the inspector. `/sessions/{id}/meta` returns it without the transcript; while that
- * endpoint is not deployed everywhere yet the full detail read is the fallback, so the panel still
- * fills. Delete the fallback once the metadata endpoint is live.
- */
-async function readSessionMetadata(sessionId: string): Promise<MetadataSeed> {
-  try {
-    const meta = await api.sessionMeta(sessionId);
-    return { todos: meta.todos, swarm_workers: meta.swarm_workers };
-  } catch (reason) {
-    if (!(reason instanceof ApiError)) throw reason;
-    const detail = await api.session(sessionId);
-    return { todos: detail.todos, swarm_workers: detail.swarm_workers };
-  }
 }
 
 function detailFromWindow(window: SessionMessagesResponse, previous: SessionDetailResponse | null, messages: TranscriptMessage[], seed: MetadataSeed | null): SessionDetailResponse {
@@ -433,13 +419,15 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
   }, [sessionId, loadWindow]);
 
   // Todos and swarm seeds come from the metadata endpoint, which carries no transcript. Fetched once
-  // per session open, alongside the window, never per gateway event.
+  // per session open, alongside the window, never per gateway event, and never as a fallback to the
+  // full detail read: a failure here must surface rather than silently pull the whole transcript.
   const syncMetadata = useCallback(async () => {
     if (!sessionId) return;
-    setState((current) => ({ ...current, metadataLoading: true }));
+    setState((current) => ({ ...current, metadataLoading: true, metadataError: false }));
     try {
-      const seed = await readSessionMetadata(sessionId);
+      const meta = await api.sessionMeta(sessionId);
       if (!mountedRef.current || sessionIdRef.current !== sessionId) return;
+      const seed: MetadataSeed = { todos: meta.todos, swarm_workers: meta.swarm_workers };
       metadataRef.current = seed;
       setState((current) => ({
         ...current,
@@ -447,8 +435,8 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
         detail: current.detail ? { ...current.detail, ...seed } : current.detail,
       }));
     } catch {
-      // Best effort: the transcript and gateway events work without the inspector seed.
-      if (mountedRef.current && sessionIdRef.current === sessionId) setState((current) => ({ ...current, metadataLoading: false }));
+      // The transcript and gateway events still work, but the inspector says the seed is missing.
+      if (mountedRef.current && sessionIdRef.current === sessionId) setState((current) => ({ ...current, metadataLoading: false, metadataError: true }));
     }
   }, [sessionId]);
 

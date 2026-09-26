@@ -670,7 +670,7 @@ export function ChatWorkspace() {
       </section>
 
       <div className={`chat-inspector-wrap ${inspectorOpen ? "open" : ""} ${mobilePanel === "inspector" ? "mobile-visible" : ""}`}>
-        {session ? <SwarmInspector workers={workers} todos={chat.todos} swarmPlan={chat.swarmPlan} metadataLoading={chat.metadataLoading} onSelectWorker={setWorkerSession} /> : null}
+        {session ? <SwarmInspector workers={workers} todos={chat.todos} swarmPlan={chat.swarmPlan} metadataLoading={chat.metadataLoading} metadataError={chat.metadataError} onSelectWorker={setWorkerSession} /> : null}
       </div>
     </div>
   );
