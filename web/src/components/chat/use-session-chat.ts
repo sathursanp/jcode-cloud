@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   mocksEnabled,
@@ -51,6 +51,28 @@ const INITIAL_STATE: ChatState = {
   defaultEffort: "max",
   notice: "",
 };
+
+// Bounded in-memory cache: last 5 sessions, newest 200 messages each. Nothing is persisted.
+const DETAIL_CACHE_SESSIONS = 5;
+const DETAIL_CACHE_MESSAGES = 200;
+const detailCache = new Map<string, SessionDetailResponse>();
+
+function readCachedDetail(sessionId: string): SessionDetailResponse | null {
+  const cached = detailCache.get(sessionId) ?? null;
+  if (cached) {
+    detailCache.delete(sessionId);
+    detailCache.set(sessionId, cached);
+  }
+  return cached;
+}
+
+function writeCachedDetail(sessionId: string, detail: SessionDetailResponse) {
+  detailCache.delete(sessionId);
+  detailCache.set(sessionId, { ...detail, messages: detail.messages.slice(-DETAIL_CACHE_MESSAGES) });
+  while (detailCache.size > DETAIL_CACHE_SESSIONS) {
+    detailCache.delete(detailCache.keys().next().value as string);
+  }
+}
 
 function asText(value: unknown): string {
   if (typeof value === "string") return value;
@@ -164,14 +186,21 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
   const reconnectDelayRef = useRef(1000);
   const stateRef = useRef(state);
   const sessionIdRef = useRef(sessionId);
+  const fetchSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
   stateRef.current = state;
   sessionIdRef.current = sessionId;
 
   const refresh = useCallback(async () => {
     if (!sessionId) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++fetchSeqRef.current;
     try {
-      const detail = await api.session(sessionId);
-      if (!mountedRef.current || sessionIdRef.current !== sessionId) return;
+      const detail = await api.session(sessionId, controller.signal);
+      if (!mountedRef.current || sessionIdRef.current !== sessionId || seq !== fetchSeqRef.current) return;
+      writeCachedDetail(sessionId, detail);
       setState((current) => {
         const messages = mergeOptimisticUserMessages(detail.messages, current.detail?.messages ?? [], current.isProcessing);
         return {
@@ -183,20 +212,29 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
         };
       });
     } catch (reason) {
-      if (!mountedRef.current) return;
+      if (controller.signal.aborted) return;
+      if (!mountedRef.current || sessionIdRef.current !== sessionId) return;
       setState((current) => ({ ...current, error: reason instanceof Error ? reason.message : "Unable to load session" }));
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
     }
   }, [sessionId]);
 
   useEffect(() => {
     mountedRef.current = true;
     setState({ ...INITIAL_STATE, connection: mocksEnabled ? "mock" : "connecting" });
-    if (sessionId) void refresh();
+    if (sessionId) {
+      const cached = readCachedDetail(sessionId);
+      if (cached) setState((current) => ({ ...current, detail: cached }));
+      void refresh();
+    }
     void api.models().then((models: ModelsResponse) => {
       if (mountedRef.current) setState((current) => ({ ...current, availableModels: models.models, selectedModel: models.selected_model, defaultEffort: models.default_effort }));
     }).catch(() => undefined);
     return () => {
       mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
     };
   }, [sessionId, refresh]);
 
@@ -394,13 +432,6 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       close();
     };
   }, [handleEvent, sessionId, sessionHint?.working_dir]);
-
-  const hasRunningWorker = useMemo(() => state.liveWorkers.some((worker) => worker.alive || /running|ready/i.test(worker.status)), [state.liveWorkers]);
-  useEffect(() => {
-    if (!sessionId || (!state.isProcessing && !hasRunningWorker)) return;
-    const timer = window.setInterval(() => void refresh(), 4000);
-    return () => window.clearInterval(timer);
-  }, [hasRunningWorker, refresh, sessionId, state.isProcessing]);
 
   const runAction = useCallback(async (request: SessionActionRequest): Promise<SessionActionResponse | null> => {
     if (!sessionId) return null;

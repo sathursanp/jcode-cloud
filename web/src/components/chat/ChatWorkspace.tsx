@@ -366,9 +366,19 @@ export function ChatWorkspace() {
   }, [draft]);
 
   const lastMessage = chat.messages.at(-1);
+  // Autoscroll guard: follow the stream only while the user is pinned near the bottom (or just sent a message), so prepends and background refreshes never yank the viewport.
+  const pinnedRef = useRef(true);
+  const handleStreamScroll = useCallback(() => {
+    const node = streamRef.current;
+    if (!node) return;
+    pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 80;
+  }, []);
+  useEffect(() => {
+    pinnedRef.current = true;
+  }, [sessionId]);
   useEffect(() => {
     const node = streamRef.current;
-    if (node) node.scrollTop = node.scrollHeight;
+    if (node && pinnedRef.current) node.scrollTop = node.scrollHeight;
   }, [chat.messages.length, lastMessage?.content, lastMessage?.reasoning]);
   useEffect(() => {
     if (renameOpen) { setRenameDraft(session?.title ?? ""); renameRef.current?.focus(); }
@@ -466,6 +476,7 @@ export function ChatWorkspace() {
     }
     try {
       await chat.sendMessage(value, images);
+      pinnedRef.current = true;
       setDraft("");
       clearAttachments();
       setAttachmentError("");
@@ -551,7 +562,7 @@ export function ChatWorkspace() {
           </header>
           {chat.error ? <div className="chat-error-banner" role="alert">{chat.error}<button type="button" onClick={() => void chat.refresh()}>Retry</button></div> : null}
           {notice ? <div className="chat-notice" role="status">{/^https?:\/\//i.test(notice) ? <><span>Discord thread ready</span><a href={notice} target="_blank" rel="noreferrer">Open thread ↗</a></> : <span>{notice}</span>}<button type="button" aria-label="Dismiss notice" onClick={() => setNotice("")}>×</button></div> : null}
-          <div className="chat-stream" ref={streamRef} aria-live="polite">
+          <div className="chat-stream" ref={streamRef} onScroll={handleStreamScroll} aria-live="polite">
             {chat.messages.length ? chat.messages.map((message) => <MessageTurn key={message.id} message={message} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id))} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
             {chat.isProcessing && !(lastMessage?.role === "assistant" && lastMessage.isStreaming) ? <article className="assistant-turn"><div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span></div><div className="assistant-working-card"><WorkingBubbles label={chat.phase.startsWith("running ") ? `Working · ${chat.phase}` : undefined} /></div></article> : null}
           </div>

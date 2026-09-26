@@ -57,6 +57,9 @@ export interface TokensResponse {
   totals: TokenTotals;
   series: TokenSeriesPoint[];
   fetched_at: string;
+  /** Present once the backend lands reconcile semantics; absent in slice 1. */
+  revision?: string;
+  reconciling?: boolean;
 }
 
 export interface SessionSummary {
@@ -135,6 +138,8 @@ export interface SessionDetailResponse {
   swarm_workers: SwarmWorkerSummary[];
   token_totals: { input: number; output: number };
   fetched_at: number;
+  /** Present once the backend lands revision-aware responses; absent in slice 1. */
+  revision?: string;
 }
 
 export interface ModelOption {
@@ -175,6 +180,9 @@ export interface SessionActionResponse {
 export interface SessionsResponse {
   sessions: SessionSummary[];
   counts: { total: number; alive: number };
+  fetched_at?: number;
+  /** Present once the backend lands revision-aware responses; absent in slice 1. */
+  revision?: string;
 }
 
 export interface GatewayTokenResponse {
@@ -356,7 +364,7 @@ export const api = {
     const query = new URLSearchParams({ limit: String(limit), include_internal: String(includeInternal) });
     return fetchJson<SessionsResponse>(`/sessions?${query.toString()}`);
   },
-  session: (sessionId: string) => {
+  session: (sessionId: string, signal?: AbortSignal) => {
     if (MOCKS_ENABLED) {
       const mock = sessionDetailMock as SessionDetailResponse;
       const worker = mock.swarm_workers.find((item) => item.id === sessionId);
@@ -380,7 +388,7 @@ export const api = {
         token_totals: sessionId === mock.session.id ? mock.token_totals : { input: 0, output: 0 },
       });
     }
-    return fetchJson<SessionDetailResponse>(`/sessions/${encodeURIComponent(sessionId)}`);
+    return fetchJson<SessionDetailResponse>(`/sessions/${encodeURIComponent(sessionId)}`, { signal });
   },
   models: () =>
     MOCKS_ENABLED ? Promise.resolve({ ...(modelsMock as ModelsResponse), models: MOCK_MODELS }) : fetchJson<ModelsResponse>("/models"),

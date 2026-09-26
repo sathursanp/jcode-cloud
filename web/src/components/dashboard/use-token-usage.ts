@@ -3,8 +3,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type TokensResponse } from "@/lib/api";
 
-const REFRESH_MS = 5 * 60 * 1000;
-
 export function useTokenUsage() {
   const [data, setData] = useState<TokensResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -24,8 +22,6 @@ export function useTokenUsage() {
 
   useEffect(() => {
     void refresh();
-    const interval = window.setInterval(() => void refresh(), REFRESH_MS);
-    return () => window.clearInterval(interval);
   }, [refresh]);
 
   return { data, error, isLoading, refresh };
