@@ -37,6 +37,13 @@ SESSION_MAX_LIMIT = 50
 MESSAGE_PAGE_DEFAULT = 25
 # Hard ceiling for `?limit=` on the windowed messages endpoint.
 MESSAGE_PAGE_MAX = 100
+# Session snapshots open with `{"id":...,"parent_id":...,...}`. Probing that head
+# is enough to know whether a file is a child of another session without parsing
+# a multi-MB transcript.
+SESSION_HEAD_BYTES = 4096
+SESSION_HEAD_PARENT = re.compile(
+    rb'^\{\s*"id"\s*:\s*"[^"]*"\s*,\s*"parent_id"\s*:\s*(?:null|"([^"]*)")'
+)
 _models_cache: dict[str, Any] = {"expires": 0.0, "payload": None}
 _session_write_lock = threading.Lock()
 
@@ -304,6 +311,11 @@ def _read_rows(db_path: str, sessions_dir: str) -> list[tuple]:
     return rows
 
 
+def _without_process_state(summary: dict) -> dict:
+    """Session/worker summary without the fields that flap between requests."""
+    return {key: value for key, value in summary.items() if key not in {"pid", "alive"}}
+
+
 def _summaries_revision(sessions: list[dict]) -> str:
     """Opaque revision for a list of session summaries.
 
@@ -312,10 +324,7 @@ def _summaries_revision(sessions: list[dict]) -> str:
     any user-visible change, so including them would churn the revision on
     every poll. `fetched_at` is not part of the hashed payload either.
     """
-    stable = [
-        {key: value for key, value in session.items() if key not in {"pid", "alive"}}
-        for session in sessions
-    ]
+    stable = [_without_process_state(session) for session in sessions]
     encoded = json.dumps(stable, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
 
@@ -682,6 +691,89 @@ def _last_assistant_text(messages: list[dict]) -> str:
     return ""
 
 
+def _probe_parent_id(session_id: str, sessions_dir: str) -> tuple[bool, str | None]:
+    """Read a session snapshot's `parent_id` without parsing its transcript.
+
+    Returns `(known, parent_id)`. `known` is false when the file is unreadable or
+    does not start with the canonical snapshot shape (see SESSION_HEAD_PARENT), in
+    which case the caller must fall back to `_load_session_file`.
+
+    The head is authoritative: jcode rewrites the whole snapshot whenever
+    `parent_id` changes (`metadata_requires_snapshot` in jcode-base), so the file
+    head always carries the current parent even when a journal also records it.
+    """
+    try:
+        with open(os.path.join(sessions_dir, f"{session_id}.json"), "rb") as fh:
+            head = fh.read(SESSION_HEAD_BYTES)
+    except OSError:
+        return False, None
+    match = SESSION_HEAD_PARENT.match(head)
+    if match is None:
+        return False, None
+    parent = match.group(1)
+    return True, parent.decode("utf-8", "replace") if parent is not None else None
+
+
+def _swarm_worker_candidates(
+    session_id: str,
+    spawned: dict[str, str],
+    sessions_dir: str,
+) -> dict[str, dict]:
+    """Session files that may describe an agent delegated to by `session_id`.
+
+    Loading every session file just to read its `parent_id` costs seconds on a
+    sessions dir holding hundreds of MB of transcripts, so probe the snapshot
+    head first and only load the files that can be candidates. Unprobeable files
+    still go through `_load_session_file`, and candidates are re-checked against
+    the loaded data, so the result matches the naive full scan.
+    """
+    try:
+        names = os.listdir(sessions_dir)
+    except OSError:
+        names = []
+    candidates: dict[str, dict] = {}
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        worker_id = name[:-5]
+        if worker_id == session_id:
+            continue
+        known, parent_id = _probe_parent_id(worker_id, sessions_dir)
+        if known and parent_id != session_id and worker_id not in spawned:
+            continue
+        worker_data = _load_session_file(worker_id, sessions_dir)
+        if worker_data and (worker_data.get("parent_id") == session_id or worker_id in spawned):
+            candidates[worker_id] = worker_data
+    return candidates
+
+
+def _swarm_workers(
+    session_id: str,
+    spawned: dict[str, str],
+    *,
+    sessions_dir: str,
+    todos_dir: str | None,
+    proc_root: str = "/proc",
+) -> list[dict]:
+    """Worker summaries for the agents `session_id` delegated to."""
+    workers = []
+    for worker_id, worker_data in _swarm_worker_candidates(
+        session_id, spawned, sessions_dir
+    ).items():
+        worker = _session_summary(worker_id, worker_data)
+        worker_todos = _load_todos(worker_id, todos_dir)
+        worker_messages, _, _ = _normalize_transcript(worker_data.get("messages"))
+        worker["label"] = spawned.get(worker_id) or worker["title"] or worker["short_name"]
+        worker["todos"] = worker_todos
+        worker["todos_total"] = len(worker_todos)
+        worker["todos_completed"] = sum(todo["status"] == "completed" for todo in worker_todos)
+        worker["output_tail"] = _last_assistant_text(worker_messages)
+        workers.append(worker)
+    _scan_session_processes(workers, proc_root=proc_root, active_pids_dir=ACTIVE_PIDS_DIR)
+    workers.sort(key=lambda item: item.get("created_at") or item.get("last_active_at") or 0, reverse=True)
+    return workers
+
+
 def get_session_detail(
     session_id: str,
     *,
@@ -699,43 +791,77 @@ def get_session_detail(
     _scan_session_processes([session], proc_root=proc_root, active_pids_dir=ACTIVE_PIDS_DIR)
     messages, totals, spawned = _normalize_transcript(data.get("messages"))
     todos = _load_todos(session_id, todos_dir)
-
-    candidates: dict[str, dict] = {}
-    try:
-        names = os.listdir(sessions_dir)
-    except OSError:
-        names = []
-    for name in names:
-        if not name.endswith(".json"):
-            continue
-        worker_id = name[:-5]
-        if worker_id == session_id:
-            continue
-        worker_data = _load_session_file(worker_id, sessions_dir)
-        if worker_data and (worker_data.get("parent_id") == session_id or worker_id in spawned):
-            candidates[worker_id] = worker_data
-
-    workers = []
-    for worker_id, worker_data in candidates.items():
-        worker = _session_summary(worker_id, worker_data)
-        worker_todos = _load_todos(worker_id, todos_dir)
-        worker_messages, _, _ = _normalize_transcript(worker_data.get("messages"))
-        worker["label"] = spawned.get(worker_id) or worker["title"] or worker["short_name"]
-        worker["todos"] = worker_todos
-        worker["todos_total"] = len(worker_todos)
-        worker["todos_completed"] = sum(todo["status"] == "completed" for todo in worker_todos)
-        worker["output_tail"] = _last_assistant_text(worker_messages)
-        workers.append(worker)
-    _scan_session_processes(workers, proc_root=proc_root, active_pids_dir=ACTIVE_PIDS_DIR)
-    workers.sort(key=lambda item: item.get("created_at") or item.get("last_active_at") or 0, reverse=True)
     return {
         "session": session,
         "messages": messages,
         "todos": todos,
-        "swarm_workers": workers,
+        "swarm_workers": _swarm_workers(
+            session_id,
+            spawned,
+            sessions_dir=sessions_dir,
+            todos_dir=todos_dir,
+            proc_root=proc_root,
+        ),
         "token_totals": totals,
         "fetched_at": int(time.time()),
     }
+
+
+def _meta_revision(meta: dict) -> str:
+    """Opaque revision for a session metadata payload.
+
+    `pid`/`alive` are excluded for the same reason as in `_summaries_revision`,
+    and `fetched_at` is not part of the hashed payload either.
+    """
+    stable = {
+        "session": _without_process_state(meta["session"]),
+        "todos": meta["todos"],
+        "swarm_workers": [
+            _without_process_state(worker) for worker in meta["swarm_workers"]
+        ],
+        "token_totals": meta["token_totals"],
+    }
+    encoded = json.dumps(stable, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+
+
+def get_session_meta(
+    session_id: str,
+    *,
+    sessions_dir: str | None = None,
+    todos_dir: str | None = None,
+    proc_root: str = "/proc",
+) -> dict | None:
+    """Everything `get_session_detail` returns except the transcript.
+
+    Same builders, so every field keeps the detail endpoint's shape and meaning,
+    but the transcript is only parsed to read token usage and swarm spawn
+    markers; it is never normalized into messages here.
+    """
+    sessions_dir = sessions_dir or SESSIONS_DIR
+    if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
+        return None
+    if not os.path.isfile(os.path.join(sessions_dir, f"{session_id}.json")):
+        return None
+    data = _load_session_file(session_id, sessions_dir)
+    session = _session_summary(session_id, data)
+    _scan_session_processes([session], proc_root=proc_root, active_pids_dir=ACTIVE_PIDS_DIR)
+    _, totals, spawned = _normalize_transcript(data.get("messages"))
+    meta = {
+        "session": session,
+        "todos": _load_todos(session_id, todos_dir),
+        "swarm_workers": _swarm_workers(
+            session_id,
+            spawned,
+            sessions_dir=sessions_dir,
+            todos_dir=todos_dir,
+            proc_root=proc_root,
+        ),
+        "token_totals": totals,
+        "fetched_at": int(time.time()),
+    }
+    meta["revision"] = _meta_revision(meta)
+    return meta
 
 
 class InvalidCursorError(Exception):

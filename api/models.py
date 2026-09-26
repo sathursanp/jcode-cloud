@@ -178,6 +178,17 @@ class SessionDetailResponse(APIModel):
     fetched_at: int
 
 
+class SessionMetaResponse(APIModel):
+    # `SessionDetailResponse` without the transcript: same fields and meaning.
+    session: Session
+    todos: list[SessionTodoItem] = Field(default_factory=list)
+    swarm_workers: list[SwarmWorkerSummary] = Field(default_factory=list)
+    token_totals: SessionTokenTotals = Field(default_factory=SessionTokenTotals)
+    # Opaque id of this metadata; changes only when the metadata changes.
+    revision: str = ""
+    fetched_at: int
+
+
 class MessagePage(APIModel):
     # Cursors are opaque; pass them back as `before` / `after`.
     next_older: str | None = None

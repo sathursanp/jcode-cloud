@@ -459,6 +459,61 @@ def test_sessions_route_passes_query_limit_and_revision(monkeypatch, tmp_path):
     assert body["revision"] and body["revision"] == repeat.json()["revision"]
 
 
+def test_session_meta_route_returns_metadata_without_a_transcript(monkeypatch, tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_meta_1700000000000_ab"
+    child_id = "session_metaward_1700000000001_cd"
+    (session_dir / f"{session_id}.json").write_text(
+        json.dumps(
+            {
+                "id": session_id,
+                "parent_id": None,
+                "title": "Meta",
+                "working_dir": "/tmp/project",
+                "status": "Active",
+                "provider_key": "openai-oauth",
+                "model": "gpt-6-luna",
+                "messages": [
+                    {
+                        "id": "u1",
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "hello"}],
+                        "token_usage": {"input_tokens": 123, "output_tokens": 7},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (session_dir / f"{child_id}.json").write_text(
+        json.dumps({"id": child_id, "parent_id": session_id, "title": "Child", "messages": []}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "TODOS_DIR", str(tmp_path / "todos"))
+    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(tmp_path / "active"))
+    client = TestClient(create_app())
+    path = f"/api/v2/sessions/{session_id}/meta"
+
+    response = client.get(path)
+    body = response.json()
+
+    assert response.status_code == 200
+    assert set(body) == {"session", "todos", "swarm_workers", "token_totals", "revision", "fetched_at"}
+    assert "messages" not in body
+    assert body["session"]["id"] == session_id
+    assert body["session"]["title"] == "Meta"
+    assert body["token_totals"] == {"input": 123, "output": 7}
+    assert [worker["id"] for worker in body["swarm_workers"]] == [child_id]
+    assert body["revision"] == client.get(path).json()["revision"]
+    assert client.get(f"/api/v2/sessions/{session_id}").status_code == 200
+    assert client.get("/api/v2/sessions/session_missing/meta").status_code == 404
+    assert client.get("/api/v2/sessions/session_missing/meta").json() == {"detail": "Session not found"}
+    assert client.get("/api/v2/sessions/not-a-session/meta").status_code == 400
+    assert client.get("/api/v2/sessions/not-a-session/meta").json() == {"detail": "Invalid session id"}
+
+
 def test_session_messages_route_windows_pages_and_reports_stale_cursor(monkeypatch, tmp_path):
     session_dir = tmp_path / "sessions"
     session_dir.mkdir()

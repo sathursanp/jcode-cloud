@@ -19,6 +19,7 @@ try:
         SessionActionResponse,
         SessionDetailResponse,
         SessionMessagesResponse,
+        SessionMetaResponse,
         SessionsResponse,
         TokensResponse,
         UsageResponse,
@@ -40,6 +41,7 @@ except ImportError:  # pragma: no cover - supports `cd api` local imports
         SessionActionResponse,
         SessionDetailResponse,
         SessionMessagesResponse,
+        SessionMetaResponse,
         SessionsResponse,
         TokensResponse,
         UsageResponse,
@@ -107,6 +109,15 @@ def create_app() -> FastAPI:
             return JSONResponse(status_code=409, content={"detail": "cursor_stale", "reset": True})
         except sessions.InvalidCursorError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if result is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return result
+
+    @router.get("/sessions/{session_id}/meta", response_model=SessionMetaResponse)
+    def get_session_meta(session_id: str):
+        if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
+            raise HTTPException(status_code=400, detail="Invalid session id")
+        result = sessions.get_session_meta(session_id)
         if result is None:
             raise HTTPException(status_code=404, detail="Session not found")
         return result

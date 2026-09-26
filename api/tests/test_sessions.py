@@ -22,6 +22,21 @@ def write_session(directory: Path, session_id: str, **values):
     (directory / f"{session_id}.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
+def write_snapshot(directory: Path, session_id: str, **values):
+    """Session file in the shape jcode writes: `id` then `parent_id` first."""
+    payload = {
+        "id": session_id,
+        "parent_id": None,
+        "status": "Active",
+        "working_dir": "/tmp/project",
+        "provider_key": "openai",
+        "model": "test-model",
+        "messages": [],
+        **values,
+    }
+    (directory / f"{session_id}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
 def test_last_active_uses_newest_file_timestamp_then_sqlite_fallback():
     data = {
         "last_active_at": "2026-01-01T00:00:00Z",
@@ -295,6 +310,245 @@ def test_session_detail_normalizes_transcript_todos_and_swarm_workers(tmp_path, 
     assert worker["label"] == "API worker"
     assert worker["todos_completed"] == worker["todos_total"] == 1
     assert worker["output_tail"] == "Finished worker analysis."
+
+
+def write_meta_fixture(session_dir: Path, todos_dir: Path) -> dict:
+    """Parent session with a linked worker, a spawn-only worker and a legacy child."""
+    parent_id = "session_parent_1700000000000_ab"
+    linked_id = "session_worker_1700000000001_cd"
+    spawned_id = "session_spawned_1700000000002_ef"
+    legacy_id = "session_legacy_1700000000003_gh"
+    unrelated_id = "session_unrelated_1700000000004_ij"
+    write_snapshot(
+        session_dir,
+        parent_id,
+        title="Coordinator",
+        messages=[
+            {
+                "id": "assistant1",
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "tool1",
+                        "name": "swarm",
+                        "input": {"label": "API worker", "intent": "Inspect APIs"},
+                    },
+                    {
+                        "type": "tool_use",
+                        "id": "tool2",
+                        "name": "swarm",
+                        "input": {"label": "Spawn labelless", "intent": "No parent link"},
+                    },
+                    {"type": "text", "text": "Delegated."},
+                ],
+                "token_usage": {"input_tokens": 11, "output_tokens": 3},
+            },
+            {
+                "id": "result1",
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "tool1",
+                        "content": f"Spawned new agent: {linked_id}",
+                    }
+                ],
+            },
+            {
+                "id": "result2",
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "tool2",
+                        "content": f"Spawned new agent: {spawned_id}",
+                    }
+                ],
+            },
+        ],
+    )
+    write_snapshot(
+        session_dir,
+        linked_id,
+        parent_id=parent_id,
+        title="Worker detail",
+        messages=[
+            {
+                "id": "child1",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Finished worker analysis."}],
+                "token_usage": {"input_tokens": 2, "output_tokens": 5},
+            }
+        ],
+    )
+    write_snapshot(session_dir, spawned_id, title="Spawned only")
+    # Not written in the canonical snapshot shape, so it can only be found by
+    # loading the file (the probe reports "unknown" for it).
+    write_session(session_dir, legacy_id, parent_id=parent_id, title="Legacy child")
+    write_snapshot(
+        session_dir,
+        unrelated_id,
+        messages=[{"id": "other1", "role": "assistant", "content": "Unrelated transcript"}],
+    )
+    (todos_dir / f"{parent_id}.json").write_text(
+        json.dumps([{"id": "t1", "content": "Review API", "status": "completed", "priority": "high"}]),
+        encoding="utf-8",
+    )
+    (todos_dir / f"{linked_id}.json").write_text(
+        json.dumps([{"id": "w1", "content": "Inspect routes", "status": "completed"}]),
+        encoding="utf-8",
+    )
+    return {
+        "parent_id": parent_id,
+        "linked_id": linked_id,
+        "spawned_id": spawned_id,
+        "legacy_id": legacy_id,
+        "unrelated_id": unrelated_id,
+    }
+
+
+def meta_for(session_dir: Path, todos_dir: Path, session_id: str):
+    return sessions.get_session_meta(
+        session_id,
+        sessions_dir=str(session_dir),
+        todos_dir=str(todos_dir),
+        proc_root=str(session_dir.parent / "missing-proc"),
+    )
+
+
+def test_session_meta_matches_detail_fields_without_the_transcript(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    todos_dir = tmp_path / "todos"
+    session_dir.mkdir()
+    todos_dir.mkdir()
+    ids = write_meta_fixture(session_dir, todos_dir)
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "TODOS_DIR", str(todos_dir))
+    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(tmp_path / "active"))
+
+    detail = sessions.get_session_detail(ids["parent_id"], proc_root=str(tmp_path / "missing-proc"))
+    meta = meta_for(session_dir, todos_dir, ids["parent_id"])
+
+    assert "messages" not in meta
+    assert set(meta) == {"session", "todos", "swarm_workers", "token_totals", "revision", "fetched_at"}
+    assert meta["session"] == detail["session"]
+    assert meta["todos"] == detail["todos"]
+    assert meta["swarm_workers"] == detail["swarm_workers"]
+    assert meta["token_totals"] == detail["token_totals"] == {"input": 11, "output": 3}
+    assert isinstance(meta["fetched_at"], int) and meta["fetched_at"] > 0
+    assert isinstance(meta["revision"], str) and meta["revision"]
+
+    assert {worker["id"] for worker in meta["swarm_workers"]} == {
+        ids["linked_id"],
+        ids["spawned_id"],
+        ids["legacy_id"],
+    }
+    workers = {worker["id"]: worker for worker in meta["swarm_workers"]}
+    assert workers[ids["linked_id"]]["label"] == "API worker"
+    assert workers[ids["linked_id"]]["todos_completed"] == workers[ids["linked_id"]]["todos_total"] == 1
+    assert workers[ids["linked_id"]]["output_tail"] == "Finished worker analysis."
+    assert workers[ids["spawned_id"]]["label"] == "Spawn labelless"
+    assert workers[ids["legacy_id"]]["label"] == "Legacy child"
+    assert meta["todos"][0]["content"] == "Review API"
+    assert ids["unrelated_id"] not in {worker["id"] for worker in meta["swarm_workers"]}
+
+
+def test_session_meta_reads_only_the_session_and_its_workers(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    todos_dir = tmp_path / "todos"
+    session_dir.mkdir()
+    todos_dir.mkdir()
+    ids = write_meta_fixture(session_dir, todos_dir)
+    loaded: list[str] = []
+    original = sessions._load_session_file
+
+    def recording_load(session_id, sessions_dir=None):
+        loaded.append(session_id)
+        return original(session_id, sessions_dir)
+
+    monkeypatch.setattr(sessions, "_load_session_file", recording_load)
+    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(tmp_path / "active"))
+
+    meta = meta_for(session_dir, todos_dir, ids["parent_id"])
+
+    assert len(meta["swarm_workers"]) == 3
+    # The unrelated session only gets its head probed, never its transcript.
+    assert set(loaded) == {ids["parent_id"], ids["linked_id"], ids["spawned_id"], ids["legacy_id"]}
+    assert ids["unrelated_id"] not in loaded
+
+
+def test_session_meta_is_none_for_missing_or_invalid_sessions(tmp_path):
+    session_dir = tmp_path / "sessions"
+    todos_dir = tmp_path / "todos"
+    session_dir.mkdir()
+    todos_dir.mkdir()
+
+    assert meta_for(session_dir, todos_dir, "session_missing_1700000000000_ab") is None
+    assert meta_for(session_dir, todos_dir, "../outside") is None
+    assert meta_for(session_dir, todos_dir, "not-a-session") is None
+
+
+def test_session_meta_revision_is_stable_and_tracks_metadata_changes(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    todos_dir = tmp_path / "todos"
+    session_dir.mkdir()
+    todos_dir.mkdir()
+    ids = write_meta_fixture(session_dir, todos_dir)
+    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(tmp_path / "active"))
+
+    baseline = meta_for(session_dir, todos_dir, ids["parent_id"])
+    repeat = meta_for(session_dir, todos_dir, ids["parent_id"])
+
+    assert baseline["revision"] == repeat["revision"]
+
+    (todos_dir / f"{ids['parent_id']}.json").write_text(
+        json.dumps([{"id": "t1", "content": "Review API", "status": "pending"}]),
+        encoding="utf-8",
+    )
+    after_todos = meta_for(session_dir, todos_dir, ids["parent_id"])
+    assert after_todos["revision"] != baseline["revision"]
+
+    write_snapshot(
+        session_dir,
+        "session_late_1700000000005_kl",
+        parent_id=ids["parent_id"],
+        title="Late worker",
+    )
+    after_worker = meta_for(session_dir, todos_dir, ids["parent_id"])
+    assert len(after_worker["swarm_workers"]) == len(baseline["swarm_workers"]) + 1
+    assert after_worker["revision"] not in {baseline["revision"], after_todos["revision"]}
+
+    write_snapshot(session_dir, ids["parent_id"], parent_id=None, title="Renamed")
+    assert meta_for(session_dir, todos_dir, ids["parent_id"])["revision"] != after_worker["revision"]
+
+
+def test_session_meta_revision_ignores_volatile_process_state(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    todos_dir = tmp_path / "todos"
+    session_dir.mkdir()
+    todos_dir.mkdir()
+    ids = write_meta_fixture(session_dir, todos_dir)
+
+    def first_scan(items, **kwargs):
+        for item in items:
+            item["pid"] = 4001
+            item["alive"] = True
+
+    def second_scan(items, **kwargs):
+        for item in items:
+            item["pid"] = 9002
+            item["alive"] = False
+
+    monkeypatch.setattr(sessions, "_scan_session_processes", first_scan)
+    alive = meta_for(session_dir, todos_dir, ids["parent_id"])
+    monkeypatch.setattr(sessions, "_scan_session_processes", second_scan)
+    resting = meta_for(session_dir, todos_dir, ids["parent_id"])
+
+    assert alive["session"]["pid"] == 4001 and alive["session"]["alive"] is True
+    assert resting["session"]["pid"] == 9002 and resting["session"]["alive"] is False
+    assert all(worker["pid"] == 9002 for worker in resting["swarm_workers"])
+    assert alive["revision"] == resting["revision"]
 
 
 def test_transcription_prefix_is_removed_from_user_text_blocks():
