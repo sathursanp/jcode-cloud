@@ -824,14 +824,23 @@ function MessageTurn({ message, elapsed, durationSeconds, onCancelQueued, onOpen
   const user = message.role === "user";
   const timestamp = timeLabel(message.timestamp);
   const activeTool = message.tool_calls?.find((call) => call.status === "running" || call.status === "streaming");
+  const [activityOpen, setActivityOpen] = useState(false);
+  const workedLabel = !message.isStreaming && durationSeconds !== undefined && durationSeconds >= 5 ? `Worked for ${formatDuration(durationSeconds)}` : null;
   if (message.role === "system") return <div className="chat-system-message">{message.content}</div>;
   return user ? <article className="user-turn">
     <div className="user-turn-meta"><span>you</span>{timestamp ? <time>{timestamp}</time> : null}{message.isQueued ? <span className="queued-pill">queued interrupt</span> : null}{message.isQueued ? <button type="button" className="queued-cancel" onClick={() => onCancelQueued(message.id)}>cancel</button> : null}</div>
     <p>{message.content}</p>
   </article> : <article className="assistant-turn">
-    <div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span>{timestamp ? <time>{timestamp}</time> : null}{!message.isStreaming && durationSeconds !== undefined && durationSeconds >= 5 ? <span className="turn-duration-chip" title="Assistant turn duration">Worked for {formatDuration(durationSeconds)}</span> : null}{message.isStreaming ? <WorkingBubbles label={activeTool ? `Working · running ${activeTool.name}` : undefined} elapsed={elapsed} /> : null}</div>
-    {message.reasoning ? <ThoughtPill reasoning={message.reasoning} streaming={Boolean(message.isStreaming)} /> : null}
-    {message.tool_calls?.map((call) => <ToolCallPill key={call.id} call={call} onOpenWorker={onOpenWorker} />)}
+    <div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span>{timestamp ? <time>{timestamp}</time> : null}
+      <button type="button" className={`turn-activity-toggle ${message.isStreaming ? "running" : workedLabel ? "worked" : "muted"}`} onClick={() => setActivityOpen((open) => !open)} aria-expanded={activityOpen}>
+        <span className={`turn-activity-chevron ${activityOpen ? "open" : ""}`} aria-hidden="true">▸</span>
+        {message.isStreaming ? <WorkingBubbles label={activeTool ? `Working · running ${activeTool.name}` : undefined} elapsed={elapsed} /> : workedLabel ? <span>{workedLabel}</span> : <span>Turn activity</span>}
+      </button>
+    </div>
+    {activityOpen ? <div className="turn-activity">
+      {message.reasoning ? <ThoughtPill reasoning={message.reasoning} streaming={Boolean(message.isStreaming)} /> : null}
+      {message.tool_calls?.map((call) => <ToolCallPill key={call.id} call={call} onOpenWorker={onOpenWorker} />)}
+    </div> : null}
     {message.content ? <ChatMarkdown content={message.content} /> : message.isStreaming && !message.reasoning && !message.tool_calls?.length ? <div className="assistant-working-card"><WorkingBubbles elapsed={elapsed} /></div> : null}
   </article>;
 }
