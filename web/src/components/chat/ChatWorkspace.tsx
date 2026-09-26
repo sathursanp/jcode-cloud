@@ -142,6 +142,23 @@ function timeLabel(value: TranscriptMessage["timestamp"]): string {
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function formatElapsed(milliseconds: number): string {
+  const totalSeconds = Math.floor(milliseconds / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return hours
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
+    : `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  if (total < 60) return `${total}s`;
+  if (total < 3600) return `${Math.floor(total / 60)}m ${total % 60}s`;
+  return `${Math.floor(total / 3600)}:${String(Math.floor((total % 3600) / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
 function modelIdFor(sessionModel: string | undefined, models: ModelOption[]): string {
   if (!sessionModel) return "";
   return models.find((model) => model.id === sessionModel || model.model === sessionModel || model.id.endsWith(`:${sessionModel}`))?.id ?? sessionModel;
@@ -212,6 +229,11 @@ export function ChatWorkspace() {
   const [inlineFileStatus, setInlineFileStatus] = useState("");
   const [attachmentsProcessing, setAttachmentsProcessing] = useState(false);
   const [dragActive, setDragActive] = useState(false);
+  const turnStartRef = useRef<number | null>(null);
+  const turnProcessingRef = useRef<{ sessionId: string | null; processing: boolean }>({ sessionId: null, processing: false });
+  const [lastTurnDuration, setLastTurnDuration] = useState<{ sessionId: string; messageId: string; seconds: number } | null>(null);
+  const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
   const streamRef = useRef<HTMLDivElement>(null);
   const sessionsSeqRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -403,6 +425,38 @@ export function ChatWorkspace() {
   const chat = useSessionChat(sessionId, sessionHint);
   const { setModel: setSessionModel, setReasoningEffort: setSessionReasoningEffort } = chat;
   const session = chat.session;
+  const lastAssistantMessageId = [...chat.messages].reverse().find((message) => message.role === "assistant")?.id;
+  useEffect(() => {
+    const previous = turnProcessingRef.current;
+    const sameSession = previous.sessionId === sessionId;
+    if (!sameSession) {
+      turnStartRef.current = null;
+      setTurnStartedAt(null);
+      setElapsedMs(0);
+      setLastTurnDuration(null);
+    }
+    if (chat.isProcessing && (!sameSession || !previous.processing)) {
+      const startedAt = Date.now();
+      turnStartRef.current = startedAt;
+      setTurnStartedAt(startedAt);
+      setElapsedMs(0);
+      setLastTurnDuration(null);
+    } else if (!chat.isProcessing && sameSession && previous.processing && turnStartRef.current !== null) {
+      const duration = Date.now() - turnStartRef.current;
+      turnStartRef.current = null;
+      setTurnStartedAt(null);
+      setElapsedMs(duration);
+      if (sessionId && lastAssistantMessageId) setLastTurnDuration({ sessionId, messageId: lastAssistantMessageId, seconds: Math.floor(duration / 1000) });
+    }
+    turnProcessingRef.current = { sessionId, processing: chat.isProcessing };
+  }, [chat.isProcessing, lastAssistantMessageId, sessionId]);
+  useEffect(() => {
+    if (!chat.isProcessing || turnStartedAt === null) return;
+    const updateElapsed = () => setElapsedMs(Date.now() - turnStartedAt);
+    updateElapsed();
+    const interval = window.setInterval(updateElapsed, 1000);
+    return () => window.clearInterval(interval);
+  }, [chat.isProcessing, turnStartedAt]);
   const title = session?.title || displayName(session ?? { id: sessionId ?? "", title: "New session", working_dir: "", status: "idle", alive: false, last_active_at: null, created_at: null, is_internal: false });
   const name = session ? displayName(session) : "new session";
   const workers = chat.swarmWorkers;
@@ -418,13 +472,14 @@ export function ChatWorkspace() {
   const contextKnown = typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0;
   const usagePercent = latestInputTokens !== null && contextKnown && typeof contextWindow === "number" ? Math.min(100, Math.round(latestInputTokens / contextWindow * 100)) : null;
   const usageLabel = latestInputTokens !== null && contextKnown && typeof contextWindow === "number" ? `${formatCompact(latestInputTokens)} / ${formatCompact(contextWindow)} tokens` : "? used / ? capacity";
-  const usageDetail = latestInputTokens !== null && contextKnown && typeof contextWindow === "number"
+  const usageDescription = latestInputTokens !== null && contextKnown && typeof contextWindow === "number"
     ? `Latest turn estimate, not current conversation occupancy: ${new Intl.NumberFormat().format(latestInputTokens)} input tokens of ${new Intl.NumberFormat().format(contextWindow)} context capacity.`
     : latestTranscriptMessage?.role === "user"
       ? "Latest-turn usage is unknown or stale while a newer user turn is pending. Session totals are not used."
       : latestInputTokens === null
         ? "Provider-reported input tokens for the latest assistant turn are unavailable. Session totals are not used."
         : "The selected model's context capacity is not configured. Session totals are not used.";
+  const usageDetail = usagePercent === null ? usageDescription : `${usagePercent}% · ${usageDescription}`;
   const selectedModelProvider = selectedModelOption ? modelProviderId(selectedModelOption) : "";
   const providerOptions = useMemo(() => {
     const groups = new Map<string, string>();
@@ -459,6 +514,8 @@ export function ChatWorkspace() {
   }, [draft]);
 
   const lastMessage = chat.messages.at(-1);
+  const elapsedLabel = formatElapsed(elapsedMs);
+  const completedTurn = sessionId && lastTurnDuration?.sessionId === sessionId ? lastTurnDuration : null;
   // Autoscroll guard: follow the stream only while the user is pinned near the bottom (or just sent a message), so prepends and background refreshes never yank the viewport.
   const pinnedRef = useRef(true);
   const handleStreamScroll = useCallback(() => {
@@ -673,7 +730,7 @@ export function ChatWorkspace() {
                 <input ref={renameRef} value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)} aria-label="Session title" />
                 <button type="submit">Save</button><button type="button" onClick={() => setRenameOpen(false)}>Cancel</button>
               </form> : <div className="chat-title-row"><h2>{title}</h2><button type="button" className="chat-icon-button" aria-label="Rename session" onClick={() => setRenameOpen(true)}>✎</button></div>}
-              <div className="chat-header-meta"><span className={`turn-phase ${isOffline ? "offline" : chat.isProcessing ? "busy" : ""}`}>{chat.isProcessing && !isOffline ? <WorkingBubbles label={chat.phase.startsWith("running ") ? `Working · ${chat.phase}` : undefined} /> : <><i />{phaseLabel}</>}</span><span className={`chat-connection-state ${chat.connection}`}>{chat.connection === "connected" ? "live" : chat.connection}</span><span className="chat-path" title={session.working_dir}>{session.working_dir}</span></div>
+              <div className="chat-header-meta"><span className={`turn-phase ${isOffline ? "offline" : chat.isProcessing ? "busy" : ""}`}>{chat.isProcessing && !isOffline ? <WorkingBubbles label={chat.phase.startsWith("running ") ? `Working · ${chat.phase}` : undefined} elapsed={elapsedLabel} /> : <><i />{phaseLabel}</>}</span><span className={`chat-connection-state ${chat.connection}`}>{chat.connection === "connected" ? "live" : chat.connection}</span><span className="chat-path" title={session.working_dir}>{session.working_dir}</span></div>
             </div>
             <div className="chat-header-controls">
               <span className="chat-token-count" title="Cumulative session tokens">{formatCompact(chat.tokenTotals.input)} in <i>/</i> {formatCompact(chat.tokenTotals.output)} out</span>
@@ -688,8 +745,8 @@ export function ChatWorkspace() {
                 {chat.loadingOlder ? "loading older…" : "load older messages"}
               </button>
             </div> : null}
-            {chat.messages.length ? chat.messages.map((message) => <MessageTurn key={message.id} message={message} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id))} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
-            {chat.isProcessing && !(lastMessage?.role === "assistant" && lastMessage.isStreaming) ? <article className="assistant-turn"><div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span></div><div className="assistant-working-card"><WorkingBubbles label={chat.phase.startsWith("running ") ? `Working · ${chat.phase}` : undefined} /></div></article> : null}
+            {chat.messages.length ? chat.messages.map((message) => <MessageTurn key={message.id} message={message} elapsed={chat.isProcessing ? elapsedLabel : undefined} durationSeconds={message.id === completedTurn?.messageId ? completedTurn.seconds : undefined} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id))} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
+            {chat.isProcessing && !(lastMessage?.role === "assistant" && lastMessage.isStreaming) ? <article className="assistant-turn"><div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span></div><div className="assistant-working-card"><WorkingBubbles label={chat.phase.startsWith("running ") ? `Working · ${chat.phase}` : undefined} elapsed={elapsedLabel} /></div></article> : null}
           </div>
           <div className={`chat-composer-wrap ${dragActive ? "drag-active" : ""}`} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragActive(true); } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false); }} onDrop={(event) => { event.preventDefault(); setDragActive(false); void addFiles(Array.from(event.dataTransfer.files)); }}>
             {dragActive ? <div className="chat-drop-overlay" aria-hidden="true">Drop images, videos, or text files</div> : null}
@@ -740,9 +797,9 @@ export function ChatWorkspace() {
                 </div>
                 <div className="chat-composer-actions">
                   <div className="composer-usage-control">
-                    <button type="button" className="composer-usage-gauge" aria-label={usageDetail} aria-describedby="composer-usage-detail">
-                      <svg viewBox="0 0 32 32" aria-hidden="true"><circle className="composer-usage-track" cx="16" cy="16" r="12" /><circle className="composer-usage-progress" cx="16" cy="16" r="12" transform="rotate(-90 16 16)" strokeDasharray={2 * Math.PI * 12} strokeDashoffset={2 * Math.PI * 12 * (1 - (usagePercent ?? 0) / 100)} /><text x="16" y="16" textAnchor="middle" dominantBaseline="central">{usagePercent === null ? "?" : usagePercent}</text></svg>
-                      <span className="composer-usage-copy"><strong>{usagePercent === null ? "?" : `${usagePercent}%`}</strong><small>latest turn estimate</small><small>{usageLabel}</small></span>
+                    <button type="button" className={`composer-usage-gauge ${usagePercent === null ? "unknown" : ""}`} aria-label={usageDetail} aria-describedby="composer-usage-detail">
+                      <svg viewBox="0 0 32 32" aria-hidden="true"><circle className="composer-usage-track" cx="16" cy="16" r="12" /><circle className="composer-usage-progress" cx="16" cy="16" r="12" transform="rotate(-90 16 16)" strokeDasharray={2 * Math.PI * 12} strokeDashoffset={2 * Math.PI * 12 * (1 - (usagePercent ?? 0) / 100)} /><text x="16" y="16" textAnchor="middle" dominantBaseline="central">{latestInputTokens === null ? "?" : formatCompact(latestInputTokens)}</text></svg>
+                      <span className="composer-usage-copy"><strong>{latestInputTokens === null ? "?" : formatCompact(latestInputTokens)}</strong><small>latest turn estimate</small><small>{usageLabel}</small></span>
                     </button>
                     <span className="composer-usage-tooltip" role="tooltip" id="composer-usage-detail">{usageDetail}</span>
                   </div>
@@ -763,7 +820,7 @@ export function ChatWorkspace() {
   );
 }
 
-function MessageTurn({ message, onCancelQueued, onOpenWorker }: { message: TranscriptMessage; onCancelQueued: (id: string) => void; onOpenWorker: (id: string) => void }) {
+function MessageTurn({ message, elapsed, durationSeconds, onCancelQueued, onOpenWorker }: { message: TranscriptMessage; elapsed?: string; durationSeconds?: number; onCancelQueued: (id: string) => void; onOpenWorker: (id: string) => void }) {
   const user = message.role === "user";
   const timestamp = timeLabel(message.timestamp);
   const activeTool = message.tool_calls?.find((call) => call.status === "running" || call.status === "streaming");
@@ -772,16 +829,16 @@ function MessageTurn({ message, onCancelQueued, onOpenWorker }: { message: Trans
     <div className="user-turn-meta"><span>you</span>{timestamp ? <time>{timestamp}</time> : null}{message.isQueued ? <span className="queued-pill">queued interrupt</span> : null}{message.isQueued ? <button type="button" className="queued-cancel" onClick={() => onCancelQueued(message.id)}>cancel</button> : null}</div>
     <p>{message.content}</p>
   </article> : <article className="assistant-turn">
-    <div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span>{timestamp ? <time>{timestamp}</time> : null}{message.isStreaming ? <WorkingBubbles label={activeTool ? `Working · running ${activeTool.name}` : undefined} /> : null}</div>
+    <div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span>{timestamp ? <time>{timestamp}</time> : null}{!message.isStreaming && durationSeconds !== undefined && durationSeconds >= 5 ? <span className="turn-duration-chip" title="Assistant turn duration">Worked for {formatDuration(durationSeconds)}</span> : null}{message.isStreaming ? <WorkingBubbles label={activeTool ? `Working · running ${activeTool.name}` : undefined} elapsed={elapsed} /> : null}</div>
     {message.reasoning ? <ThoughtPill reasoning={message.reasoning} streaming={Boolean(message.isStreaming)} /> : null}
     {message.tool_calls?.map((call) => <ToolCallPill key={call.id} call={call} onOpenWorker={onOpenWorker} />)}
-    {message.content ? <ChatMarkdown content={message.content} /> : message.isStreaming && !message.reasoning && !message.tool_calls?.length ? <div className="assistant-working-card"><WorkingBubbles /></div> : null}
+    {message.content ? <ChatMarkdown content={message.content} /> : message.isStreaming && !message.reasoning && !message.tool_calls?.length ? <div className="assistant-working-card"><WorkingBubbles elapsed={elapsed} /></div> : null}
   </article>;
 }
 
-function WorkingBubbles({ label = "Working" }: { label?: string }) {
+function WorkingBubbles({ label = "Working", elapsed }: { label?: string; elapsed?: string }) {
   return <span className="working-indicator" role="status" aria-live="polite">
-    <span className="working-label">{label}</span>
+    <span className="working-label">{label}{elapsed ? <span className="working-time"> {elapsed}</span> : null}</span>
     <span className="working-bubbles" aria-hidden="true"><i /><i /><i /></span>
   </span>;
 }
@@ -790,7 +847,7 @@ function ThoughtPill({ reasoning, streaming }: { reasoning: string; streaming: b
   const [open, setOpen] = useState(false);
   const preview = reasoning.split(/\s+/).slice(0, 12).join(" ");
   return <div className={`thought-group ${open ? "expanded" : ""}`}>
-    <button type="button" className="thought-pill" onClick={() => setOpen((value) => !value)} aria-expanded={open}><span className={`thought-chevron ${open ? "open" : ""}`}>▸</span>{streaming ? <span className="thinking-dot" /> : null}<strong>{streaming ? "Thinking…" : "Thought"}</strong><span className="thought-preview">{preview}{reasoning.split("\n").length > 1 ? ` · ${reasoning.split("\n").length} lines` : ""}</span></button>
+    <button type="button" className="thought-pill" onClick={() => setOpen((value) => !value)} aria-expanded={open}><span className={`thought-chevron ${open ? "open" : ""}`}>▸</span>{streaming ? <span className="thinking-dot" aria-hidden="true" /> : null}<strong>{streaming ? "Thinking…" : "Thought"}</strong><span className="thought-preview">{preview}{reasoning.split("\n").length > 1 ? ` · ${reasoning.split("\n").length} lines` : ""}</span></button>
     {open ? <pre className="thought-content">{reasoning}</pre> : null}
   </div>;
 }
@@ -806,8 +863,8 @@ function ToolCallPill({ call, onOpenWorker }: { call: TranscriptToolCall; onOpen
   };
   return <div className={`tool-call-group ${open ? "expanded" : ""}`}>
     <div className="tool-call-pill-row">
-      <button type="button" className="tool-call-pill" onClick={() => setOpen((value) => !value)} aria-expanded={open}><span className={`thought-chevron ${open ? "open" : ""}`}>▸</span><strong>{call.name}</strong><span className="tool-intent">· {summary}</span></button>
-      <span className={`tool-status ${status}`}>{status}</span>
+      <button type="button" className="tool-call-pill" onClick={() => setOpen((value) => !value)} aria-expanded={open}><span className={`thought-chevron ${open ? "open" : ""}`}>▸</span><strong>{call.name}</strong><span className={`tool-intent ${status === "running" || status === "streaming" ? "active" : ""}`}>· {summary}</span></button>
+      <span className={`tool-status ${status}`} role="status" aria-label={`Tool ${status}`}><i className={`tool-status-dot ${status}`} aria-hidden="true" />{status === "failed" ? <span>failed</span> : null}</span>
       {call.spawned_session_id ? <button className="open-worker-chip" type="button" onClick={() => onOpenWorker(call.spawned_session_id!)}>Open worker ({shortSessionName(call.spawned_session_id)}) →</button> : null}
     </div>
     {open ? <div className="tool-terminal"><header><span>tool details</span><button type="button" onClick={() => void copy()}>{copied ? "Copied" : "Copy"}</button></header>
