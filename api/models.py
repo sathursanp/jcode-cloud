@@ -168,6 +168,7 @@ class ModelOption(APIModel):
     id: str
     model: str
     provider: str
+    provider_label: str = ""
     label: str
     available: bool = True
 

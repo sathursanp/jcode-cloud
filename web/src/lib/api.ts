@@ -140,6 +140,7 @@ export interface ModelOption {
   id: string;
   model: string;
   provider: string;
+  provider_label?: string;
   label: string;
   available: boolean;
 }
@@ -250,6 +251,12 @@ export interface BrainGraphResponse {
 }
 
 const MOCKS_ENABLED = process.env.NEXT_PUBLIC_MOCKS === "1";
+
+const MOCK_MODELS: ModelOption[] = [
+  { id: "openai-oauth:gpt-6-luna", model: "gpt-6-luna", provider: "openai-oauth", provider_label: "OpenAI", label: "GPT-6 Luna", available: true },
+  { id: "zai:glm-5.3-flash", model: "glm-5.3-flash", provider: "zai", provider_label: "Z.AI", label: "GLM 5.3", available: true },
+  { id: "deepseek:deepseek-flash", model: "deepseek-flash", provider: "deepseek", provider_label: "DeepSeek", label: "DeepSeek Flash", available: true },
+];
 
 export class ApiError extends Error {
   readonly status: number;
@@ -373,7 +380,7 @@ export const api = {
     return fetchJson<SessionDetailResponse>(`/sessions/${encodeURIComponent(sessionId)}`);
   },
   models: () =>
-    MOCKS_ENABLED ? Promise.resolve(modelsMock as ModelsResponse) : fetchJson<ModelsResponse>("/models"),
+    MOCKS_ENABLED ? Promise.resolve({ ...(modelsMock as ModelsResponse), models: MOCK_MODELS }) : fetchJson<ModelsResponse>("/models"),
   createSession: (body: { working_dir?: string; title?: string } = {}) => {
     if (MOCKS_ENABLED) {
       const session_id = `session_chat_${Date.now()}`;

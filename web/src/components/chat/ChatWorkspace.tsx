@@ -34,6 +34,44 @@ function modelIdFor(sessionModel: string | undefined, models: ModelOption[]): st
   return models.find((model) => model.id === sessionModel || model.model === sessionModel || model.id.endsWith(`:${sessionModel}`))?.id ?? sessionModel;
 }
 
+const PROVIDER_LABELS: Record<string, string> = {
+  "openai-oauth": "OpenAI",
+  openai: "OpenAI",
+  "antigravity-cliproxy": "Antigravity",
+  antigravity: "Antigravity",
+  deepseek: "DeepSeek",
+  zai: "Z.AI",
+  "z.ai": "Z.AI",
+};
+
+function modelProviderId(model: ModelOption): string {
+  return model.provider.split(":", 1)[0].trim() || model.id.split(":", 1)[0].trim();
+}
+
+function modelProviderLabel(model: ModelOption): string {
+  const provider = model.provider_label?.trim() || modelProviderId(model);
+  const knownLabel = PROVIDER_LABELS[provider.toLowerCase()];
+  return knownLabel ?? provider.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function modelLabel(value: ModelOption | string): string {
+  const raw = typeof value === "string" ? value : value.label || value.model || value.id;
+  const name = raw.trim().replace(/^[^:\s]+:\s*/, "");
+  if (!name) return "Model n/a";
+  if (!/^[a-z0-9]+(?:[-_][a-z0-9.]+)*$/i.test(name)) return name;
+
+  const words = name.split(/[-_]+/).filter(Boolean).map((word) => {
+    const lower = word.toLowerCase();
+    if (lower === "gpt") return "GPT";
+    if (lower === "glm") return "GLM";
+    if (lower === "deepseek") return "DeepSeek";
+    if (/^\d+(?:\.\d+)*$/.test(word)) return word;
+    return `${word[0].toUpperCase()}${word.slice(1)}`;
+  });
+  if (words[0] === "GPT" && /^\d/.test(words[1] ?? "")) words.splice(0, 2, `GPT-${words[1]}`);
+  return words.join(" ");
+}
+
 export function ChatWorkspace() {
   const router = useRouter();
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -50,6 +88,7 @@ export function ChatWorkspace() {
   const [slashIndex, setSlashIndex] = useState(0);
   const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState("");
+  const [activeProvider, setActiveProvider] = useState("");
   const streamRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelSelectRef = useRef<HTMLSelectElement>(null);
@@ -95,7 +134,26 @@ export function ChatWorkspace() {
   const name = session ? displayName(session) : "new session";
   const workers = chat.swarmWorkers;
   const workerCount = workers.length;
-  const modelValue = modelIdFor(session?.model || chat.selectedModel, chat.availableModels);
+  const availableModels = useMemo(() => chat.availableModels.filter((model) => model.available !== false), [chat.availableModels]);
+  const modelValue = modelIdFor(session?.model || chat.selectedModel, availableModels);
+  const selectedModelOption = availableModels.find((model) => model.id === modelValue);
+  const selectedModelProvider = selectedModelOption ? modelProviderId(selectedModelOption) : "";
+  const providerOptions = useMemo(() => {
+    const groups = new Map<string, string>();
+    availableModels.forEach((model) => {
+      const id = modelProviderId(model);
+      if (id && !groups.has(id)) groups.set(id, modelProviderLabel(model));
+    });
+    return [...groups].map(([id, label]) => ({ id, label }));
+  }, [availableModels]);
+  const providerValue = providerOptions.some((provider) => provider.id === activeProvider)
+    ? activeProvider
+    : selectedModelProvider || providerOptions[0]?.id || "";
+  const providerModels = availableModels.filter((model) => modelProviderId(model) === providerValue);
+  const currentModel = providerModels.some((model) => model.id === modelValue) ? modelValue : providerModels[0]?.id || modelValue || availableModels[0]?.id || "";
+  useEffect(() => {
+    if (selectedModelProvider) setActiveProvider(selectedModelProvider);
+  }, [selectedModelProvider]);
   const filteredSessions = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return sessions;
@@ -145,6 +203,16 @@ export function ChatWorkspace() {
   };
   const onEffortChange = (value: string) => {
     if (value) void chat.setReasoningEffort(value).catch(() => undefined);
+  };
+  const onProviderChange = (provider: string) => {
+    setActiveProvider(provider);
+    const firstModel = availableModels.find((model) => modelProviderId(model) === provider);
+    if (firstModel) onModelChange(firstModel.id);
+  };
+  const onComposerModelChange = (value: string) => {
+    const selected = availableModels.find((model) => model.id === value);
+    if (selected) setActiveProvider(modelProviderId(selected));
+    onModelChange(value);
   };
 
   const submit = async () => {
@@ -218,7 +286,6 @@ export function ChatWorkspace() {
   const parentName = parentId ? sessions.find((item) => item.id === parentId)?.short_name || shortSessionName(parentId) : "";
   const isOffline = chat.connection === "offline" || chat.phase === "offline";
   const phaseLabel = isOffline ? "offline" : chat.isProcessing ? chat.phase.startsWith("running ") ? chat.phase : chat.phase === "thinking" ? "thinking" : "streaming" : "idle";
-  const currentModel = modelValue || chat.availableModels[0]?.id || "";
 
   return (
     <div className={`chat-workspace ${inspectorOpen ? "" : "inspector-collapsed"}`}>
@@ -240,7 +307,7 @@ export function ChatWorkspace() {
             <span className={`liveness-dot ${item.alive ? "alive" : ""}`} aria-label={item.alive ? "live" : "not live"} />
             <span className="chat-session-copy">
               <span className="chat-session-title">{item.title || item.short_name || shortSessionName(item.id)}<small>{item.short_name || shortSessionName(item.id)}</small></span>
-              <span className="chat-session-row-meta"><span className="chat-model-badge">{item.model || "model n/a"}</span><time>{formatRelativeTime(item.last_active_at)}</time></span>
+              <span className="chat-session-row-meta"><span className="chat-model-badge">{modelLabel(item.model || "model n/a")}</span><time>{formatRelativeTime(item.last_active_at)}</time></span>
               <span className="chat-session-dir" title={item.working_dir}>{item.working_dir}</span>
             </span>
           </button>)}
@@ -263,15 +330,9 @@ export function ChatWorkspace() {
                 <input ref={renameRef} value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)} aria-label="Session title" />
                 <button type="submit">Save</button><button type="button" onClick={() => setRenameOpen(false)}>Cancel</button>
               </form> : <div className="chat-title-row"><h2>{title}</h2><button type="button" className="chat-icon-button" aria-label="Rename session" onClick={() => setRenameOpen(true)}>✎</button></div>}
-              <div className="chat-header-meta"><span className={`turn-phase ${isOffline ? "offline" : chat.isProcessing ? "busy" : ""}`}><i />{phaseLabel}</span><span className={`chat-connection-state ${chat.connection}`}>{chat.connection === "connected" ? "live" : chat.connection}</span><span className="chat-path" title={session.working_dir}>{session.working_dir}</span></div>
+              <div className="chat-header-meta"><span className={`turn-phase ${isOffline ? "offline" : chat.isProcessing ? "busy" : ""}`}>{chat.isProcessing && !isOffline ? <WorkingBubbles label={chat.phase.startsWith("running ") ? `Working · ${chat.phase}` : undefined} /> : <><i />{phaseLabel}</>}</span><span className={`chat-connection-state ${chat.connection}`}>{chat.connection === "connected" ? "live" : chat.connection}</span><span className="chat-path" title={session.working_dir}>{session.working_dir}</span></div>
             </div>
             <div className="chat-header-controls">
-              <div className="chat-header-selects">
-                <label className="chat-select-label">Model<select ref={modelSelectRef} value={currentModel} onChange={(event) => onModelChange(event.target.value)} aria-label="Model">
-                  {chat.availableModels.length ? chat.availableModels.map((model) => <option key={model.id} value={model.id} disabled={!model.available}>{model.label} · {model.provider}</option>) : <option value={currentModel}>{session.model || "Loading models…"}</option>}
-                </select></label>
-                <label className="chat-select-label">Effort<select value={session.reasoning_effort || chat.defaultEffort} onChange={(event) => onEffortChange(event.target.value)} aria-label="Reasoning effort">{EFFORTS.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</select></label>
-              </div>
               <span className="chat-token-count" title="Cumulative session tokens">{formatCompact(chat.tokenTotals.input)} in <i>/</i> {formatCompact(chat.tokenTotals.output)} out</span>
               <button className={`chat-inspector-toggle ${inspectorOpen ? "active" : ""}`} type="button" onClick={() => setInspectorOpen((open) => !open)} aria-expanded={inspectorOpen} aria-label="Toggle swarm and todo inspector">⌘ <span>{workerCount}</span></button>
             </div>
@@ -280,6 +341,7 @@ export function ChatWorkspace() {
           {notice ? <div className="chat-notice" role="status">{/^https?:\/\//i.test(notice) ? <><span>Discord thread ready</span><a href={notice} target="_blank" rel="noreferrer">Open thread ↗</a></> : <span>{notice}</span>}<button type="button" aria-label="Dismiss notice" onClick={() => setNotice("")}>×</button></div> : null}
           <div className="chat-stream" ref={streamRef} aria-live="polite">
             {chat.messages.length ? chat.messages.map((message) => <MessageTurn key={message.id} message={message} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id))} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
+            {chat.isProcessing && !(lastMessage?.role === "assistant" && lastMessage.isStreaming) ? <article className="assistant-turn"><div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span></div><div className="assistant-working-card"><WorkingBubbles label={chat.phase.startsWith("running ") ? `Working · ${chat.phase}` : undefined} /></div></article> : null}
           </div>
           <div className="chat-composer-wrap">
             {slashSuggestions.length ? <div className="slash-menu" role="listbox" aria-label="Slash commands">
@@ -289,8 +351,9 @@ export function ChatWorkspace() {
               <textarea ref={textareaRef} value={draft} onChange={(event) => { setDraft(event.target.value); setSlashIndex(0); event.currentTarget.style.height = "auto"; event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 190)}px`; }} onKeyDown={handleComposerKeyDown} placeholder="Message this session…" aria-label="Message this session" rows={1} />
               <div className="chat-composer-toolbar">
                 <div className="chat-composer-context">
-                  <label className="chat-tool-pill"><span>model</span><select value={currentModel} onChange={(event) => onModelChange(event.target.value)} aria-label="Composer model selector">{chat.availableModels.length ? chat.availableModels.map((model) => <option key={model.id} value={model.id} disabled={!model.available}>{model.label}</option>) : <option value={currentModel}>{session.model || "default"}</option>}</select></label>
-                  <label className="chat-tool-pill"><span>effort:</span><select value={session.reasoning_effort || chat.defaultEffort} onChange={(event) => onEffortChange(event.target.value)} aria-label="Composer effort selector">{EFFORTS.map((effort) => <option value={effort} key={effort}>{effort}</option>)}</select></label>
+                  <label className="chat-tool-pill"><span>provider</span><select value={providerValue} onChange={(event) => onProviderChange(event.target.value)} aria-label="Provider" disabled={!providerOptions.length}>{providerOptions.length ? providerOptions.map((provider) => <option key={provider.id} value={provider.id}>{provider.label}</option>) : <option value="">Loading…</option>}</select></label>
+                  <label className="chat-tool-pill"><span>model</span><select ref={modelSelectRef} value={currentModel} onChange={(event) => onComposerModelChange(event.target.value)} aria-label="Composer model selector">{providerModels.length ? providerModels.map((model) => <option key={model.id} value={model.id}>{modelLabel(model)}</option>) : <option value={currentModel}>{modelLabel(session.model || "default")}</option>}</select></label>
+                  <label className="chat-tool-pill"><span>effort</span><select value={session.reasoning_effort || chat.defaultEffort} onChange={(event) => onEffortChange(event.target.value)} aria-label="Reasoning effort">{EFFORTS.map((effort) => <option value={effort} key={effort}>{effort}</option>)}</select></label>
                   <span className="composer-working-dir" title={session.working_dir}>⌁ {session.working_dir.split("/").filter(Boolean).slice(-2).join("/") || "/"}</span>
                 </div>
                 <div className="chat-composer-actions">
@@ -314,16 +377,24 @@ export function ChatWorkspace() {
 function MessageTurn({ message, onCancelQueued, onOpenWorker }: { message: TranscriptMessage; onCancelQueued: (id: string) => void; onOpenWorker: (id: string) => void }) {
   const user = message.role === "user";
   const timestamp = timeLabel(message.timestamp);
+  const activeTool = message.tool_calls?.find((call) => call.status === "running" || call.status === "streaming");
   if (message.role === "system") return <div className="chat-system-message">{message.content}</div>;
   return user ? <article className="user-turn">
     <div className="user-turn-meta"><span>you</span>{timestamp ? <time>{timestamp}</time> : null}{message.isQueued ? <span className="queued-pill">queued interrupt</span> : null}{message.isQueued ? <button type="button" className="queued-cancel" onClick={() => onCancelQueued(message.id)}>cancel</button> : null}</div>
     <p>{message.content}</p>
   </article> : <article className="assistant-turn">
-    <div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span>{timestamp ? <time>{timestamp}</time> : null}{message.isStreaming ? <span className="streaming-label"><i /> live</span> : null}</div>
+    <div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span>{timestamp ? <time>{timestamp}</time> : null}{message.isStreaming ? <WorkingBubbles label={activeTool ? `Working · running ${activeTool.name}` : undefined} /> : null}</div>
     {message.reasoning ? <ThoughtPill reasoning={message.reasoning} streaming={Boolean(message.isStreaming)} /> : null}
     {message.tool_calls?.map((call) => <ToolCallPill key={call.id} call={call} onOpenWorker={onOpenWorker} />)}
-    {message.content ? <ChatMarkdown content={message.content} /> : message.isStreaming && !message.reasoning && !message.tool_calls?.length ? <p className="assistant-thinking">Thinking…</p> : null}
+    {message.content ? <ChatMarkdown content={message.content} /> : message.isStreaming && !message.reasoning && !message.tool_calls?.length ? <div className="assistant-working-card"><WorkingBubbles /></div> : null}
   </article>;
+}
+
+function WorkingBubbles({ label = "Working" }: { label?: string }) {
+  return <span className="working-indicator" role="status" aria-live="polite">
+    <span className="working-label">{label}</span>
+    <span className="working-bubbles" aria-hidden="true"><i /><i /><i /></span>
+  </span>;
 }
 
 function ThoughtPill({ reasoning, streaming }: { reasoning: string; streaming: boolean }) {

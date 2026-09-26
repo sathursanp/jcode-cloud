@@ -52,6 +52,7 @@ def test_load_session_file_merges_journal_metadata_and_deduplicates_messages(tmp
                         "meta": {
                             "parent_id": "session_parent",
                             "title": "Journal title",
+                            "custom_title": "Journal custom title",
                             "updated_at": "fresh",
                         },
                         "append_messages": [
@@ -75,6 +76,7 @@ def test_load_session_file_merges_journal_metadata_and_deduplicates_messages(tmp
 
     assert data["parent_id"] == "session_parent"
     assert data["title"] == "Journal title"
+    assert data["custom_title"] == "Journal custom title"
     assert data["updated_at"] == "newest"
     assert [message["id"] for message in data["messages"]] == ["existing", "new", "newest"]
 
@@ -282,6 +284,17 @@ def test_session_detail_normalizes_transcript_todos_and_swarm_workers(tmp_path, 
     assert worker["output_tail"] == "Finished worker analysis."
 
 
+def test_transcription_prefix_is_removed_from_user_text_blocks():
+    messages, _, _ = sessions._normalize_transcript(
+        [
+            {"id": "u1", "role": "user", "content": [{"type": "text", "text": "[transcription]  hello there"}]},
+            {"id": "u2", "role": "user", "content": "[transcription] hello again"},
+        ]
+    )
+
+    assert [message["content"] for message in messages] == ["hello there", "hello again"]
+
+
 def test_batch_spawn_and_failed_tool_results_are_normalized():
     child_id = "session_batch_worker"
     long_command = "x" * 100
@@ -318,6 +331,35 @@ def test_batch_spawn_and_failed_tool_results_are_normalized():
     assert calls[1]["spawned_session_id"] == child_id
     assert spawned == {child_id: "Batch worker"}
     assert totals == {"input": 0, "output": 0}
+
+
+@pytest.mark.parametrize(
+    ("model", "label"),
+    [
+        ("gpt-6-luna", "GPT-6 Luna"),
+        ("gpt-5.6-luna", "GPT-5.6 Luna"),
+        ("gpt-5.6-pro[web]", "GPT-5.6 Pro (Web)"),
+        ("gpt-5.6-sol", "GPT-5.6 Sol"),
+        ("gpt-5.6-terra", "GPT-5.6 Terra"),
+        ("gpt-6-astra", "GPT-6 Astra"),
+        ("gpt-6-sol", "GPT-6 Sol"),
+        ("gpt-5.5", "GPT-5.5"),
+        ("gpt-reserve", "GPT Reserve"),
+        ("codex-auto-review", "Codex Auto Review"),
+        ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"),
+        ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
+        ("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
+        ("gemini-3.1-pro-low", "Gemini 3.1 Pro (Low)"),
+        ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"),
+        ("deepseek-flash", "DeepSeek Flash"),
+        ("deepseek-v4-pro", "DeepSeek V4 Pro"),
+        ("glm-5.3", "GLM 5.3"),
+        ("glm-5.3-flash", "GLM 5.3 Flash"),
+        ("glm-5.3-flashx", "GLM 5.3 FlashX"),
+    ],
+)
+def test_model_label_is_human_readable(model, label):
+    assert sessions._model_label(model) == label
 
 
 def test_batch_spawn_maps_multiple_worker_ids_to_nested_labels_in_order():
@@ -406,8 +448,42 @@ def test_batch_spawn_reads_labels_from_flat_swarm_spawn_entries():
     }
 
 
-def test_create_session_subscribes_without_takeover_and_renames(monkeypatch):
+def test_session_titles_prefer_custom_title_in_files_and_database_fallback(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_title_1700000000000_ab"
+    write_session(session_dir, session_id, title="Generated", custom_title="Custom")
+
+    data = sessions._load_session_file(session_id, str(session_dir))
+    assert sessions._session_summary(session_id, data)["title"] == "Custom"
+    result = sessions.get_sessions(
+        sessions_dir=str(session_dir),
+        db_path=str(tmp_path / "missing.sqlite3"),
+        active_pids_dir=str(tmp_path / "active"),
+        internal_pids_dir=str(tmp_path / "internal"),
+        proc_root=str(tmp_path / "missing-proc"),
+    )
+    assert result["sessions"][0]["title"] == "Custom"
+
+
+def test_persisting_title_updates_custom_title_too(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_title_1700000000000_ab"
+    write_session(session_dir, session_id, title="Old", custom_title="Older")
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+
+    assert sessions._persist_session_field(session_id, "title", "New") is True
+    data = json.loads((session_dir / f"{session_id}.json").read_text(encoding="utf-8"))
+    assert data["title"] == data["custom_title"] == "New"
+
+
+def test_create_session_subscribes_without_takeover_and_renames(tmp_path, monkeypatch):
     from types import SimpleNamespace
+
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
 
     class FakeGateway:
         def __init__(self):
@@ -446,6 +522,69 @@ def test_create_session_subscribes_without_takeover_and_renames(monkeypatch):
     }
     assert gateway.sent[1] == {"type": "rename_session", "id": 2, "title": "Session title"}
     assert gateway.closed
+
+
+def test_create_session_rejects_gateway_session_id_before_persisting(tmp_path, monkeypatch):
+    class FakeGateway:
+        def close(self):
+            pass
+
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda: FakeGateway())
+    monkeypatch.setattr(sessions, "_gateway_subscribe", lambda *args, **kwargs: "../../outside")
+
+    with pytest.raises(sessions.GatewayError, match="invalid session id"):
+        sessions.create_session("/tmp/project")
+
+    assert list(session_dir.iterdir()) == []
+
+
+def test_create_session_uses_default_title_and_is_immediately_loadable(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+
+    class FakeGateway:
+        def __init__(self):
+            self.sock = SimpleNamespace(settimeout=lambda value: None)
+            self.sent = []
+            self.events = iter(
+                [
+                    {"type": "session", "session_id": "session_new"},
+                    {"type": "done", "id": 1},
+                    {"type": "done", "id": 2},
+                ]
+            )
+
+        def send_json(self, value):
+            self.sent.append(value)
+
+        def recv_json(self):
+            return next(self.events)
+
+        def close(self):
+            pass
+
+    gateway = FakeGateway()
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: gateway)
+
+    result = sessions.create_session("/tmp/project")
+
+    assert result == {"session_id": "session_new", "working_dir": "/tmp/project"}
+    assert gateway.sent[-1] == {"type": "rename_session", "id": 2, "title": "New session"}
+    assert sessions.get_session_detail("session_new")["session"]["title"] == "New session"
+    assert json.loads((session_dir / "session_new.json").read_text(encoding="utf-8")) == {
+        "id": "session_new",
+        "title": "New session",
+        "custom_title": "New session",
+        "working_dir": "/tmp/project",
+        "status": "Active",
+        "messages": [],
+    }
 
 
 def test_message_falls_back_to_persistent_gateway_delivery(tmp_path, monkeypatch):
@@ -495,31 +634,55 @@ def test_message_falls_back_to_persistent_gateway_delivery(tmp_path, monkeypatch
     assert gateway.sent[0]["crash_on_disconnect"] is False
 
 
-def test_live_session_message_uses_transcript_command(tmp_path, monkeypatch):
+def test_live_session_message_uses_gateway_background_not_transcript(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     session_dir = tmp_path / "sessions"
     session_dir.mkdir()
+    active_dir = tmp_path / "active"
+    active_dir.mkdir()
     session_id = "session_live_1700000000000_ab"
     write_session(session_dir, session_id)
+    (active_dir / session_id).write_text(str(os.getpid()), encoding="utf-8")
     monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
-    monkeypatch.setattr(sessions, "_scan_session_processes", lambda values, **kwargs: values[0].update(alive=True))
-    calls = []
+    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(active_dir))
 
-    def run(command, **kwargs):
-        calls.append((command, kwargs))
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    class FakeGateway:
+        def __init__(self):
+            self.sock = SimpleNamespace(settimeout=lambda value: None)
+            self.sent = []
+            self.events = iter(
+                [
+                    {"type": "session", "session_id": session_id},
+                    {"type": "done", "id": 1},
+                    {"type": "history", "id": 1, "activity": {"is_processing": False}},
+                    {"type": "done", "id": 2},
+                ]
+            )
 
-    monkeypatch.setattr(sessions.subprocess, "run", run)
-    monkeypatch.setattr(sessions, "_gateway_connect", lambda **kwargs: (_ for _ in ()).throw(AssertionError("gateway should not be used")))
+        def send_json(self, value):
+            self.sent.append(value)
+
+        def recv_json(self):
+            return next(self.events)
+
+        def close(self):
+            pass
+
+    gateway = FakeGateway()
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: gateway)
+    monkeypatch.setattr(
+        sessions.subprocess,
+        "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("TUI transcript path must not run")),
+    )
 
     result = sessions.perform_session_action(session_id, {"action": "message", "content": "send this"})
 
-    assert result == {"ok": True, "delivery": "transcript"}
-    assert calls[0][0] == [sessions.settings.jcode_bin, "transcript", "-S", session_id, "--mode", "send"]
-    assert calls[0][1]["input"] == "send this"
-    assert calls[0][1]["timeout"] == 10
-    assert calls[0][1]["env"]["JCODE_RUNTIME_DIR"] == sessions.settings.runtime_dir
+    assert result == {"ok": True, "delivery": "gateway_background", "detail": "message"}
+    assert gateway.sent[1] == {"type": "get_history", "id": 1}
+    assert gateway.sent[-1] == {"type": "message", "id": 2, "content": "send this"}
+    assert gateway.sent[0]["target_session_id"] == session_id
 
 
 def test_processing_session_message_uses_soft_interrupt(tmp_path, monkeypatch):

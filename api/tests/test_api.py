@@ -187,6 +187,108 @@ id = "gpt-6-luna"
     assert all(item["provider"].lower() != "anthropic" for item in body["models"])
 
 
+def test_models_route_uses_provider_config_and_human_labels(monkeypatch, tmp_path):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        '''default_model = "anthropic:claude-opus-4-6"
+model_picker_providers = ["anthropic"]
+[provider]
+default_model = "openai-oauth:gpt-6-luna"
+model_picker_providers = ["zai", "openai-oauth", "antigravity-cliproxy"]
+[providers.zai]
+name = "Z.AI"
+[[providers.zai.models]]
+id = "glm-5.3"
+[providers.openai-oauth]
+name = "OpenAI"
+[[providers.openai-oauth.models]]
+id = "gpt-6-luna"
+[providers.antigravity-cliproxy]
+name = "Antigravity Cliproxy"
+''',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sessions, "CONFIG_PATH", str(config_path))
+    monkeypatch.setattr(sessions, "_models_cache", {"expires": 0, "payload": None})
+
+    class Result:
+        returncode = 0
+        stdout = json.dumps(
+            {
+                "routes": [
+                    {"provider": "OpenAI", "model": "gpt-6-luna", "available": False},
+                    {"provider": "OpenAI", "model": "gpt-5.5", "available": False},
+                    {"provider": "Z.AI", "model": "glm-5.3", "available": True},
+                    {"provider": "Anthropic", "model": "claude-opus-4-6", "available": True},
+                    {"provider": "Antigravity Cliproxy", "model": "chat_123_test", "available": True},
+                    {"provider": "Antigravity Cliproxy", "model": "tab_internal", "available": True},
+                    {"provider": "Antigravity Cliproxy", "model": "gemini-3.8-flash-high", "available": True},
+                ]
+            }
+        )
+        stderr = ""
+
+    monkeypatch.setattr(sessions.subprocess, "run", lambda *args, **kwargs: Result())
+
+    response = TestClient(create_app()).get("/api/v2/models")
+    body = response.json()
+    options = {item["id"]: item for item in body["models"]}
+
+    assert response.status_code == 200
+    assert body["selected_model"] == "openai-oauth:gpt-6-luna"
+    assert options["openai-oauth:gpt-6-luna"]["available"] is False
+    assert options["openai-oauth:gpt-6-luna"]["provider_label"] == "OpenAI"
+    assert options["openai-oauth:gpt-6-luna"]["label"] == "GPT-6 Luna"
+    assert options["zai:glm-5.3"]["provider_label"] == "Z.AI"
+    assert options["zai:glm-5.3"]["label"] == "GLM 5.3"
+    assert (
+        options["antigravity-cliproxy:gemini-3.8-flash-high"]["label"]
+        == "Gemini 3.8 Flash (High)"
+    )
+    assert "openai-oauth:gpt-5.5" not in options
+    assert not any(item["model"].startswith(("chat_", "tab_")) for item in body["models"])
+    assert all(item["provider"].lower() != "anthropic" for item in body["models"])
+
+
+def test_unavailable_unselected_preferred_model_is_filtered(monkeypatch, tmp_path):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        '''[provider]
+default_model = "zai:glm-5.3"
+model_picker_providers = ["openai-oauth", "zai"]
+[providers.openai-oauth]
+[[providers.openai-oauth.models]]
+id = "gpt-6-luna"
+[providers.zai]
+[[providers.zai.models]]
+id = "glm-5.3"
+''',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sessions, "CONFIG_PATH", str(config_path))
+    monkeypatch.setattr(sessions, "_models_cache", {"expires": 0, "payload": None})
+
+    class Result:
+        returncode = 0
+        stdout = json.dumps(
+            {
+                "routes": [
+                    {"provider": "OpenAI", "model": "gpt-6-luna", "available": False},
+                    {"provider": "Z.AI", "model": "glm-5.3", "available": True},
+                ]
+            }
+        )
+
+    monkeypatch.setattr(sessions.subprocess, "run", lambda *args, **kwargs: Result())
+
+    response = TestClient(create_app()).get("/api/v2/models")
+    options = {item["id"] for item in response.json()["models"]}
+
+    assert response.status_code == 200
+    assert "zai:glm-5.3" in options
+    assert "openai-oauth:gpt-6-luna" not in options
+
+
 def test_create_session_and_action_routes_return_service_results(monkeypatch):
     monkeypatch.setattr(
         sessions,

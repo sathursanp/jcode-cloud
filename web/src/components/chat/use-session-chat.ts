@@ -74,6 +74,30 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function stripTranscriptionPrefix(content: string): string {
+  return content.replace(/^\[transcription\]\s*/i, "");
+}
+
+function mergeOptimisticUserMessages(fetched: TranscriptMessage[], current: TranscriptMessage[], isProcessing: boolean): TranscriptMessage[] {
+  const messages = fetched.map((message) => message.role === "user" ? { ...message, content: stripTranscriptionPrefix(message.content) } : message);
+  if (!isProcessing) return messages;
+
+  const persistedCounts = new Map<string, number>();
+  messages.filter((message) => message.role === "user").forEach((message) => {
+    const key = message.content.trim();
+    persistedCounts.set(key, (persistedCounts.get(key) ?? 0) + 1);
+  });
+  const optimistic: TranscriptMessage[] = [];
+  current.filter((message) => message.id.startsWith("local-user-") && message.role === "user").forEach((message) => {
+    const content = stripTranscriptionPrefix(message.content);
+    const key = content.trim();
+    const count = persistedCounts.get(key) ?? 0;
+    if (count) persistedCounts.set(key, count - 1);
+    else optimistic.push({ ...message, content });
+  });
+  return [...messages, ...optimistic];
+}
+
 function workerFromEvent(value: unknown, parentId: string): SwarmWorkerSummary | null {
   if (!value || typeof value !== "object") return null;
   const member = value as Record<string, unknown>;
@@ -148,13 +172,16 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
     try {
       const detail = await api.session(sessionId);
       if (!mountedRef.current || sessionIdRef.current !== sessionId) return;
-      setState((current) => ({
-        ...current,
-        detail,
-        error: "",
-        isProcessing: current.isProcessing || detail.messages.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(detail.session.status),
-        liveWorkers: mergeWorkers(detail.swarm_workers ?? [], current.liveWorkers),
-      }));
+      setState((current) => {
+        const messages = mergeOptimisticUserMessages(detail.messages, current.detail?.messages ?? [], current.isProcessing);
+        return {
+          ...current,
+          detail: { ...detail, messages },
+          error: "",
+          isProcessing: current.isProcessing || detail.messages.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(detail.session.status),
+          liveWorkers: mergeWorkers(detail.swarm_workers ?? [], current.liveWorkers),
+        };
+      });
     } catch (reason) {
       if (!mountedRef.current) return;
       setState((current) => ({ ...current, error: reason instanceof Error ? reason.message : "Unable to load session" }));
@@ -203,7 +230,8 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       return;
     }
     if (type === "text_delta" || type === "text_replace" || type === "reasoning_delta" || type === "reasoning_done") {
-      const delta = eventText(message, "delta", "text", "content", "reasoning");
+      const text = eventText(message, "delta", "text", "content", "reasoning");
+      const delta = type === "text_delta" || type === "text_replace" ? stripTranscriptionPrefix(text) : text;
       setState((current) => {
         if (!current.detail) return current;
         const messages = current.detail.messages;
@@ -285,11 +313,6 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
         ...(type === "model_changed" ? { selectedModel: value } : {}),
         detail: { ...current.detail, session: { ...current.detail.session, ...(type === "model_changed" ? { model: value } : { reasoning_effort: value }) } },
       } : current);
-      return;
-    }
-    if (type === "available_models") {
-      const models = Array.isArray(message.models) ? message.models as ModelOption[] : [];
-      setState((current) => ({ ...current, availableModels: models }));
       return;
     }
     if (type === "swarm_status" || type === "comm_members") {

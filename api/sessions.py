@@ -101,7 +101,7 @@ def _load_session_file(session_id: str, sessions_dir: str | None = None) -> dict
             continue
         meta = record.get("meta")
         if isinstance(meta, dict):
-            for field in ("parent_id", "title", "updated_at"):
+            for field in ("parent_id", "title", "custom_title", "updated_at"):
                 if meta.get(field) is not None:
                     data[field] = meta[field]
         appended = record.get("append_messages")
@@ -326,7 +326,13 @@ def get_sessions(
             continue
         custom_title = row[3] or "" if len(row) > 3 else ""
         generated_title = row[2] or "" if len(row) > 2 else ""
-        title = custom_title or data.get("title") or generated_title or ""
+        title = (
+            custom_title
+            or data.get("custom_title")
+            or data.get("title")
+            or generated_title
+            or ""
+        )
         short_name = data.get("short_name") or ""
         if not short_name:
             parts = session_id.split("_", 2)
@@ -562,6 +568,7 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
         message_text = "\n".join(part for part in text if part)
         if role == "user":
             message_text = _strip_system_reminders(message_text)
+            message_text = re.sub(r"^\[transcription\]\s*", "", message_text)
         if role == "user" and not message_text.strip() and not tool_calls:
             continue
 
@@ -613,7 +620,7 @@ def _session_summary(session_id: str, data: dict) -> dict:
         short_name = parts[1] if len(parts) > 1 else session_id
     return {
         "id": session_id,
-        "title": str(data.get("title") or ""),
+        "title": str(data.get("custom_title") or data.get("title") or ""),
         "short_name": short_name,
         "working_dir": str(data.get("working_dir") or ""),
         "status": _session_status(data.get("status")),
@@ -714,12 +721,85 @@ def _picker_matches(key: str, display: str, allowed: set[str]) -> bool:
     return bool(normalized & allowed_normalized)
 
 
+def _provider_label(provider: str) -> str:
+    labels = {
+        "openai-oauth": "OpenAI",
+        "openai": "OpenAI",
+        "antigravity-cliproxy": "Antigravity",
+        "antigravity": "Antigravity",
+        "deepseek": "DeepSeek",
+        "zai": "Z.AI",
+        "anthropic": "Anthropic",
+    }
+    return labels.get(provider.lower(), provider.replace("-", " ").replace("_", " ").title())
+
+
+def _model_label(model: str) -> str:
+    value = str(model).rsplit(":", 1)[-1]
+    web = bool(re.search(r"\[web\]$", value, re.IGNORECASE))
+    if web:
+        value = value[:-5]
+    modifier = None
+    match = re.search(r"-(thinking|high|medium|low)$", value, re.IGNORECASE)
+    if match:
+        modifier = match.group(1).title()
+        value = value[:match.start()]
+    value = re.sub(
+        r"^(claude-(?:opus|sonnet|haiku))-(\d+)-(\d+)$",
+        r"\1-\2.\3",
+        value,
+        flags=re.IGNORECASE,
+    )
+    special = {
+        "gpt": "GPT",
+        "glm": "GLM",
+        "oss": "OSS",
+        "120b": "120B",
+        "v4": "V4",
+        "deepseek": "DeepSeek",
+        "flashx": "FlashX",
+    }
+    words = [
+        special.get(word.lower(), word[:1].upper() + word[1:])
+        for word in value.split("-")
+        if word
+    ]
+    if words and words[0] == "GPT":
+        if len(words) > 1:
+            separator = (
+                "-"
+                if words[1] == "OSS" or re.fullmatch(r"\d+(?:\.\d+)?", words[1])
+                else " "
+            )
+            label = f"GPT{separator}{words[1]}"
+            rest = words[2:]
+        else:
+            label = "GPT"
+            rest = []
+        if rest:
+            label += " " + " ".join(rest)
+    elif words and words[0] == "GLM":
+        label = "GLM " + " ".join(words[1:])
+    else:
+        label = " ".join(words)
+    if modifier:
+        label += f" ({modifier})"
+    if web:
+        label += " (Web)"
+    return label
+
+
+def _internal_model(model: str) -> bool:
+    return re.match(r"^(?:chat_\d+|tab_)", model) is not None
+
+
 def _model_option(provider: str, model: str, available: bool = True) -> dict:
     return {
         "id": f"{provider}:{model}",
         "model": model,
         "provider": provider,
-        "label": f"{provider}: {model}",
+        "provider_label": _provider_label(provider),
+        "label": _model_label(model),
         "available": bool(available),
     }
 
@@ -736,10 +816,17 @@ def get_models() -> dict:
     except (OSError, tomllib.TOMLDecodeError):
         pass
     providers = config.get("providers", {}) if isinstance(config.get("providers"), dict) else {}
-    selected = str(config.get("default_model") or "openai-oauth:gpt-6-luna")
+    provider_cfg = config.get("provider", {}) if isinstance(config.get("provider"), dict) else {}
+    selected = str(
+        provider_cfg.get("default_model")
+        or config.get("default_model")
+        or "openai-oauth:gpt-6-luna"
+    )
     agents = config.get("agents", {}) if isinstance(config.get("agents"), dict) else {}
     effort = str(agents.get("swarm_effort") or "max")
-    picker = config.get("model_picker_providers", [])
+    picker = provider_cfg.get("model_picker_providers")
+    if not isinstance(picker, list):
+        picker = config.get("model_picker_providers", [])
     allowed = {str(value) for value in picker} if isinstance(picker, list) else set()
 
     routes: list[dict] = []
@@ -764,23 +851,27 @@ def get_models() -> dict:
     except (OSError, subprocess.SubprocessError, ValueError, TypeError):
         routes = []
 
-    route_options = []
+    route_options: list[dict] = []
+    unfiltered_options: list[dict] = []
+    route_availability: dict[str, bool] = {}
     for route in routes:
         if not isinstance(route, dict) or not isinstance(route.get("model"), str):
             continue
         display = str(route.get("provider") or "")
         key = _provider_key(display, providers)
-        if allowed and not _picker_matches(key, display, allowed):
+        model = route["model"]
+        if _internal_model(model):
             continue
-        route_options.append(_model_option(key, route["model"], route.get("available", True)))
+        option = _model_option(key, model, route.get("available", True))
+        route_availability[option["id"]] = option["available"]
+        if option["available"] or option["id"] == selected:
+            unfiltered_options.append(option)
+            if not allowed or _picker_matches(key, display, allowed):
+                route_options.append(option)
     effective_allowed = allowed
     if not route_options and allowed:
         effective_allowed = set()
-        route_options = [
-            _model_option(_provider_key(str(route.get("provider") or ""), providers), route["model"], route.get("available", True))
-            for route in routes
-            if isinstance(route, dict) and isinstance(route.get("model"), str)
-        ]
+        route_options = unfiltered_options
 
     options: dict[str, dict] = {}
     for option in route_options:
@@ -796,17 +887,28 @@ def get_models() -> dict:
             continue
         for model_data in models:
             model = model_data.get("id") if isinstance(model_data, dict) else model_data
-            if isinstance(model, str) and model:
-                option = _model_option(str(provider), model, options.get(f"{provider}:{model}", {}).get("available", True))
-                options[option["id"]] = option
+            if not isinstance(model, str) or not model or _internal_model(model):
+                continue
+            model_id = f"{provider}:{model}"
+            available = route_availability.get(
+                model_id, options.get(model_id, {}).get("available", True)
+            )
+            if not available and model_id != selected:
+                continue
+            option = _model_option(str(provider), model, available)
+            options[option["id"]] = option
 
-    preferred = _model_option("openai-oauth", "gpt-6-luna", True)
-    options.pop(preferred["id"], None)
-    ordered = [preferred]
-    if selected not in options and selected != preferred["id"]:
+    preferred_id = "openai-oauth:gpt-6-luna"
+    preferred = options.pop(preferred_id, None)
+    if preferred is None and route_availability.get(preferred_id) is not False:
+        preferred = _model_option("openai-oauth", "gpt-6-luna", True)
+    ordered = [preferred] if preferred else []
+    if selected not in options and (preferred is None or selected != preferred["id"]):
         provider, separator, model = selected.partition(":")
-        if separator and provider and model:
-            selected_option = _model_option(provider, model, True)
+        if separator and provider and model and not _internal_model(model):
+            selected_option = _model_option(
+                provider, model, route_availability.get(selected, True)
+            )
             options[selected_option["id"]] = selected_option
     if selected in options:
         ordered.append(options.pop(selected))
@@ -1065,14 +1167,32 @@ def _gateway_history(client: GatewayWebSocket, timeout: float = 8) -> dict:
 
 
 def create_session(working_dir: str = "/home/ubuntu", title: str | None = None) -> dict:
+    session_title = (title or "").strip() or "New session"
     client = _gateway_connect()
     try:
         session_id = _gateway_subscribe(client, working_dir=working_dir)
         if not session_id:
             raise GatewayError("gateway did not return a session id")
-        if title is not None:
-            client.send_json({"type": "rename_session", "id": 2, "title": title})
-            _wait_gateway_done(client, 2)
+        if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
+            raise GatewayError("gateway returned an invalid session id")
+        client.send_json({"type": "rename_session", "id": 2, "title": session_title})
+        _wait_gateway_done(client, 2)
+        session_path = os.path.join(SESSIONS_DIR, f"{session_id}.json")
+        if os.path.isdir(SESSIONS_DIR) and not os.path.isfile(session_path):
+            initial = {
+                "id": session_id,
+                "title": session_title,
+                "custom_title": session_title,
+                "working_dir": working_dir,
+                "status": "Active",
+                "messages": [],
+            }
+            try:
+                with open(session_path, "x", encoding="utf-8") as handle:
+                    json.dump(initial, handle, ensure_ascii=False, separators=(",", ":"))
+                    handle.write("\n")
+            except FileExistsError:
+                pass
         return {"session_id": session_id, "working_dir": working_dir}
     finally:
         client.close()
@@ -1089,6 +1209,8 @@ def _persist_session_field(session_id: str, field: str, value: Any) -> bool:
             if not isinstance(data, dict):
                 return False
             data[field] = value
+            if field == "title":
+                data["custom_title"] = value
             directory = os.path.dirname(path)
             fd, temporary = tempfile.mkstemp(prefix=f".{session_id}.", dir=directory, text=True)
             try:
@@ -1207,23 +1329,6 @@ def perform_session_action(session_id: str, action: dict) -> dict:
     if kind == "handoff":
         return _send_handoff(session_id, content, data)
     if kind == "message":
-        probe = _session_summary(session_id, data)
-        _scan_session_processes([probe], active_pids_dir=ACTIVE_PIDS_DIR)
-        if probe["alive"]:
-            try:
-                result = subprocess.run(
-                    [settings.jcode_bin, "transcript", "-S", session_id, "--mode", "send"],
-                    input=content,
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                    env={**os.environ, "JCODE_RUNTIME_DIR": settings.runtime_dir},
-                    check=False,
-                )
-                if result.returncode == 0:
-                    return {"ok": True, "delivery": "transcript"}
-            except (OSError, subprocess.SubprocessError):
-                pass
         return _send_message_in_background(session_id, working_dir, content, bool(action.get("urgent")))
 
     types = {
