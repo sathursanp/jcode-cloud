@@ -396,7 +396,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .chat-sidebar-foot { display: flex; align-items: center; gap: 7px; padding: 11px 4px 0; border-top: 1px solid rgba(131, 163, 184, .11); color: var(--faint); font: 9px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .chat-sidebar-foot .connection-dot { width: 6px; height: 6px; }
 @media (min-width: 961px) {
+  .page-frame:has(.chat-workspace.sidebar-collapsed), .page-frame:has(.chat-workspace.inspector-collapsed) { width: calc(100% - 48px); max-width: none; }
+  .chat-workspace.sidebar-collapsed, .chat-workspace.inspector-collapsed { height: calc(100dvh - 166px); max-height: none; }
   .chat-workspace.sidebar-collapsed { grid-template-columns: 52px minmax(0, 1fr) minmax(260px, 300px); }
+  .chat-workspace.inspector-collapsed { grid-template-columns: minmax(220px, 250px) minmax(0, 1fr) 0; }
+  .chat-workspace.sidebar-collapsed.inspector-collapsed { grid-template-columns: 52px minmax(0, 1fr) 0; }
   .chat-sidebar.collapsed { padding-inline: 5px; }
   .chat-sidebar.collapsed .chat-sidebar-head { justify-content: center; padding-inline: 0; }
   .chat-sidebar.collapsed .chat-sidebar-head > div:first-child, .chat-sidebar.collapsed .chat-search, .chat-sidebar.collapsed .chat-inline-error, .chat-sidebar.collapsed .chat-sidebar-empty, .chat-sidebar.collapsed .chat-sidebar-foot, .chat-sidebar.collapsed .chat-session-copy { display: none; }
