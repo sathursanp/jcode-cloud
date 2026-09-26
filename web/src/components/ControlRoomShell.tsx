@@ -23,7 +23,7 @@ export function ControlRoomShell({ children }: { children: React.ReactNode }) {
       <div className="app-content">
         <header className="site-header">
           <Link className="brand-lockup" href="/" aria-label="jcode control dashboard">
-            <span className="brand-mark" aria-hidden="true">▸</span>
+            <span className="brand-mark" aria-hidden="true"><span className="brand-mark-glyph">▸</span></span>
             <span>
               <strong>jcode control</strong>
               <small>operator surface / v2</small>

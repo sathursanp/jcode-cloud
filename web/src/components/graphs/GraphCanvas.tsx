@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import ForceGraph2D, { type ForceGraphMethods, type NodeObject } from "react-force-graph-2d";
 import { nodeCommunity, type GraphNode, type GraphResponse } from "@/lib/api";
 
@@ -65,9 +66,40 @@ export function GraphCanvas({ data, query, communities }: { data: GraphResponse;
   }, [graphData]);
 
   const normalizedQuery = query.trim().toLowerCase();
+  const handleCanvasKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const graph = graphRef.current;
+    if (!graph) return;
+
+    const zoom = graph.zoom();
+    const { x, y } = graph.centerAt();
+    const panStep = 80 / zoom;
+    switch (event.key) {
+      case "ArrowLeft": graph.centerAt(x - panStep, y, 150); break;
+      case "ArrowRight": graph.centerAt(x + panStep, y, 150); break;
+      case "ArrowUp": graph.centerAt(x, y - panStep, 150); break;
+      case "ArrowDown": graph.centerAt(x, y + panStep, 150); break;
+      case "+":
+      case "=": graph.zoom(zoom * 1.25, 150); break;
+      case "-":
+      case "_": graph.zoom(zoom / 1.25, 150); break;
+      case "0": graph.zoomToFit(150, 40); break;
+      default: return;
+    }
+    event.preventDefault();
+  };
 
   return (
-    <div className="graph-canvas" ref={hostRef} data-testid="graphs-canvas" aria-label="Interactive code graph">
+    <div
+      className="graph-canvas"
+      ref={hostRef}
+      data-testid="graphs-canvas"
+      role="application"
+      tabIndex={0}
+      aria-label="Interactive code graph"
+      aria-describedby="graph-canvas-help"
+      onKeyDown={handleCanvasKeyDown}
+    >
+      <span className="sr-only" id="graph-canvas-help">Use arrow keys to pan, plus or minus to zoom, and zero to fit the graph. You can also drag nodes and scroll to zoom.</span>
       <ForceGraph2D<GraphNode>
         ref={graphRef}
         width={size.width}
@@ -86,11 +118,11 @@ export function GraphCanvas({ data, query, communities }: { data: GraphResponse;
         linkDirectionalArrowRelPos={1}
         enableNodeDrag
         cooldownTicks={100}
-        onEngineStop={() => graphRef.current?.zoomToFit(400, 40)}
+        onEngineStop={() => graphRef.current?.zoomToFit(150, 40)}
         onNodeClick={(node) => {
           if (typeof node.x === "number" && typeof node.y === "number") {
-            graphRef.current?.centerAt(node.x, node.y, 600);
-            graphRef.current?.zoom(4, 600);
+            graphRef.current?.centerAt(node.x, node.y, 150);
+            graphRef.current?.zoom(4, 150);
           }
         }}
       />
