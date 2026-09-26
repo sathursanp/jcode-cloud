@@ -274,6 +274,11 @@ function appendOrUpdateAssistant(messages: TranscriptMessage[], patch: Partial<T
   return messages.map((item, i) => i === actualIndex ? { ...item, ...patch } : item);
 }
 
+function activeToolCall(messages: TranscriptMessage[]): TranscriptToolCall | undefined {
+  return [...messages].reverse().flatMap((message) => message.role === "assistant" ? message.tool_calls ?? [] : [])
+    .find((call) => call.status === "running" || call.status === "streaming");
+}
+
 function mergeWorkers(...groups: SwarmWorkerSummary[][]): SwarmWorkerSummary[] {
   const workers = new Map<string, SwarmWorkerSummary>();
   for (const group of groups) {
@@ -314,11 +319,14 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       newerCursorRef.current = window.page.next_newer ?? newerCursorRef.current;
       setState((current) => {
         const merged = mergeWindowMessages(current.detail?.messages ?? [], window.messages);
+        const messages = reconcileLocalMessages(merged, current.isProcessing, true);
+        const tool = activeToolCall(messages);
         return {
           ...current,
-          detail: detailFromWindow(window, current.detail, reconcileLocalMessages(merged, current.isProcessing, true), metadataRef.current),
+          detail: detailFromWindow(window, current.detail, messages, metadataRef.current),
           error: "",
-          isProcessing: current.isProcessing || window.messages.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(window.session.status),
+          phase: tool ? `running ${tool.name}` : current.phase,
+          isProcessing: current.isProcessing || window.messages.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(window.session.status) || Boolean(tool),
           hasOlder: window.page.next_older !== null,
         };
       });
@@ -404,18 +412,17 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       return;
     }
     const head = snapshot;
-    setState((current) => ({
-      ...current,
-      detail: current.detail ? {
-        ...current.detail,
-        messages: reconcileLocalMessages(appendNewerMessages(current.detail.messages, collected), current.isProcessing, false),
-        session: head.session,
-        token_totals: head.token_totals,
-        revision: head.revision,
-      } : current.detail,
-      error: "",
-      isProcessing: current.isProcessing || collected.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(head.session.status),
-    }));
+    setState((current) => {
+      const messages = current.detail ? reconcileLocalMessages(appendNewerMessages(current.detail.messages, collected), current.isProcessing, false) : collected;
+      const tool = activeToolCall(messages);
+      return {
+        ...current,
+        detail: current.detail ? { ...current.detail, messages, session: head.session, token_totals: head.token_totals, revision: head.revision } : current.detail,
+        phase: tool ? `running ${tool.name}` : current.phase,
+        error: "",
+        isProcessing: current.isProcessing || collected.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(head.session.status) || Boolean(tool),
+      };
+    });
   }, [sessionId, loadWindow]);
 
   // Todos and swarm seeds come from the metadata endpoint, which carries no transcript. Fetched once
@@ -451,7 +458,16 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       if (cached) {
         olderCursorRef.current = cached.page.next_older;
         newerCursorRef.current = cached.page.next_newer;
-        setState((current) => ({ ...current, detail: cached.detail, hasOlder: cached.page.next_older !== null }));
+        setState((current) => {
+          const tool = activeToolCall(cached.detail.messages);
+          return {
+            ...current,
+            detail: cached.detail,
+            phase: tool ? `running ${tool.name}` : current.phase,
+            isProcessing: current.isProcessing || Boolean(tool),
+            hasOlder: cached.page.next_older !== null,
+          };
+        });
       }
       void loadWindow();
       void syncMetadata();
@@ -484,20 +500,24 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       const activeTool = asText(activity?.current_tool_name);
       const providerModel = asText(message.provider_model);
       const effort = asText(message.reasoning_effort);
-      setState((current) => ({
-        ...current,
-        isProcessing: busy,
-        phase: busy ? (activeTool ? "running " + activeTool : "streaming") : "idle",
-        ...(providerModel ? { selectedModel: providerModel } : {}),
-        detail: current.detail ? {
-          ...current.detail,
-          session: {
-            ...current.detail.session,
-            ...(providerModel ? { model: providerModel } : {}),
-            ...(effort ? { reasoning_effort: effort } : {}),
-          },
-        } : current.detail,
-      }));
+      setState((current) => {
+        const runningTool = activeToolCall(current.detail?.messages ?? []);
+        const isProcessing = busy || Boolean(runningTool);
+        return {
+          ...current,
+          isProcessing,
+          phase: runningTool ? `running ${runningTool.name}` : isProcessing ? (activeTool ? `running ${activeTool}` : "streaming") : "idle",
+          ...(providerModel ? { selectedModel: providerModel } : {}),
+          detail: current.detail ? {
+            ...current.detail,
+            session: {
+              ...current.detail.session,
+              ...(providerModel ? { model: providerModel } : {}),
+              ...(effort ? { reasoning_effort: effort } : {}),
+            },
+          } : current.detail,
+        };
+      });
       void syncNewer();
       return;
     }
@@ -539,13 +559,25 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       setState((current) => {
         if (!current.detail) return current;
         const messages = current.detail.messages;
-        const assistant = [...messages].reverse().find((item) => item.role === "assistant" && item.isStreaming);
+        const activeCallMessageIndex = [...messages].reverse().findIndex((item) => item.role === "assistant" && item.tool_calls?.some((call) => call.id === id || call.name === name && (call.status === "running" || call.status === "streaming")));
+        const streamingAssistantIndex = [...messages].reverse().findIndex((item) => item.role === "assistant" && item.isStreaming);
+        const assistantIndex = activeCallMessageIndex >= 0 ? messages.length - 1 - activeCallMessageIndex : streamingAssistantIndex >= 0 ? messages.length - 1 - streamingAssistantIndex : -1;
+        const assistant = assistantIndex >= 0 ? messages[assistantIndex] : undefined;
         const calls = assistant?.tool_calls ?? [];
         const existing = calls.find((call) => call.id === id || call.name === name && call.status !== "succeeded" && call.status !== "failed");
         const nextCall = existing ? { ...existing, ...patchCall, id: existing.id } : patchCall;
         const nextCalls = existing ? calls.map((call) => call.id === existing.id ? nextCall : call) : [...calls, nextCall];
-        const nextMessages = appendOrUpdateAssistant(messages, { tool_calls: nextCalls });
-        return { ...current, phase: type === "tool_done" ? "thinking" : `running ${name}`, isProcessing: true, detail: { ...current.detail, messages: nextMessages } };
+        const nextMessages = assistantIndex >= 0
+          ? messages.map((item, index) => index === assistantIndex ? { ...item, tool_calls: nextCalls, ...(type === "tool_done" ? {} : { isStreaming: true }) } : item)
+          : appendOrUpdateAssistant(messages, { tool_calls: nextCalls, ...(type === "tool_done" ? { isStreaming: false } : {}) });
+        const runningTool = activeToolCall(nextMessages);
+        const isProcessing = type === "tool_done" ? Boolean(runningTool) : true;
+        return {
+          ...current,
+          phase: runningTool ? `running ${runningTool.name}` : isProcessing ? "thinking" : "idle",
+          isProcessing,
+          detail: { ...current.detail, messages: nextMessages },
+        };
       });
       return;
     }
@@ -569,7 +601,14 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
     }
     if (type === "status_detail" || type === "connection_phase") {
       const detail = eventText(message, "detail", "phase", "status");
-      setState((current) => ({ ...current, phase: detail || current.phase, isProcessing: /thinking|stream|running/i.test(detail) || current.isProcessing }));
+      setState((current) => {
+        const tool = activeToolCall(current.detail?.messages ?? []);
+        return {
+          ...current,
+          phase: tool ? `running ${tool.name}` : detail || current.phase,
+          isProcessing: Boolean(tool) || /thinking|stream|running/i.test(detail) || current.isProcessing,
+        };
+      });
       return;
     }
     if (type === "tokens") {

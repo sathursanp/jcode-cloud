@@ -231,7 +231,7 @@ export function ChatWorkspace() {
   const [dragActive, setDragActive] = useState(false);
   const turnStartRef = useRef<number | null>(null);
   const turnProcessingRef = useRef<{ sessionId: string | null; processing: boolean }>({ sessionId: null, processing: false });
-  const [lastTurnDuration, setLastTurnDuration] = useState<{ sessionId: string; messageId: string; seconds: number } | null>(null);
+  const [lastTurnDuration, setLastTurnDuration] = useState<{ sessionId: string; seconds: number } | null>(null);
   const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const streamRef = useRef<HTMLDivElement>(null);
@@ -425,7 +425,6 @@ export function ChatWorkspace() {
   const chat = useSessionChat(sessionId, sessionHint);
   const { setModel: setSessionModel, setReasoningEffort: setSessionReasoningEffort } = chat;
   const session = chat.session;
-  const lastAssistantMessageId = [...chat.messages].reverse().find((message) => message.role === "assistant")?.id;
   useEffect(() => {
     const previous = turnProcessingRef.current;
     const sameSession = previous.sessionId === sessionId;
@@ -446,10 +445,10 @@ export function ChatWorkspace() {
       turnStartRef.current = null;
       setTurnStartedAt(null);
       setElapsedMs(duration);
-      if (sessionId && lastAssistantMessageId) setLastTurnDuration({ sessionId, messageId: lastAssistantMessageId, seconds: Math.floor(duration / 1000) });
+      if (sessionId) setLastTurnDuration({ sessionId, seconds: Math.floor(duration / 1000) });
     }
     turnProcessingRef.current = { sessionId, processing: chat.isProcessing };
-  }, [chat.isProcessing, lastAssistantMessageId, sessionId]);
+  }, [chat.isProcessing, sessionId]);
   useEffect(() => {
     if (!chat.isProcessing || turnStartedAt === null) return;
     const updateElapsed = () => setElapsedMs(Date.now() - turnStartedAt);
@@ -514,6 +513,7 @@ export function ChatWorkspace() {
   }, [draft]);
 
   const lastMessage = chat.messages.at(-1);
+  const lastAssistantMessage = [...chat.messages].reverse().find((message) => message.role === "assistant");
   const elapsedLabel = formatElapsed(elapsedMs);
   const completedTurn = sessionId && lastTurnDuration?.sessionId === sessionId ? lastTurnDuration : null;
   // Autoscroll guard: follow the stream only while the user is pinned near the bottom (or just sent a message), so prepends and background refreshes never yank the viewport.
@@ -745,7 +745,7 @@ export function ChatWorkspace() {
                 {chat.loadingOlder ? "loading older…" : "load older messages"}
               </button>
             </div> : null}
-            {chat.messages.length ? chat.messages.map((message) => <MessageTurn key={message.id} message={message} elapsed={chat.isProcessing ? elapsedLabel : undefined} durationSeconds={message.id === completedTurn?.messageId ? completedTurn.seconds : undefined} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id))} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
+            {chat.messages.length ? chat.messages.map((message) => <MessageTurn key={message.id} message={message} elapsed={chat.isProcessing ? elapsedLabel : undefined} durationSeconds={!chat.isProcessing && !message.isStreaming && message.id === lastAssistantMessage?.id && completedTurn?.seconds !== undefined && completedTurn.seconds >= 5 ? completedTurn.seconds : undefined} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id))} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
             {chat.isProcessing && !(lastMessage?.role === "assistant" && lastMessage.isStreaming) ? <article className="assistant-turn"><div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span></div><div className="assistant-working-card"><WorkingBubbles label={chat.phase.startsWith("running ") ? `Working · ${chat.phase}` : undefined} elapsed={elapsedLabel} /></div></article> : null}
           </div>
           <div className={`chat-composer-wrap ${dragActive ? "drag-active" : ""}`} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragActive(true); } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false); }} onDrop={(event) => { event.preventDefault(); setDragActive(false); void addFiles(Array.from(event.dataTransfer.files)); }}>
