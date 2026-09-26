@@ -34,6 +34,9 @@ CONFIG_PATH = settings.config_path
 SESSION_CAP = 10
 # Hard ceiling for `?limit=`. SESSION_CAP stays the default page size.
 SESSION_MAX_LIMIT = 50
+MESSAGE_PAGE_DEFAULT = 25
+# Hard ceiling for `?limit=` on the windowed messages endpoint.
+MESSAGE_PAGE_MAX = 100
 _models_cache: dict[str, Any] = {"expires": 0.0, "payload": None}
 _session_write_lock = threading.Lock()
 
@@ -730,6 +733,137 @@ def get_session_detail(
         "messages": messages,
         "todos": todos,
         "swarm_workers": workers,
+        "token_totals": totals,
+        "fetched_at": int(time.time()),
+    }
+
+
+class InvalidCursorError(Exception):
+    """Cursor is malformed or belongs to another session."""
+
+
+class StaleCursorError(Exception):
+    """Cursor anchor no longer exists (compaction or /clear rewrote the ids)."""
+
+
+def _encode_cursor(session_id: str, anchor: str, revision: str) -> str:
+    payload = json.dumps(
+        {"sid": session_id, "anchor": anchor, "rev": revision},
+        separators=(",", ":"),
+    )
+    return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def _decode_cursor(cursor: str, session_id: str) -> str:
+    """Return the anchor message id. The cursor itself stays opaque to clients."""
+    try:
+        # binascii.Error is a ValueError subclass, so one clause covers bad base64.
+        payload = json.loads(
+            base64.urlsafe_b64decode((cursor + "=" * (-len(cursor) % 4)).encode("ascii")).decode("utf-8")
+        )
+    except (ValueError, TypeError, UnicodeDecodeError) as exc:
+        raise InvalidCursorError("invalid_cursor") from exc
+    anchor = payload.get("anchor") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict) or payload.get("sid") != session_id or not isinstance(anchor, str) or not anchor:
+        raise InvalidCursorError("invalid_cursor")
+    return anchor
+
+
+def _window_revision(session: dict, messages: list[dict]) -> str:
+    """Opaque revision of one messages window.
+
+    Covers the session summary (ignoring volatile `pid`/`alive`) plus each
+    message id and body size, so appends, removals and length-changing edits
+    all move the revision without re-serializing multi-MB tool output on every
+    poll. An in-place edit that keeps the id and every length identical is not
+    detected, which jcode sessions do not do between compactions.
+    """
+    stable = {key: value for key, value in session.items() if key not in {"pid", "alive"}}
+    fingerprint = [
+        [
+            message.get("id"),
+            len(message.get("content") or ""),
+            len(message.get("reasoning") or ""),
+            sum(len(call.get("output") or "") for call in message.get("tool_calls") or []),
+        ]
+        for message in messages
+    ]
+    encoded = json.dumps(
+        {"session": stable, "messages": fingerprint},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+
+
+def get_session_messages(
+    session_id: str,
+    *,
+    limit: int = MESSAGE_PAGE_DEFAULT,
+    before: str | None = None,
+    after: str | None = None,
+    sessions_dir: str | None = None,
+    proc_root: str = "/proc",
+) -> dict | None:
+    """Windowed transcript page.
+
+    Windows are cut from the normalized transcript, so a tool call and its
+    result always travel together (they live in the same normalized message).
+    `before` returns the window ending just before the cursor anchor, `after`
+    returns strictly newer messages. Raises StaleCursorError when the anchor is
+    gone, InvalidCursorError for a malformed or foreign cursor.
+    """
+    sessions_dir = sessions_dir or SESSIONS_DIR
+    if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
+        return None
+    if not os.path.isfile(os.path.join(sessions_dir, f"{session_id}.json")):
+        return None
+    if before and after:
+        raise InvalidCursorError("invalid_cursor")
+    data = _load_session_file(session_id, sessions_dir)
+    session = _session_summary(session_id, data)
+    _scan_session_processes([session], proc_root=proc_root, active_pids_dir=ACTIVE_PIDS_DIR)
+    messages, totals, _ = _normalize_transcript(data.get("messages"))
+
+    try:
+        requested = int(limit)
+    except (TypeError, ValueError):
+        requested = MESSAGE_PAGE_DEFAULT
+    requested = max(1, min(requested, MESSAGE_PAGE_MAX))
+
+    cursor = before or after
+    anchor = None
+    if cursor:
+        anchor = _decode_cursor(cursor, session_id)
+        index = next(
+            (position for position, message in enumerate(messages) if message["id"] == anchor),
+            None,
+        )
+        if index is None:
+            raise StaleCursorError("cursor_stale")
+        if before:
+            start, end = max(0, index - requested), index
+        else:
+            start, end = index + 1, min(len(messages), index + 1 + requested)
+    else:
+        start, end = max(0, len(messages) - requested), len(messages)
+
+    window = messages[start:end]
+    revision = _window_revision(session, window)
+    if window:
+        next_newer = _encode_cursor(session_id, window[-1]["id"], revision)
+    else:
+        # Nothing newer yet: hand the same anchor back so delta polling continues.
+        next_newer = after
+    return {
+        "session": session,
+        "messages": window,
+        "page": {
+            "next_older": _encode_cursor(session_id, window[0]["id"], revision) if window and start > 0 else None,
+            "next_newer": next_newer,
+        },
+        "revision": revision,
         "token_totals": totals,
         "fetched_at": int(time.time()),
     }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -1000,3 +1001,178 @@ def test_session_list_limit_reaches_thirty_and_clamps_at_fifty(tmp_path):
     assert len(list_sessions_for_test(tmp_path, session_dir)["sessions"]) == 10
     assert len(list_sessions_for_test(tmp_path, session_dir, limit=80)["sessions"]) == 35
     assert thirty["revision"] != list_sessions_for_test(tmp_path, session_dir)["revision"]
+
+
+def write_transcript(session_dir, session_id, count, usage=None):
+    messages = [
+        {
+            "id": f"m{index:02d}",
+            "role": "user" if index % 2 == 0 else "assistant",
+            "content": f"message {index}",
+            **(usage if index == 0 and usage else {}),
+        }
+        for index in range(count)
+    ]
+    write_session(session_dir, session_id, messages=messages)
+    return messages
+
+
+def message_window(tmp_path, session_dir, session_id, **kwargs):
+    return sessions.get_session_messages(
+        session_id,
+        sessions_dir=str(session_dir),
+        proc_root=str(tmp_path / "missing-proc"),
+        **kwargs,
+    )
+
+
+def test_session_messages_defaults_to_newest_window_chronologically(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_window_1700000000000_ab"
+    write_transcript(session_dir, session_id, 30, usage={"token_usage": {"input_tokens": 42, "output_tokens": 7}})
+
+    result = message_window(tmp_path, session_dir, session_id, limit=5)
+
+    assert [message["id"] for message in result["messages"]] == ["m25", "m26", "m27", "m28", "m29"]
+    assert result["session"]["id"] == session_id
+    assert set(result) == {"session", "messages", "page", "revision", "token_totals", "fetched_at"}
+    assert set(result["page"]) == {"next_older", "next_newer"}
+    assert result["page"]["next_older"] and result["page"]["next_newer"]
+    # Totals describe the whole session, like GET /sessions/{id}, not just the window.
+    assert result["token_totals"] == {"input": 42, "output": 7}
+    assert result["revision"]
+
+
+def test_session_messages_default_limit_and_window_revision(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_window_1700000000001_ab"
+    write_transcript(session_dir, session_id, 40)
+
+    default = message_window(tmp_path, session_dir, session_id)
+    repeat = message_window(tmp_path, session_dir, session_id)
+
+    assert len(default["messages"]) == 25
+    assert default["messages"][0]["id"] == "m15"
+    assert default["revision"] == repeat["revision"]
+
+    write_transcript(session_dir, session_id, 41)
+    assert message_window(tmp_path, session_dir, session_id)["revision"] != default["revision"]
+
+
+def test_session_messages_before_paginates_without_gaps_or_duplicates(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_pages_1700000000000_ab"
+    write_transcript(session_dir, session_id, 30)
+
+    page = message_window(tmp_path, session_dir, session_id, limit=7)
+    seen = [message["id"] for message in page["messages"]]
+    assert page["page"]["next_older"] is not None
+
+    while page["page"]["next_older"]:
+        page = message_window(tmp_path, session_dir, session_id, limit=7, before=page["page"]["next_older"])
+        assert 0 < len(page["messages"]) <= 7
+        seen = [message["id"] for message in page["messages"]] + seen
+
+    assert seen == [f"m{index:02d}" for index in range(30)]
+    assert len(set(seen)) == 30
+    assert page["page"]["next_older"] is None
+
+
+def test_session_messages_after_returns_only_strictly_newer(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_delta_1700000000000_ab"
+    write_transcript(session_dir, session_id, 30)
+
+    newest = message_window(tmp_path, session_dir, session_id, limit=5)
+    delta_cursor = newest["page"]["next_newer"]
+
+    empty = message_window(tmp_path, session_dir, session_id, after=delta_cursor)
+    assert empty["messages"] == []
+    assert empty["page"]["next_newer"] == delta_cursor
+
+    write_transcript(session_dir, session_id, 33)
+    delta = message_window(tmp_path, session_dir, session_id, after=delta_cursor)
+
+    assert [message["id"] for message in delta["messages"]] == ["m30", "m31", "m32"]
+    assert delta["page"]["next_newer"] != delta_cursor
+    assert delta["revision"] != newest["revision"]
+
+    single = message_window(tmp_path, session_dir, session_id, limit=1, after=delta_cursor)
+    assert [message["id"] for message in single["messages"]] == ["m30"]
+    follow_up = message_window(tmp_path, session_dir, session_id, after=single["page"]["next_newer"])
+    assert [message["id"] for message in follow_up["messages"]] == ["m31", "m32"]
+
+
+def test_session_messages_stale_and_invalid_cursors(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_stale_1700000000000_ab"
+    write_transcript(session_dir, session_id, 10)
+    cursor = message_window(tmp_path, session_dir, session_id, limit=3)["page"]["next_older"]
+    unknown_anchor = base64.urlsafe_b64encode(
+        json.dumps({"sid": session_id, "anchor": "gone", "rev": "r"}).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+
+    with pytest.raises(sessions.StaleCursorError):
+        message_window(tmp_path, session_dir, session_id, limit=3, before=unknown_anchor)
+
+    # Compaction/clear rewrites the ids, so the anchor is gone.
+    write_session(session_dir, session_id, messages=[{"id": "rewritten", "role": "user", "content": "fresh"}])
+    with pytest.raises(sessions.StaleCursorError):
+        message_window(tmp_path, session_dir, session_id, before=cursor)
+
+    with pytest.raises(sessions.InvalidCursorError):
+        message_window(tmp_path, session_dir, session_id, before=f"{cursor}!")
+    with pytest.raises(sessions.InvalidCursorError):
+        message_window(tmp_path, session_dir, session_id, before=cursor, after=cursor)
+    assert sessions.get_session_messages("session_missing", sessions_dir=str(session_dir)) is None
+    assert sessions.get_session_messages("../outside", sessions_dir=str(session_dir)) is None
+
+    other_id = "session_other_1700000000001_cd"
+    write_transcript(session_dir, other_id, 10)
+    foreign = message_window(tmp_path, session_dir, other_id, limit=3)["page"]["next_older"]
+    with pytest.raises(sessions.InvalidCursorError):
+        message_window(tmp_path, session_dir, session_id, before=foreign)
+
+
+def test_session_messages_keeps_tool_call_with_its_result_in_one_page(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_tools_1700000000000_ab"
+    write_session(
+        session_dir,
+        session_id,
+        messages=[
+            {"id": "u1", "role": "user", "content": "run it"},
+            {
+                "id": "a1",
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "running"},
+                    {"type": "tool_use", "id": "t1", "name": "bash", "input": {"command": "echo hi"}},
+                ],
+            },
+            {
+                "id": "u2",
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "hi"}],
+            },
+            {"id": "u3", "role": "user", "content": "thanks"},
+            {"id": "a2", "role": "assistant", "content": "done"},
+        ],
+    )
+
+    newest = message_window(tmp_path, session_dir, session_id, limit=2)
+    older = message_window(tmp_path, session_dir, session_id, limit=2, before=newest["page"]["next_older"])
+
+    assert [message["id"] for message in newest["messages"]] == ["u3", "a2"]
+    assert [message["id"] for message in older["messages"]] == ["u1", "a1"]
+    call = older["messages"][1]["tool_calls"][0]
+    assert call["name"] == "bash"
+    assert call["input"] == '{"command":"echo hi"}'
+    assert call["output"] == "hi"
+    assert call["status"] == "succeeded"

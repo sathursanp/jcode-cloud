@@ -18,6 +18,7 @@ try:
         SessionActionRequest,
         SessionActionResponse,
         SessionDetailResponse,
+        SessionMessagesResponse,
         SessionsResponse,
         TokensResponse,
         UsageResponse,
@@ -38,6 +39,7 @@ except ImportError:  # pragma: no cover - supports `cd api` local imports
         SessionActionRequest,
         SessionActionResponse,
         SessionDetailResponse,
+        SessionMessagesResponse,
         SessionsResponse,
         TokensResponse,
         UsageResponse,
@@ -84,6 +86,27 @@ def create_app() -> FastAPI:
         if not os.path.isfile(session_path):
             raise HTTPException(status_code=404, detail="Session not found")
         result = sessions.get_session_detail(session_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return result
+
+    @router.get("/sessions/{session_id}/messages", response_model=SessionMessagesResponse)
+    def get_session_messages(
+        session_id: str,
+        limit: int = Query(25, ge=1),
+        before: str | None = None,
+        after: str | None = None,
+    ):
+        if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
+            raise HTTPException(status_code=400, detail="Invalid session id")
+        try:
+            result = sessions.get_session_messages(
+                session_id, limit=limit, before=before, after=after
+            )
+        except sessions.StaleCursorError:
+            return JSONResponse(status_code=409, content={"detail": "cursor_stale", "reset": True})
+        except sessions.InvalidCursorError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if result is None:
             raise HTTPException(status_code=404, detail="Session not found")
         return result

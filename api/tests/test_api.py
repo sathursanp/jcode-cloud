@@ -457,3 +457,54 @@ def test_sessions_route_passes_query_limit_and_revision(monkeypatch, tmp_path):
     assert [item["id"] for item in body["sessions"]] == [deploy_id]
     assert body["counts"]["total"] == 1
     assert body["revision"] and body["revision"] == repeat.json()["revision"]
+
+
+def test_session_messages_route_windows_pages_and_reports_stale_cursor(monkeypatch, tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_window_1700000000000_ab"
+    messages = [
+        {"id": f"m{index:02d}", "role": "user" if index % 2 == 0 else "assistant", "content": f"message {index}"}
+        for index in range(30)
+    ]
+    (session_dir / f"{session_id}.json").write_text(
+        json.dumps({"title": "Window", "status": "Active", "messages": messages}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(tmp_path / "active"))
+    client = TestClient(create_app())
+    path = f"/api/v2/sessions/{session_id}/messages"
+
+    newest = client.get(path, params={"limit": 4})
+    body = newest.json()
+
+    assert newest.status_code == 200
+    assert set(body) >= {"session", "messages", "page", "revision", "token_totals", "fetched_at"}
+    assert body["session"]["id"] == session_id
+    assert [message["id"] for message in body["messages"]] == ["m26", "m27", "m28", "m29"]
+    assert body["token_totals"] == {"input": 0, "output": 0}
+
+    older = client.get(path, params={"limit": 4, "before": body["page"]["next_older"]})
+    assert older.status_code == 200
+    assert [message["id"] for message in older.json()["messages"]] == ["m22", "m23", "m24", "m25"]
+
+    delta = client.get(path, params={"after": body["page"]["next_newer"]})
+    assert delta.status_code == 200
+    assert delta.json()["messages"] == []
+
+    assert client.get(path).json()["revision"]
+    assert client.get(path).json()["page"]["next_older"]
+    assert client.get(f"/api/v2/sessions/{session_id}").status_code == 200
+    assert client.get(path, params={"before": "!!!not-a-cursor"}).status_code == 400
+
+    (session_dir / f"{session_id}.json").write_text(
+        json.dumps({"status": "Active", "messages": [{"id": "rewritten", "role": "user", "content": "fresh"}]}),
+        encoding="utf-8",
+    )
+    stale = client.get(path, params={"limit": 4, "before": body["page"]["next_older"]})
+
+    assert stale.status_code == 409
+    assert stale.json() == {"detail": "cursor_stale", "reset": True}
+    assert client.get("/api/v2/sessions/session_missing/messages").status_code == 404
+    assert client.get("/api/v2/sessions/not-a-session/messages").status_code == 400

@@ -178,6 +178,22 @@ class SessionDetailResponse(APIModel):
     fetched_at: int
 
 
+class MessagePage(APIModel):
+    # Cursors are opaque; pass them back as `before` / `after`.
+    next_older: str | None = None
+    next_newer: str | None = None
+
+
+class SessionMessagesResponse(APIModel):
+    session: Session
+    messages: list[TranscriptMessage] = Field(default_factory=list)
+    page: MessagePage = Field(default_factory=MessagePage)
+    # Opaque id of this window; changes only when the window content changes.
+    revision: str = ""
+    token_totals: SessionTokenTotals = Field(default_factory=SessionTokenTotals)
+    fetched_at: int
+
+
 class ModelOption(APIModel):
     id: str
     model: str
