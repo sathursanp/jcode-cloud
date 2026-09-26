@@ -159,6 +159,66 @@ function formatDuration(seconds: number): string {
   return `${Math.floor(total / 3600)}:${String(Math.floor((total % 3600) / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 }
 
+type TranscriptTurn = {
+  id: string;
+  userMessage?: TranscriptMessage;
+  startUserMessage?: TranscriptMessage;
+  assistantMessages: TranscriptMessage[];
+};
+
+function timestampMilliseconds(value: TranscriptMessage["timestamp"]): number | null {
+  if (value === null || value === undefined) return null;
+  const timestamp = typeof value === "number" ? (value < 1e12 ? value * 1000 : value) : Date.parse(value);
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+function groupTranscriptTurns(messages: TranscriptMessage[]): TranscriptTurn[] {
+  const toolCallTimestamps = messages.flatMap((message) => message.role === "assistant" && message.tool_calls?.length
+    ? [timestampMilliseconds(message.timestamp)].filter((timestamp): timestamp is number => timestamp !== null)
+    : []);
+  const turns: TranscriptTurn[] = [];
+  let current: TranscriptTurn | undefined;
+  let previousUserContent: string | undefined;
+  for (const message of messages) {
+    if (message.role === "system") continue;
+    if (message.role === "user") {
+      const timestamp = timestampMilliseconds(message.timestamp);
+      // The hook constructs optimistic users, so fold known machine echoes at render time.
+      const machine = /^(?:\[auto\]|\[recovered)/i.test(message.content)
+        || message.content.includes("<system-reminder>")
+        || message.content === previousUserContent
+        || (timestamp !== null && toolCallTimestamps.some((toolTimestamp) => Math.abs(timestamp - toolTimestamp) <= 1000));
+      previousUserContent = message.content;
+      if (!machine) {
+        current = { id: message.id, userMessage: message, startUserMessage: message, assistantMessages: [] };
+        turns.push(current);
+      } else if (!current) {
+        current = { id: message.id, startUserMessage: message, assistantMessages: [] };
+        turns.push(current);
+      } else {
+        current.startUserMessage ??= message;
+      }
+      continue;
+    }
+    if (!current) {
+      current = { id: message.id, assistantMessages: [] };
+      turns.push(current);
+    }
+    current.assistantMessages.push(message);
+  }
+  return turns;
+}
+
+function turnTimestampDuration(turn: TranscriptTurn): number | undefined {
+  const userTimestamp = timestampMilliseconds(turn.startUserMessage?.timestamp);
+  const assistantTimestamp = turn.assistantMessages
+    .map((message) => timestampMilliseconds(message.timestamp))
+    .filter((timestamp): timestamp is number => timestamp !== null)
+    .at(-1);
+  if (userTimestamp === null || assistantTimestamp === undefined || assistantTimestamp < userTimestamp) return undefined;
+  return Math.floor((assistantTimestamp - userTimestamp) / 1000);
+}
+
 function modelIdFor(sessionModel: string | undefined, models: ModelOption[]): string {
   if (!sessionModel) return "";
   return models.find((model) => model.id === sessionModel || model.model === sessionModel || model.id.endsWith(`:${sessionModel}`))?.id ?? sessionModel;
@@ -514,6 +574,7 @@ export function ChatWorkspace() {
   const lastAssistantMessage = [...chat.messages].reverse().find((message) => message.role === "assistant");
   const elapsedLabel = formatElapsed(elapsedMs);
   const completedTurn = sessionId && lastTurnDuration?.sessionId === sessionId ? lastTurnDuration : null;
+  const transcriptTurns = useMemo(() => groupTranscriptTurns(chat.messages), [chat.messages]);
   // Autoscroll guard: follow the stream only while the user is pinned near the bottom (or just sent a message), so prepends and background refreshes never yank the viewport.
   const pinnedRef = useRef(true);
   const handleStreamScroll = useCallback(() => {
@@ -743,8 +804,7 @@ export function ChatWorkspace() {
                 {chat.loadingOlder ? "loading older…" : "load older messages"}
               </button>
             </div> : null}
-            {chat.messages.length ? chat.messages.map((message) => <MessageTurn key={message.id} message={message} elapsed={chat.isProcessing ? elapsedLabel : undefined} durationSeconds={!chat.isProcessing && !message.isStreaming && message.id === lastAssistantMessage?.id && completedTurn?.seconds !== undefined && completedTurn.seconds >= 5 ? completedTurn.seconds : undefined} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id))} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
-            {chat.isProcessing && !(lastMessage?.role === "assistant" && lastMessage.isStreaming) ? <article className="assistant-turn"><div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span></div><div className="assistant-working-card"><WorkingBubbles label={chat.phase.startsWith("running ") ? `Working · ${chat.phase}` : undefined} elapsed={elapsedLabel} /></div></article> : null}
+            {transcriptTurns.length ? transcriptTurns.map((turn, index) => <TurnBlock key={turn.id} turn={turn} isLastTurn={index === transcriptTurns.length - 1} isProcessing={chat.isProcessing} completedDurationSeconds={!chat.isProcessing && turn.assistantMessages.some((message) => message.id === lastAssistantMessage?.id) ? completedTurn?.seconds : undefined} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id))} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
           </div>
           <div className={`chat-composer-wrap ${dragActive ? "drag-active" : ""}`} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragActive(true); } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false); }} onDrop={(event) => { event.preventDefault(); setDragActive(false); void addFiles(Array.from(event.dataTransfer.files)); }}>
             {dragActive ? <div className="chat-drop-overlay" aria-hidden="true">Drop images, videos, or text files</div> : null}
@@ -817,29 +877,34 @@ export function ChatWorkspace() {
   );
 }
 
-function MessageTurn({ message, elapsed, durationSeconds, onCancelQueued, onOpenWorker }: { message: TranscriptMessage; elapsed?: string; durationSeconds?: number; onCancelQueued: (id: string) => void; onOpenWorker: (id: string) => void }) {
-  const user = message.role === "user";
-  const timestamp = timeLabel(message.timestamp);
-  const activeTool = message.tool_calls?.find((call) => call.status === "running" || call.status === "streaming");
+function TurnBlock({ turn, isLastTurn, isProcessing, completedDurationSeconds, onCancelQueued, onOpenWorker }: { turn: TranscriptTurn; isLastTurn: boolean; isProcessing: boolean; completedDurationSeconds?: number; onCancelQueued: (id: string) => void; onOpenWorker: (id: string) => void }) {
   const [activityOpen, setActivityOpen] = useState(false);
-  const workedLabel = !message.isStreaming && durationSeconds !== undefined && durationSeconds >= 5 ? `Worked for ${formatDuration(durationSeconds)}` : null;
-  if (message.role === "system") return <div className="chat-system-message">{message.content}</div>;
-  return user ? <article className="user-turn">
-    <div className="user-turn-meta"><span>you</span>{timestamp ? <time>{timestamp}</time> : null}{message.isQueued ? <span className="queued-pill">queued interrupt</span> : null}{message.isQueued ? <button type="button" className="queued-cancel" onClick={() => onCancelQueued(message.id)}>cancel</button> : null}</div>
-    <p>{message.content}</p>
-  </article> : <article className="assistant-turn">
-    <div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span>{timestamp ? <time>{timestamp}</time> : null}
-      <button type="button" className={`turn-activity-toggle ${message.isStreaming ? "running" : workedLabel ? "worked" : "muted"}`} onClick={() => setActivityOpen((open) => !open)} aria-expanded={activityOpen}>
-        <span className={`turn-activity-chevron ${activityOpen ? "open" : ""}`} aria-hidden="true">▸</span>
-        {message.isStreaming ? <WorkingBubbles label={activeTool ? `Working · running ${activeTool.name}` : undefined} elapsed={elapsed} /> : workedLabel ? <span>{workedLabel}</span> : <span>Turn activity</span>}
+  const isWorking = turn.assistantMessages.some((message) => message.isStreaming) || (isProcessing && isLastTurn);
+  const hasAssistantContent = turn.assistantMessages.some((message) => message.content.trim() || message.reasoning?.trim() || message.tool_calls?.length);
+  const userMessage = turn.userMessage;
+  const hasActivityLine = Boolean(userMessage) || isWorking || hasAssistantContent;
+  const timestamp = userMessage ? timeLabel(userMessage.timestamp) : "";
+  const durationSeconds = !isWorking ? completedDurationSeconds ?? turnTimestampDuration(turn) : undefined;
+  const expanded = activityOpen && hasAssistantContent;
+  const answer = turn.assistantMessages.map((message) => message.content.trim()).filter(Boolean).join("\n\n");
+  if (!userMessage && !hasActivityLine) return null;
+  return <div className="turn-block">
+    {userMessage ? <article className="user-turn">
+      <div className="user-turn-meta"><span>you</span>{timestamp ? <time>{timestamp}</time> : null}{userMessage.isQueued ? <span className="queued-pill">queued interrupt</span> : null}{userMessage.isQueued ? <button type="button" className="queued-cancel" onClick={() => onCancelQueued(userMessage.id)}>cancel</button> : null}</div>
+      <p>{userMessage.content}</p>
+    </article> : null}
+    {hasActivityLine ? <article className="assistant-turn">
+      <button type="button" className={`turn-activity-toggle ${isWorking ? "running" : durationSeconds !== undefined ? "worked" : "muted"}`} onClick={() => setActivityOpen((open) => !open)} aria-expanded={expanded}>
+        <span className={`turn-activity-chevron ${expanded ? "open" : ""}`} aria-hidden="true">▸</span>
+        {isWorking ? <WorkingBubbles label="Working…" /> : durationSeconds !== undefined ? <span>Worked for {formatDuration(durationSeconds)}</span> : <span>Turn activity</span>}
       </button>
-    </div>
-    {activityOpen ? <div className="turn-activity">
-      {message.reasoning ? <ThoughtPill reasoning={message.reasoning} streaming={Boolean(message.isStreaming)} /> : null}
-      {message.tool_calls?.map((call) => <ToolCallPill key={call.id} call={call} onOpenWorker={onOpenWorker} />)}
-    </div> : null}
-    {message.content ? <ChatMarkdown content={message.content} /> : message.isStreaming && !message.reasoning && !message.tool_calls?.length ? <div className="assistant-working-card"><WorkingBubbles elapsed={elapsed} /></div> : null}
-  </article>;
+      {expanded ? <div className="turn-activity">
+        {turn.assistantMessages.map((message) => message.reasoning ? <ThoughtPill key={`${message.id}-thought`} reasoning={message.reasoning} streaming={Boolean(message.isStreaming)} /> : null)}
+        {turn.assistantMessages.flatMap((message) => (message.tool_calls ?? []).map((call) => <ToolCallPill key={`${message.id}-${call.id}`} call={call} onOpenWorker={onOpenWorker} />))}
+        {answer ? <ChatMarkdown content={answer} /> : null}
+      </div> : null}
+    </article> : null}
+  </div>;
 }
 
 function WorkingBubbles({ label = "Working", elapsed }: { label?: string; elapsed?: string }) {

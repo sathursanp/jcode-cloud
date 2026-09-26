@@ -478,24 +478,22 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .chat-empty-mark { display: grid; width: 36px; height: 36px; place-items: center; border: 1px solid rgba(59, 169, 240, .45); border-radius: 10px; color: var(--mint); font-size: 19px; }
 .chat-empty-state h3 { margin: 18px 0 5px; color: var(--text); font-size: 17px; font-weight: 500; letter-spacing: -.03em; }
 .chat-empty-state p { max-width: 38ch; margin: 0; color: var(--muted); font-size: 12px; }
-.chat-system-message { align-self: center; color: var(--faint); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.turn-block { display: flex; width: 100%; max-width: 880px; flex-direction: column; align-self: start; gap: 8px; margin-block: -4px; }
 .user-turn { width: fit-content; max-width: min(88%, 800px); align-self: end; padding: 10px 14px 11px; border: 1px solid rgba(59, 169, 240, .23); border-top-color: rgba(110, 199, 255, .55); border-left: 2px solid rgba(59, 169, 240, .72); border-radius: 10px 10px 4px 10px; background: linear-gradient(135deg, rgba(25, 52, 72, .7), rgba(11, 22, 32, .92)); box-shadow: 0 8px 24px rgba(0, 0, 0, .12); }
-.user-turn-meta, .assistant-turn-meta { display: flex; align-items: center; gap: 8px; color: var(--faint); font: 9px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .04em; text-transform: uppercase; }
+.user-turn-meta { display: flex; align-items: center; gap: 8px; color: var(--faint); font: 9px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .04em; text-transform: uppercase; }
 .user-turn-meta > span:first-child { color: var(--cyan); }
-.user-turn-meta time, .assistant-turn-meta time { color: var(--faint); }
+.user-turn-meta time { color: var(--faint); }
 .user-turn > p { margin: 5px 0 0; color: #eaf4fa; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .queued-pill { padding: 2px 6px; border: 1px solid rgba(247, 200, 115, .3); border-radius: 99px; background: rgba(247, 200, 115, .08); color: var(--amber); font-size: 8px; }
 .queued-cancel { padding: 0; border: 0; background: transparent; color: var(--muted); font: inherit; text-transform: lowercase; text-decoration: underline; text-underline-offset: 2px; }
 .queued-cancel:hover { color: var(--red); }
 .assistant-turn { width: 100%; max-width: 880px; align-self: start; color: var(--text); }
-.assistant-turn-meta { margin-bottom: 6px; }
-.assistant-mark { color: var(--mint); font-size: 14px; }
-.turn-activity-toggle { display: inline-flex; min-width: 0; min-height: 22px; align-items: center; gap: 5px; padding: 1px 5px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--faint); font: inherit; letter-spacing: 0; text-align: left; text-transform: none; transition-property: scale, color, border-color, background-color; transition-duration: 150ms; transition-timing-function: cubic-bezier(0.2, 0, 0, 1); }
+.turn-activity-toggle { display: inline-flex; min-width: 0; min-height: 22px; align-items: center; gap: 5px; padding: 1px 5px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--faint); font: inherit; letter-spacing: 0; text-align: left; text-transform: none; transition-property: color, opacity; transition-duration: 150ms; transition-timing-function: cubic-bezier(0.2, 0, 0, 1); }
 .turn-activity-toggle:hover, .turn-activity-toggle[aria-expanded="true"] { border-color: rgba(59, 169, 240, .25); background: rgba(59, 169, 240, .06); color: var(--text); }
 .turn-activity-toggle.running { color: var(--cyan); }
 .turn-activity-toggle.worked { border-color: rgba(131, 163, 184, .1); background: rgba(131, 163, 184, .04); font-variant-numeric: tabular-nums; }
 .turn-activity-toggle:active { scale: .96; }
-.turn-activity-chevron { display: inline-block; flex: 0 0 auto; color: var(--cyan); font-size: 10px; transition-property: rotate; transition-duration: 150ms; transition-timing-function: cubic-bezier(0.2, 0, 0, 1); }
+.turn-activity-chevron { display: inline-block; flex: 0 0 auto; color: var(--cyan); font-size: 10px; transition-property: color, opacity; transition-duration: 150ms; transition-timing-function: cubic-bezier(0.2, 0, 0, 1); }
 .turn-activity-chevron.open { rotate: 90deg; }
 .turn-activity { display: flex; flex-direction: column; gap: 6px; margin-left: 14px; padding-left: 9px; border-left: 1px solid rgba(131, 163, 184, .2); }
 .turn-activity > .thought-group, .turn-activity > .tool-call-group { margin: 0; }
@@ -506,12 +504,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .working-bubbles i { width: 5px; height: 5px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 8px rgba(59, 169, 240, .55); animation: workingBubble 1.05s ease-in-out infinite; }
 .working-bubbles i:nth-child(2) { animation-delay: .14s; }
 .working-bubbles i:nth-child(3) { animation-delay: .28s; }
-.assistant-working-card { display: inline-flex; min-height: 36px; align-items: center; margin-top: 4px; padding: 8px 11px; border: 1px solid rgba(59, 169, 240, .2); border-radius: 8px; background: rgba(21, 68, 99, .16); }
 .thought-group, .tool-call-group { margin: 3px 0; }
 .thought-pill, .tool-call-pill { display: flex; min-width: 0; align-items: center; gap: 6px; max-width: 100%; min-height: 24px; padding: 2px 6px; border: 1px solid rgba(131, 163, 184, .08); border-radius: 6px; background: rgba(12, 24, 33, .28); color: var(--muted); font: 9px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; text-align: left; }
 .thought-pill:hover, .tool-call-pill:hover { border-color: rgba(59, 169, 240, .35); color: var(--text); }
 .thought-pill strong, .tool-call-pill strong { flex: 0 0 auto; color: var(--muted); font: 9px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 500; }
-.thought-chevron { display: inline-block; flex: 0 0 auto; color: var(--cyan); font-size: 10px; transition: rotate .15s ease; }
+.thought-chevron { display: inline-block; flex: 0 0 auto; color: var(--cyan); font-size: 10px; transition-property: color, opacity; transition-duration: 150ms; transition-timing-function: cubic-bezier(0.2, 0, 0, 1); }
 .thought-chevron.open { rotate: 90deg; }
 .thought-preview, .tool-intent { flex: 1; min-width: 0; overflow: hidden; color: var(--faint); font: 9px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; opacity: .8; text-overflow: ellipsis; white-space: nowrap; }
 .tool-intent.active { animation: toolIntentShimmer 2.8s ease-in-out infinite; }
