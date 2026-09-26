@@ -9,7 +9,7 @@ import { graphCommunities, type GraphCommunity } from "./GraphCanvas";
 import { useGraphData } from "./use-graph-data";
 
 const GraphCanvas = dynamic(() => import("./GraphCanvas").then((module) => module.GraphCanvas), { ssr: false });
-const graphNames: GraphName[] = ["jcode", "telemetry", "clipton"];
+const graphNames: GraphName[] = ["jcode", "jcode-cloud", "telemetry", "clipton", "clearbooks"];
 const TOP_COMMUNITIES = "__top-communities__";
 const EVERYTHING = "__everything__";
 const MAX_TOP_COMMUNITY_NODES = 1200;

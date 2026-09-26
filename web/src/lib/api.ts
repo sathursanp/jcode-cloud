@@ -9,7 +9,7 @@ import healthMock from "../../mocks/health.json";
 import sessionDetailMock from "../../mocks/session-detail.json";
 import modelsMock from "../../mocks/models.json";
 
-export type GraphName = "jcode" | "telemetry" | "clipton";
+export type GraphName = "jcode" | "jcode-cloud" | "telemetry" | "clipton" | "clearbooks";
 export type Timestamp = string | null;
 
 export interface ProviderWindow {
@@ -384,7 +384,7 @@ export const brainBacklinks = (path: string) =>
 
 export const brainGraph = () => fetchJson<BrainGraphResponse>("/brain/graph");
 
-const mockGraphs: Record<GraphName, GraphResponse> = {
+const mockGraphs: Partial<Record<GraphName, GraphResponse>> = {
   jcode: jcodeGraph as GraphResponse,
   telemetry: telemetryGraph as GraphResponse,
   clipton: cliptonGraph as GraphResponse,
@@ -537,7 +537,9 @@ export const api = {
       ? Promise.resolve(gatewayTokenMock as GatewayTokenResponse)
       : fetchJson<GatewayTokenResponse>("/gateway-token", { method: "POST" }),
   graph: (name: GraphName) =>
-    MOCKS_ENABLED ? Promise.resolve(mockGraphs[name]) : fetchJson<GraphResponse>(`/graphs/${name}`),
+    MOCKS_ENABLED
+      ? Promise.resolve(mockGraphs[name] ?? { nodes: [], links: [] })
+      : fetchJson<GraphResponse>(`/graphs/${name}`),
   brainPages,
   brainPage,
   brainPutPage,
