@@ -470,15 +470,13 @@ export function ChatWorkspace() {
   const contextWindow = selectedModelOption?.context_window;
   const contextKnown = typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0;
   const usagePercent = latestInputTokens !== null && contextKnown && typeof contextWindow === "number" ? Math.min(100, Math.round(latestInputTokens / contextWindow * 100)) : null;
-  const usageLabel = latestInputTokens !== null && contextKnown && typeof contextWindow === "number" ? `${formatCompact(latestInputTokens)} / ${formatCompact(contextWindow)} tokens` : "? used / ? capacity";
-  const usageDescription = latestInputTokens !== null && contextKnown && typeof contextWindow === "number"
-    ? `Latest turn estimate, not current conversation occupancy: ${new Intl.NumberFormat().format(latestInputTokens)} input tokens of ${new Intl.NumberFormat().format(contextWindow)} context capacity.`
+  const usageDetail = latestInputTokens !== null && contextKnown && typeof contextWindow === "number" && usagePercent !== null
+    ? `${formatCompact(latestInputTokens)} / ${formatCompact(contextWindow)} tokens · ${usagePercent}% · latest turn estimate`
     : latestTranscriptMessage?.role === "user"
       ? "Latest-turn usage is unknown or stale while a newer user turn is pending. Session totals are not used."
       : latestInputTokens === null
         ? "Provider-reported input tokens for the latest assistant turn are unavailable. Session totals are not used."
         : "The selected model's context capacity is not configured. Session totals are not used.";
-  const usageDetail = usagePercent === null ? usageDescription : `${usagePercent}% · ${usageDescription}`;
   const selectedModelProvider = selectedModelOption ? modelProviderId(selectedModelOption) : "";
   const providerOptions = useMemo(() => {
     const groups = new Map<string, string>();
@@ -797,9 +795,8 @@ export function ChatWorkspace() {
                 </div>
                 <div className="chat-composer-actions">
                   <div className="composer-usage-control">
-                    <button type="button" className={`composer-usage-gauge ${usagePercent === null ? "unknown" : ""}`} aria-label={usageDetail} aria-describedby="composer-usage-detail">
-                      <svg viewBox="0 0 32 32" aria-hidden="true"><circle className="composer-usage-track" cx="16" cy="16" r="12" /><circle className="composer-usage-progress" cx="16" cy="16" r="12" transform="rotate(-90 16 16)" strokeDasharray={2 * Math.PI * 12} strokeDashoffset={2 * Math.PI * 12 * (1 - (usagePercent ?? 0) / 100)} /><text x="16" y="16" textAnchor="middle" dominantBaseline="central">{latestInputTokens === null ? "?" : formatCompact(latestInputTokens)}</text></svg>
-                      <span className="composer-usage-copy"><strong>{latestInputTokens === null ? "?" : formatCompact(latestInputTokens)}</strong><small>latest turn estimate</small><small>{usageLabel}</small></span>
+                    <button type="button" className="composer-usage-trigger" aria-label={usageDetail} aria-describedby="composer-usage-detail">
+                      <svg className={`composer-usage-gauge ${usagePercent === null ? "unknown" : ""}`} viewBox="0 0 32 32" aria-hidden="true"><circle className="composer-usage-track" cx="16" cy="16" r="12" /><circle className="composer-usage-progress" cx="16" cy="16" r="12" transform="rotate(-90 16 16)" strokeDasharray={2 * Math.PI * 12} strokeDashoffset={2 * Math.PI * 12 * (1 - (usagePercent ?? 0) / 100)} /><text x="16" y="16" textAnchor="middle" dominantBaseline="central">{usagePercent === null ? "?" : `${usagePercent}%`}</text></svg>
                     </button>
                     <span className="composer-usage-tooltip" role="tooltip" id="composer-usage-detail">{usageDetail}</span>
                   </div>
