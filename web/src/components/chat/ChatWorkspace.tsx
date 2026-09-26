@@ -214,6 +214,7 @@ export function ChatWorkspace() {
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
   const processingAttachmentsRef = useRef(false);
   const previewUrlsRef = useRef(new Set<string>());
+  const newSessionDefaultsRef = useRef<string | null>(null);
 
   const updateAttachments = (next: ComposerAttachment[]) => {
     attachmentsRef.current = next;
@@ -437,6 +438,13 @@ export function ChatWorkspace() {
   }, [renameOpen, session?.title]);
   useEffect(() => { setNotice(chat.notice); }, [chat.notice]);
 
+  useEffect(() => {
+    if (!sessionId || sessionId !== newSessionDefaultsRef.current) return;
+    newSessionDefaultsRef.current = null;
+    void chat.setModel("zai:glm-5.3-flash").catch(() => undefined);
+    void chat.setReasoningEffort("max").catch(() => undefined);
+  }, [chat.setModel, chat.setReasoningEffort, sessionId]);
+
   const selectSession = useCallback((id: string, workerLabel?: string) => {
     setWorkerContext(workerLabel ? { id, label: workerLabel } : null);
     setSessionId(id);
@@ -452,6 +460,7 @@ export function ChatWorkspace() {
       if (!list.some((item) => item.id === created.session_id)) {
         setSessions((current) => [{ id: created.session_id, title: "New session", short_name: shortSessionName(created.session_id), working_dir: created.working_dir, status: "New", alive: true, last_active_at: Date.now(), created_at: new Date().toISOString(), is_internal: false }, ...current]);
       }
+      newSessionDefaultsRef.current = created.session_id;
       selectSession(created.session_id);
     } catch (reason) {
       setSessionsError(reason instanceof Error ? reason.message : "Unable to create session");
