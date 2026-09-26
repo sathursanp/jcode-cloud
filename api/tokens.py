@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -30,7 +31,14 @@ try:
 except Exception:  # missing tzdata or an invalid configured zone
     USAGE_TZ = timezone.utc
 
+# The read path serves the last computed snapshot. A stale read starts one
+# background recompute (stale-while-revalidate) instead of rescanning every
+# session file on the request thread. Recomputes still rewrite the rollup.
+TOKENS_TTL_SECS = settings.usage_ttl_secs
 _tokens_lock = threading.Lock()
+_tokens_compute_lock = threading.Lock()
+_tokens_cache: dict[str, Any] = {"at": 0.0, "payload": None, "revision": ""}
+_tokens_refreshing = False
 
 
 def _counter(value: Any) -> int:
@@ -372,108 +380,190 @@ def legacy_to_v2(legacy: dict) -> dict:
     }
 
 
-def get_tokens() -> dict:
-    with _tokens_lock:
-        live = _live_server_tokens()
-        rollup = _read_rollup()
-        rollup_days = rollup["days"]
-        for day, providers in live.items():
-            sources = rollup_days.setdefault(day, {})
-            server = sources.setdefault("server", {})
-            for provider, value in providers.items():
-                server[provider] = _max_tokens(server.get(provider), value)
+def _build_snapshot() -> dict:
+    """Rescan the session files and rewrite the rollup.
 
-        mac_present, mac_generated_at, mac_days, mac_spend = _read_mac_tokens()
-        for sources in rollup_days.values():
-            sources.pop("mac", None)
-        if mac_present:
-            for day, value in mac_days.items():
-                rollup_days.setdefault(day, {})["mac"] = value
-        _write_rollup(rollup)
+    Callers serialize this behind ``_tokens_compute_lock``; nothing here is
+    cached, so the rollup write behavior is unchanged.
+    """
+    live = _live_server_tokens()
+    rollup = _read_rollup()
+    rollup_days = rollup["days"]
+    for day, providers in live.items():
+        sources = rollup_days.setdefault(day, {})
+        server = sources.setdefault("server", {})
+        for provider, value in providers.items():
+            server[provider] = _max_tokens(server.get(provider), value)
 
-        effective = {}
-        for day, sources in rollup_days.items():
-            if not isinstance(sources, dict):
-                continue
-            server = _dedupe_provider_rows(
-                sources.get("server") if isinstance(sources.get("server"), dict) else {}
-            )
-            mac = sources.get("mac") if isinstance(sources.get("mac"), dict) else {}
-            effective[day] = {
-                provider: _merge_tokens(server.get(provider), mac.get(provider))
-                for provider in set(server) | set(mac)
-            }
-        today = datetime.now(USAGE_TZ).date()
+    mac_present, mac_generated_at, mac_days, mac_spend = _read_mac_tokens()
+    for sources in rollup_days.values():
+        sources.pop("mac", None)
+    if mac_present:
+        for day, value in mac_days.items():
+            rollup_days.setdefault(day, {})["mac"] = value
+    _write_rollup(rollup)
 
-        def between(start, end):
-            result = {"input": 0, "output": 0, "cache_read": 0, "turns": 0}
-            for day, providers in effective.items():
-                try:
-                    current = datetime.strptime(day, "%Y-%m-%d").date()
-                except ValueError:
-                    continue
-                if start <= current <= end:
-                    for value in providers.values():
-                        _add_raw_tokens(
-                            result,
-                            value["input"],
-                            value["output"],
-                            value["cache_read"],
-                            value["turns"],
-                        )
-            return _normalize_tokens(result)
-
-        series = []
-        for offset in range(29, -1, -1):
-            day = (today - timedelta(days=offset)).isoformat()
-            values = effective.get(day, {})
-            series.append({"date": day, **_merge_tokens(*values.values())})
-        totals = {
-            "today": between(today, today),
-            "week": between(today - timedelta(days=6), today),
-            "month": between(today.replace(day=1), today),
-            "lifetime": between(datetime.min.date(), datetime.max.date()),
-        }
-        provider_totals = {}
-        for providers in effective.values():
-            for provider, value in providers.items():
-                label = _provider_label(provider)
-                target = provider_totals.setdefault(
-                    label, {"input": 0, "output": 0, "cache_read": 0, "turns": 0}
-                )
-                _add_raw_tokens(
-                    target,
-                    value["input"],
-                    value["output"],
-                    value["cache_read"],
-                    value["turns"],
-                )
-        by_provider = [
-            {"label": label, **_normalize_tokens(value)}
-            for label, value in provider_totals.items()
-        ]
-        by_provider.sort(
-            key=lambda value: (
-                value["label"] == "other/openai-compatible",
-                -value["total"],
-                value["label"],
-            )
+    effective = {}
+    for day, sources in rollup_days.items():
+        if not isinstance(sources, dict):
+            continue
+        server = _dedupe_provider_rows(
+            sources.get("server") if isinstance(sources.get("server"), dict) else {}
         )
-        server_spend = _read_spend()
-        spend = {
-            key: server_spend[key] + mac_spend.get(key, 0.0)
-            for key in server_spend
+        mac = sources.get("mac") if isinstance(sources.get("mac"), dict) else {}
+        effective[day] = {
+            provider: _merge_tokens(server.get(provider), mac.get(provider))
+            for provider in set(server) | set(mac)
         }
-        legacy = {
-            "generated_at": int(time.time()),
-            "sources": {
-                "server": True,
-                "mac": mac_present,
-                "mac_generated_at": mac_generated_at,
-            },
-            "totals": totals,
-            "by_provider": by_provider,
-            "days": series,
-            "spend": spend,
-        }
-        return legacy_to_v2(legacy)
+    today = datetime.now(USAGE_TZ).date()
+
+    def between(start, end):
+        result = {"input": 0, "output": 0, "cache_read": 0, "turns": 0}
+        for day, providers in effective.items():
+            try:
+                current = datetime.strptime(day, "%Y-%m-%d").date()
+            except ValueError:
+                continue
+            if start <= current <= end:
+                for value in providers.values():
+                    _add_raw_tokens(
+                        result,
+                        value["input"],
+                        value["output"],
+                        value["cache_read"],
+                        value["turns"],
+                    )
+        return _normalize_tokens(result)
+
+    series = []
+    for offset in range(29, -1, -1):
+        day = (today - timedelta(days=offset)).isoformat()
+        values = effective.get(day, {})
+        series.append({"date": day, **_merge_tokens(*values.values())})
+    totals = {
+        "today": between(today, today),
+        "week": between(today - timedelta(days=6), today),
+        "month": between(today.replace(day=1), today),
+        "lifetime": between(datetime.min.date(), datetime.max.date()),
+    }
+    provider_totals = {}
+    for providers in effective.values():
+        for provider, value in providers.items():
+            label = _provider_label(provider)
+            target = provider_totals.setdefault(
+                label, {"input": 0, "output": 0, "cache_read": 0, "turns": 0}
+            )
+            _add_raw_tokens(
+                target,
+                value["input"],
+                value["output"],
+                value["cache_read"],
+                value["turns"],
+            )
+    by_provider = [
+        {"label": label, **_normalize_tokens(value)}
+        for label, value in provider_totals.items()
+    ]
+    by_provider.sort(
+        key=lambda value: (
+            value["label"] == "other/openai-compatible",
+            -value["total"],
+            value["label"],
+        )
+    )
+    server_spend = _read_spend()
+    spend = {
+        key: server_spend[key] + mac_spend.get(key, 0.0)
+        for key in server_spend
+    }
+    legacy = {
+        "generated_at": int(time.time()),
+        "sources": {
+            "server": True,
+            "mac": mac_present,
+            "mac_generated_at": mac_generated_at,
+        },
+        "totals": totals,
+        "by_provider": by_provider,
+        "days": series,
+        "spend": spend,
+    }
+    return legacy_to_v2(legacy)
+
+
+def _revision_of(payload: dict) -> str:
+    """Opaque snapshot id.
+
+    The volatile fetch time is excluded, so recomputing unchanged data keeps
+    the same revision and the UI can skip re-rendering.
+    """
+    stable = {key: value for key, value in payload.items() if key != "fetched_at"}
+    encoded = json.dumps(stable, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+
+
+def _store_snapshot() -> dict:
+    payload = _build_snapshot()
+    with _tokens_lock:
+        _tokens_cache["payload"] = payload
+        _tokens_cache["revision"] = _revision_of(payload)
+        _tokens_cache["at"] = time.time()
+    return payload
+
+
+def _ensure_snapshot() -> dict:
+    """Cold cache: compute once while concurrent callers wait for the result."""
+    with _tokens_compute_lock:
+        if _tokens_cache["payload"] is None:
+            _store_snapshot()
+        return _tokens_cache["payload"]
+
+
+def _recompute_in_background() -> None:
+    global _tokens_refreshing
+    try:
+        with _tokens_compute_lock:
+            _store_snapshot()
+    finally:
+        with _tokens_lock:
+            _tokens_refreshing = False
+
+
+def _start_refresh() -> None:
+    """Single-flight: at most one background recompute is ever in flight."""
+    global _tokens_refreshing
+    with _tokens_lock:
+        if _tokens_refreshing:
+            return
+        _tokens_refreshing = True
+    try:
+        threading.Thread(
+            target=_recompute_in_background, name="tokens-refresh", daemon=True
+        ).start()
+    except RuntimeError:
+        with _tokens_lock:
+            _tokens_refreshing = False
+        raise
+
+
+def get_tokens(refresh: bool = False) -> dict:
+    """Serve the cached snapshot, refreshing in the background when stale."""
+    if _tokens_cache["payload"] is None:
+        _ensure_snapshot()
+    with _tokens_lock:
+        payload = _tokens_cache["payload"]
+        revision = _tokens_cache["revision"]
+        aged = time.time() - _tokens_cache["at"] > TOKENS_TTL_SECS
+        reconciling = _tokens_refreshing
+    if not reconciling and (refresh or aged):
+        _start_refresh()
+        reconciling = True
+    payload = payload if isinstance(payload, dict) else {}
+    return {**payload, "revision": revision, "reconciling": reconciling}
+
+
+def clear_cache() -> None:
+    global _tokens_refreshing
+    with _tokens_lock:
+        _tokens_cache.update(at=0.0, payload=None, revision="")
+        _tokens_refreshing = False

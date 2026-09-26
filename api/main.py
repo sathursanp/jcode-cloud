@@ -65,8 +65,8 @@ def create_app() -> FastAPI:
         return usage.get_usage(request.query_params.get("refresh") == "1")
 
     @router.get("/tokens", response_model=TokensResponse)
-    def get_tokens():
-        return tokens.get_tokens()
+    def get_tokens(request: Request):
+        return tokens.get_tokens(request.query_params.get("refresh") == "1")
 
     @router.get("/sessions", response_model=SessionsResponse)
     def get_sessions(

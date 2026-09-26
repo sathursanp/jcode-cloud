@@ -28,7 +28,7 @@ def test_usage_and_tokens_have_structural_parity_with_captured_fixtures(monkeypa
     old_usage = json.loads((FIXTURES / "usage.json").read_text(encoding="utf-8"))
     old_tokens = json.loads((FIXTURES / "tokens.json").read_text(encoding="utf-8"))
     monkeypatch.setattr(usage, "get_usage", lambda force=False: usage.usage_from_legacy(old_usage))
-    monkeypatch.setattr(tokens, "get_tokens", lambda: tokens.legacy_to_v2(old_tokens))
+    monkeypatch.setattr(tokens, "get_tokens", lambda refresh=False: tokens.legacy_to_v2(old_tokens))
     client = TestClient(create_app())
 
     usage_body = client.get("/api/v2/usage").json()

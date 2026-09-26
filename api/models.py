@@ -92,6 +92,10 @@ class TokensResponse(APIModel):
     by_provider: list[TokenProvider] = Field(default_factory=list)
     sources: TokenSources | None = None
     spend: TokenSpend | None = None
+    # Opaque id of the cached snapshot; changes only when the data changes.
+    revision: str = ""
+    # True while a background recompute is still catching up.
+    reconciling: bool = False
 
 
 class Session(APIModel):
