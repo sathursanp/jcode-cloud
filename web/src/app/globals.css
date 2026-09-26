@@ -575,7 +575,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .chat-model-picker-chevron { color: var(--faint); }
 .chat-model-picker-panel { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 10; width: min(500px, calc(100vw - 32px)); overflow: hidden; border: 1px solid rgba(110, 199, 255, .25); border-radius: 10px; background: #09141d; box-shadow: 0 14px 36px rgba(0, 0, 0, .46); }
 .chat-model-picker-columns { display: grid; grid-template-columns: minmax(112px, 34%) minmax(0, 1fr); max-height: 250px; }
-.chat-model-picker-providers, .chat-model-picker-models { display: grid; align-content: start; gap: 2px; padding: 6px; overflow: auto; scrollbar-width: thin; }
+.chat-model-picker-providers, .chat-model-picker-models { display: grid; align-content: start; gap: 2px; min-height: 0; max-height: 250px; padding: 6px; overflow-y: auto; scrollbar-width: thin; }
 .chat-model-picker-providers { border-right: 1px solid rgba(131, 163, 184, .13); }
 .chat-model-picker-providers button, .chat-model-picker-models button { display: flex; align-items: center; justify-content: space-between; gap: 9px; min-width: 0; padding: 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); font-size: 10px; text-align: left; }
 .chat-model-picker-providers button:hover, .chat-model-picker-models button:hover:not(:disabled), .chat-model-picker-providers button[aria-selected="true"], .chat-model-picker-models button[aria-selected="true"] { border-color: rgba(59, 169, 240, .2); background: rgba(59, 169, 240, .1); color: var(--text); }
