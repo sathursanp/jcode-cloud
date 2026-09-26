@@ -43,7 +43,9 @@ function planItems(plan: unknown): PlanItem[] {
 }
 
 export function SwarmInspector({ workers, todos, swarmPlan, metadataLoading, metadataError, onSelectWorker }: SwarmInspectorProps) {
-  const active = workers.filter((worker) => worker.alive || /running|ready/i.test(worker.status)).length;
+  const liveWorkers = workers.filter((worker) => worker.alive);
+  const endedWorkers = workers.filter((worker) => !worker.alive);
+  const active = liveWorkers.length;
   const plan = planItems(swarmPlan);
   return (
     <aside className="chat-inspector" aria-label="Swarm and todos">
@@ -52,8 +54,8 @@ export function SwarmInspector({ workers, todos, swarmPlan, metadataLoading, met
           <div><p className="chat-eyebrow">coordination</p><h2>Swarm workers</h2></div>
           <CountChip completed={active} total={workers.length} loading={metadataLoading} failed={metadataError} />
         </header>
-        {workers.length ? <div className="worker-list">
-          {workers.map((worker) => {
+        {liveWorkers.length ? <div className="worker-list">
+          {liveWorkers.map((worker) => {
             const status = worker.status.toLowerCase();
             const stateClass = /failed|error/.test(status) ? "failed" : /completed|ready|done|stopped/.test(status) ? "complete" : "running";
             const shortName = worker.short_name || shortSessionName(worker.id);
@@ -69,7 +71,15 @@ export function SwarmInspector({ workers, todos, swarmPlan, metadataLoading, met
               <span className="worker-open" aria-hidden="true">↗</span>
             </button>;
           })}
-        </div> : <p className="inspector-empty" role={metadataLoading ? "status" : undefined}>{metadataError ? "Worker metadata unavailable." : metadataLoading ? "Loading workers…" : "No workers attached to this session."}</p>}
+        </div> : <p className="inspector-empty" role={metadataLoading ? "status" : undefined}>{workers.length ? "No live workers." : metadataError ? "Worker metadata unavailable." : metadataLoading ? "Loading workers…" : "No workers attached to this session."}</p>}
+        {endedWorkers.length ? <details>
+          <summary style={{ color: "var(--cyan)" }}>ended ({endedWorkers.length})</summary>
+          <div className="worker-list" style={{ color: "var(--muted)", opacity: 0.65, paddingTop: 7 }}>
+            {endedWorkers.map((worker) => <div key={worker.id} style={{ fontSize: 9 }}>
+              {worker.label || worker.title || "Worker"} · {shortSessionName(worker.id)} · {worker.status}
+            </div>)}
+          </div>
+        </details> : null}
       </section>
 
       <section className="inspector-section inspector-todos-section">
