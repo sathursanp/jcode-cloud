@@ -36,6 +36,8 @@ const MAX_IMAGES_PER_SEND = 8;
 const MAX_VIDEO_FRAMES = 3;
 const MAX_FRAME_DIMENSION = 1280;
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"];
+const INLINE_TEXT_EXTENSIONS = /\.(txt|md|json|toml|ya?ml|csv|log|sh|py|tsx?|jsx?|rs|go|rb|c|cpp|h|css|html|sql|env|conf)$/i;
+const MAX_INLINE_TEXT_BYTES = 200_000;
 
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -196,6 +198,10 @@ export function ChatWorkspace() {
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarPreferenceLoaded, setSidebarPreferenceLoaded] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [pickerEffort, setPickerEffort] = useState<string | null>(null);
   const [mobilePanel, setMobilePanel] = useState<"sessions" | "chat" | "inspector">("chat");
   const [slashIndex, setSlashIndex] = useState(0);
   const [creating, setCreating] = useState(false);
@@ -203,18 +209,50 @@ export function ChatWorkspace() {
   const [activeProvider, setActiveProvider] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState("");
+  const [inlineFileStatus, setInlineFileStatus] = useState("");
   const [attachmentsProcessing, setAttachmentsProcessing] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const streamRef = useRef<HTMLDivElement>(null);
   const sessionsSeqRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const modelSelectRef = useRef<HTMLSelectElement>(null);
+  const modelPickerRef = useRef<HTMLDivElement>(null);
+  const modelPickerButtonRef = useRef<HTMLButtonElement>(null);
   const renameRef = useRef<HTMLInputElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
   const processingAttachmentsRef = useRef(false);
   const previewUrlsRef = useRef(new Set<string>());
   const newSessionDefaultsRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try { setSidebarCollapsed(window.localStorage.getItem("chat-sidebar-collapsed") === "1"); } catch { /* Storage can be unavailable in private browsing. */ }
+    setSidebarPreferenceLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarPreferenceLoaded || typeof window === "undefined") return;
+    try { window.localStorage.setItem("chat-sidebar-collapsed", sidebarCollapsed ? "1" : "0"); } catch { /* Storage can be unavailable in private browsing. */ }
+  }, [sidebarCollapsed, sidebarPreferenceLoaded]);
+
+  useEffect(() => {
+    if (!modelPickerOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !modelPickerRef.current?.contains(event.target)) setModelPickerOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setModelPickerOpen(false);
+        modelPickerButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [modelPickerOpen]);
 
   const updateAttachments = (next: ComposerAttachment[]) => {
     attachmentsRef.current = next;
@@ -238,10 +276,29 @@ export function ChatWorkspace() {
     processingAttachmentsRef.current = true;
     setAttachmentsProcessing(true);
     setAttachmentError("");
+    setInlineFileStatus("");
     const next = [...attachmentsRef.current];
     const errors: string[] = [];
     try {
       for (const file of files) {
+        const isImage = file.type.startsWith("image/");
+        const isVideo = file.type.startsWith("video/");
+        if (!isImage && !isVideo) {
+          if (!(file.type.startsWith("text/") || INLINE_TEXT_EXTENSIONS.test(file.name)) || file.size > MAX_INLINE_TEXT_BYTES) {
+            errors.push(`${file.name} is not supported: attach images/videos or keep text files under 200 KB.`);
+            continue;
+          }
+          try {
+            const content = await file.text();
+            const extension = file.name.match(/\.([^.]+)$/)?.[1]?.toLowerCase() ?? "";
+            const fence = /^ {0,3}`{3,}[ \t]*$/m.test(content) ? "~~~~" : "```";
+            setDraft((current) => `${current}\n${fence}${extension}\n${content}${content.endsWith("\n") ? "" : "\n"}${fence}\n`);
+            setInlineFileStatus(`inlined ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`);
+          } catch (reason) {
+            errors.push(`${file.name}: ${reason instanceof Error ? reason.message : "could not be read"}`);
+          }
+          continue;
+        }
         if (next.length >= MAX_ATTACHMENT_FILES) {
           errors.push(`Choose at most ${MAX_ATTACHMENT_FILES} files.`);
           break;
@@ -253,15 +310,13 @@ export function ChatWorkspace() {
         let previewUrl: string | undefined;
         try {
           let attachment: ComposerAttachment;
-          if (file.type.startsWith("image/")) {
+          if (isImage) {
             previewUrl = URL.createObjectURL(file);
             previewUrlsRef.current.add(previewUrl);
             attachment = await prepareImage(file, previewUrl);
-          } else if (file.type.startsWith("video/")) {
+          } else if (isVideo) {
             attachment = await prepareVideo(file);
-          } else {
-            throw new Error("Choose an image or video file");
-          }
+          } else continue;
           if (attachment.images.some((image) => decodedBase64Size(image.data_base64) > MAX_IMAGE_PAYLOAD_BYTES)) throw new Error("Each image or video frame must be 4 MB or smaller after compression.");
           const candidateImages = [...next.flatMap((item) => item.images), ...attachment.images];
           if (candidateImages.length > MAX_IMAGES_PER_SEND) throw new Error(`A message can contain at most ${MAX_IMAGES_PER_SEND} images or sampled frames.`);
@@ -346,6 +401,7 @@ export function ChatWorkspace() {
 
   const sessionHint = useMemo(() => sessions.find((item) => item.id === sessionId) ?? null, [sessionId, sessions]);
   const chat = useSessionChat(sessionId, sessionHint);
+  const { setModel: setSessionModel, setReasoningEffort: setSessionReasoningEffort } = chat;
   const session = chat.session;
   const title = session?.title || displayName(session ?? { id: sessionId ?? "", title: "New session", working_dir: "", status: "idle", alive: false, last_active_at: null, created_at: null, is_internal: false });
   const name = session ? displayName(session) : "new session";
@@ -381,11 +437,15 @@ export function ChatWorkspace() {
   const providerValue = providerOptions.some((provider) => provider.id === activeProvider)
     ? activeProvider
     : selectedModelProvider || providerOptions[0]?.id || "";
-  const providerModels = availableModels.filter((model) => modelProviderId(model) === providerValue);
-  const currentModel = providerModels.some((model) => model.id === modelValue) ? modelValue : providerModels[0]?.id || modelValue || availableModels[0]?.id || "";
+  const providerModels = chat.availableModels.filter((model) => modelProviderId(model) === providerValue);
+  const currentModel = providerModels.some((model) => model.id === modelValue) ? modelValue : providerModels.find((model) => model.available !== false)?.id || providerModels[0]?.id || modelValue || availableModels[0]?.id || "";
+  const currentEffort = session?.reasoning_effort || chat.defaultEffort;
+  const displayedEffort = pickerEffort ?? currentEffort;
+  const currentEffortIndex = Math.max(0, EFFORTS.indexOf(displayedEffort));
   useEffect(() => {
     if (selectedModelProvider) setActiveProvider(selectedModelProvider);
   }, [selectedModelProvider]);
+  useEffect(() => setPickerEffort(null), [currentEffort, sessionId]);
   const filteredSessions = useMemo(() => {
     if (searchQuery) return sessions; // Already filtered server-side.
     const query = search.trim().toLowerCase();
@@ -441,9 +501,9 @@ export function ChatWorkspace() {
   useEffect(() => {
     if (!sessionId || sessionId !== newSessionDefaultsRef.current) return;
     newSessionDefaultsRef.current = null;
-    void chat.setModel("zai:glm-5.3-flash").catch(() => undefined);
-    void chat.setReasoningEffort("max").catch(() => undefined);
-  }, [chat.setModel, chat.setReasoningEffort, sessionId]);
+    void setSessionModel("zai:glm-5.3-flash").catch(() => undefined);
+    void setSessionReasoningEffort("max").catch(() => undefined);
+  }, [setSessionModel, setSessionReasoningEffort, sessionId]);
 
   const selectSession = useCallback((id: string, workerLabel?: string) => {
     setWorkerContext(workerLabel ? { id, label: workerLabel } : null);
@@ -475,11 +535,6 @@ export function ChatWorkspace() {
   const onEffortChange = (value: string) => {
     if (value) void chat.setReasoningEffort(value).catch(() => undefined);
   };
-  const onProviderChange = (provider: string) => {
-    setActiveProvider(provider);
-    const firstModel = availableModels.find((model) => modelProviderId(model) === provider);
-    if (firstModel) onModelChange(firstModel.id);
-  };
   const onComposerModelChange = (value: string) => {
     const selected = availableModels.find((model) => model.id === value);
     if (selected) setActiveProvider(modelProviderId(selected));
@@ -494,7 +549,7 @@ export function ChatWorkspace() {
       const [command, ...args] = value.split(/\s+/);
       const argument = args.join(" ");
       if (command === "/model") {
-        if (!argument) { modelSelectRef.current?.focus(); setDraft(""); return; }
+        if (!argument) { modelPickerButtonRef.current?.focus(); setDraft(""); return; }
         const option = chat.availableModels.find((item) => item.id.toLowerCase() === argument.toLowerCase() || item.model.toLowerCase() === argument.toLowerCase() || item.label.toLowerCase() === argument.toLowerCase());
         onModelChange(option?.id ?? argument);
         setDraft("");
@@ -540,6 +595,7 @@ export function ChatWorkspace() {
       pinnedRef.current = true;
       setDraft("");
       clearAttachments();
+      setInlineFileStatus("");
       setAttachmentError("");
       if (textareaRef.current) textareaRef.current.style.height = "auto";
     } catch { /* The hook exposes delivery errors. */ }
@@ -557,7 +613,7 @@ export function ChatWorkspace() {
         else {
           setDraft(`${slashSuggestions[slashIndex]?.command ?? slashSuggestions[0].command} `);
           setSlashIndex(0);
-          if (command === "/model") window.setTimeout(() => modelSelectRef.current?.focus(), 0);
+          if (command === "/model") window.setTimeout(() => modelPickerButtonRef.current?.focus(), 0);
         }
         return;
       }
@@ -572,22 +628,25 @@ export function ChatWorkspace() {
   const phaseLabel = isOffline ? "offline" : chat.isProcessing ? chat.phase.startsWith("running ") ? chat.phase : chat.phase === "thinking" ? "thinking" : "streaming" : "idle";
 
   return (
-    <div className={`chat-workspace ${inspectorOpen ? "" : "inspector-collapsed"}`}>
+    <div className={`chat-workspace ${inspectorOpen ? "" : "inspector-collapsed"} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
       <nav className="chat-mobile-switcher" aria-label="Chat workspace panels">
         <button type="button" className={mobilePanel === "sessions" ? "active" : ""} onClick={() => setMobilePanel("sessions")}>Sessions <span>{sessions.length}</span></button>
         <button type="button" className={mobilePanel === "chat" ? "active" : ""} onClick={() => setMobilePanel("chat")}>Chat</button>
         <button type="button" className={mobilePanel === "inspector" ? "active" : ""} onClick={() => { setInspectorOpen(true); setMobilePanel("inspector"); }}>Swarm <span>{workerCountLabel}</span></button>
       </nav>
 
-      <aside className={`chat-sidebar ${mobilePanel === "sessions" ? "mobile-visible" : ""}`} aria-label="Sessions">
+      <aside className={`chat-sidebar ${sidebarCollapsed ? "collapsed" : ""} ${mobilePanel === "sessions" ? "mobile-visible" : ""}`} aria-label="Sessions">
         <header className="chat-sidebar-head">
           <div><p className="chat-eyebrow">sessions</p><h1>Workspace <span>{sessions.length}</span></h1></div>
-          <button className="chat-new-button" type="button" onClick={() => void createSession()} disabled={creating}>{creating ? "…" : "+ New"}</button>
+          <div className="chat-sidebar-head-actions">
+            <button className="chat-new-button" type="button" onClick={() => void createSession()} disabled={creating} aria-label="New session" title="New session">{creating ? "…" : sidebarCollapsed ? "+" : "+ New"}</button>
+            <button className="chat-sidebar-toggle" type="button" onClick={() => setSidebarCollapsed((collapsed) => !collapsed)} aria-expanded={!sidebarCollapsed} aria-label={sidebarCollapsed ? "Expand sessions" : "Collapse sessions"} title={sidebarCollapsed ? "Expand sessions" : "Collapse sessions"}>{sidebarCollapsed ? "›" : "‹"}</button>
+          </div>
         </header>
         <label className="chat-search"><span aria-hidden="true">⌕</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search sessions" aria-label="Search sessions" /></label>
         {sessionsError ? <p className="chat-inline-error">{sessionsError}</p> : null}
         <div className="chat-session-list">
-          {filteredSessions.map((item) => <button type="button" key={item.id} className={`chat-session-row ${sessionId === item.id ? "active" : ""}`} onClick={() => selectSession(item.id)}>
+          {filteredSessions.map((item) => <button type="button" key={item.id} className={`chat-session-row ${sessionId === item.id ? "active" : ""}`} onClick={() => selectSession(item.id)} aria-label={item.title || item.short_name || shortSessionName(item.id)} title={item.title || item.short_name || shortSessionName(item.id)}>
             <span className={`liveness-dot ${item.alive ? "alive" : ""}`} aria-label={item.alive ? "live" : "not live"} />
             <span className="chat-session-copy">
               <span className="chat-session-title">{item.title || item.short_name || shortSessionName(item.id)}<small>{item.short_name || shortSessionName(item.id)}</small></span>
@@ -633,9 +692,9 @@ export function ChatWorkspace() {
             {chat.isProcessing && !(lastMessage?.role === "assistant" && lastMessage.isStreaming) ? <article className="assistant-turn"><div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span></div><div className="assistant-working-card"><WorkingBubbles label={chat.phase.startsWith("running ") ? `Working · ${chat.phase}` : undefined} /></div></article> : null}
           </div>
           <div className={`chat-composer-wrap ${dragActive ? "drag-active" : ""}`} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragActive(true); } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false); }} onDrop={(event) => { event.preventDefault(); setDragActive(false); void addFiles(Array.from(event.dataTransfer.files)); }}>
-            {dragActive ? <div className="chat-drop-overlay" aria-hidden="true">Drop images or videos</div> : null}
+            {dragActive ? <div className="chat-drop-overlay" aria-hidden="true">Drop images, videos, or text files</div> : null}
             {slashSuggestions.length ? <div className="slash-menu" role="listbox" aria-label="Slash commands">
-              {slashSuggestions.map((item, index) => <button type="button" role="option" aria-selected={index === slashIndex} key={item.command} onMouseDown={(event) => event.preventDefault()} onClick={() => { setDraft(`${item.command} `); setSlashIndex(0); textareaRef.current?.focus(); if (item.command === "/model") window.setTimeout(() => modelSelectRef.current?.focus(), 0); }}><strong>{item.command}</strong><span>{item.description}</span><kbd>↵</kbd></button>)}
+              {slashSuggestions.map((item, index) => <button type="button" role="option" aria-selected={index === slashIndex} key={item.command} onMouseDown={(event) => event.preventDefault()} onClick={() => { setDraft(`${item.command} `); setSlashIndex(0); textareaRef.current?.focus(); if (item.command === "/model") window.setTimeout(() => modelPickerButtonRef.current?.focus(), 0); }}><strong>{item.command}</strong><span>{item.description}</span><kbd>↵</kbd></button>)}
             </div> : null}
             <div className="chat-composer">
               {attachments.length ? <div className="composer-attachments" aria-label="Attachments">
@@ -648,19 +707,38 @@ export function ChatWorkspace() {
               </div> : null}
               <textarea ref={textareaRef} value={draft} onChange={(event) => { setDraft(event.target.value); setSlashIndex(0); event.currentTarget.style.height = "auto"; event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 190)}px`; }} onKeyDown={handleComposerKeyDown} onPaste={(event) => { const files = Array.from(event.clipboardData.items).flatMap((item) => { const file = item.kind === "file" ? item.getAsFile() : null; return file ? [file] : []; }); if (files.length) { event.preventDefault(); void addFiles(files); } }} placeholder="Message this session…" aria-label="Message this session" rows={1} />
               {attachmentError ? <p className="composer-attachment-error" role="alert">{attachmentError}</p> : null}
-              {attachmentsProcessing ? <p className="composer-attachment-status" role="status">Preparing image or sampling video frames…</p> : null}
+              {attachmentsProcessing ? <p className="composer-attachment-status" role="status">Preparing attachments…</p> : null}
+              {inlineFileStatus ? <p className="composer-inline-status" role="status">{inlineFileStatus}</p> : null}
               <div className="chat-composer-toolbar">
-                <div className="chat-composer-context">
-                  <label className="chat-tool-pill"><span>provider</span><select value={providerValue} onChange={(event) => onProviderChange(event.target.value)} aria-label="Provider" disabled={!providerOptions.length}>{providerOptions.length ? providerOptions.map((provider) => <option key={provider.id} value={provider.id}>{provider.label}</option>) : <option value="">Loading…</option>}</select></label>
-                  <label className="chat-tool-pill"><span>model</span><select ref={modelSelectRef} value={currentModel} onChange={(event) => onComposerModelChange(event.target.value)} aria-label="Composer model selector">{providerModels.length ? providerModels.map((model) => <option key={model.id} value={model.id}>{modelLabel(model)}</option>) : <option value={currentModel}>{modelLabel(session.model || "default")}</option>}</select></label>
-                  <label className="chat-tool-pill"><span>effort</span><select value={session.reasoning_effort || chat.defaultEffort} onChange={(event) => onEffortChange(event.target.value)} aria-label="Reasoning effort">{EFFORTS.map((effort) => <option value={effort} key={effort}>{effort}</option>)}</select></label>
-                  <span className="composer-working-dir" title={session.working_dir}>⌁ {session.working_dir.split("/").filter(Boolean).slice(-2).join("/") || "/"}</span>
+                <div className="chat-composer-left">
+                  <div className="chat-composer-attach">
+                    <input ref={attachmentInputRef} className="composer-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif,video/*,text/*,.txt,.md,.json,.toml,.yaml,.yml,.csv,.log,.sh,.py,.ts,.tsx,.js,.jsx,.rs,.go,.rb,.c,.cpp,.h,.css,.html,.sql,.env,.conf" multiple aria-label="Choose images, videos, or text files" onChange={(event) => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; void addFiles(files); }} />
+                    <button className="chat-attach-button" type="button" onClick={() => attachmentInputRef.current?.click()} disabled={attachmentsProcessing} aria-label="Attach images, videos, or text files" title="Attach images, videos, or text files">
+                      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.2 10.7 12.8 5a3 3 0 0 1 4.2 4.2l-7.1 7.1a4.8 4.8 0 0 1-6.8-6.8l7.1-7.1" /></svg><span>Attach</span>
+                    </button>
+                  </div>
+                  <div className="chat-composer-context">
+                    <div className="chat-model-picker" ref={modelPickerRef}>
+                      <button ref={modelPickerButtonRef} type="button" className="chat-model-picker-trigger" aria-haspopup="dialog" aria-expanded={modelPickerOpen} aria-controls="chat-model-picker" aria-label={`${modelLabel(currentModel)} · ${displayedEffort}`} onClick={() => setModelPickerOpen((open) => !open)}>{modelLabel(currentModel)} <span aria-hidden="true">·</span> {displayedEffort}<span className="chat-model-picker-chevron" aria-hidden="true">⌄</span></button>
+                      {modelPickerOpen ? <div className="chat-model-picker-panel" id="chat-model-picker" role="dialog" aria-label="Choose model and reasoning effort">
+                        <div className="chat-model-picker-columns">
+                          <div className="chat-model-picker-providers" role="listbox" aria-label="Providers">
+                            {providerOptions.map((provider) => <button type="button" role="option" aria-selected={providerValue === provider.id} key={provider.id} onClick={() => setActiveProvider(provider.id)}>{provider.label}</button>)}
+                          </div>
+                          <div className="chat-model-picker-models" role="listbox" aria-label={`${providerOptions.find((provider) => provider.id === providerValue)?.label ?? "Provider"} models`}>
+                            {providerModels.map((model) => <button type="button" role="option" aria-selected={currentModel === model.id} key={model.id} disabled={model.available === false} onClick={() => { onComposerModelChange(model.id); setModelPickerOpen(false); modelPickerButtonRef.current?.focus(); }}><span>{modelLabel(model)}</span>{typeof model.context_window === "number" ? <small>{formatCompact(model.context_window)}</small> : null}</button>)}
+                          </div>
+                        </div>
+                        <div className="chat-model-picker-effort">
+                          <label htmlFor="chat-model-picker-effort"><span>Reasoning effort</span><strong>{displayedEffort}</strong></label>
+                          <input id="chat-model-picker-effort" type="range" min={0} max={6} step={1} value={currentEffortIndex} aria-label="Reasoning effort" onChange={(event) => { const effort = EFFORTS[Number(event.target.value)]; setPickerEffort(effort); onEffortChange(effort); }} />
+                        </div>
+                      </div> : null}
+                    </div>
+                    <span className="composer-working-dir" title={session.working_dir}>⌁ {session.working_dir.split("/").filter(Boolean).slice(-2).join("/") || "/"}</span>
+                  </div>
                 </div>
                 <div className="chat-composer-actions">
-                  <input ref={attachmentInputRef} className="composer-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif,video/*" multiple aria-label="Choose images or videos" onChange={(event) => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; void addFiles(files); }} />
-                  <button className="chat-attach-button" type="button" onClick={() => attachmentInputRef.current?.click()} disabled={attachmentsProcessing || attachments.length >= MAX_ATTACHMENT_FILES} aria-label="Attach images or videos" title="Attach images or videos">
-                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.2 10.7 12.8 5a3 3 0 0 1 4.2 4.2l-7.1 7.1a4.8 4.8 0 0 1-6.8-6.8l7.1-7.1" /></svg><span>Attach</span>
-                  </button>
                   <div className="composer-usage-control">
                     <button type="button" className="composer-usage-gauge" aria-label={usageDetail} aria-describedby="composer-usage-detail">
                       <svg viewBox="0 0 32 32" aria-hidden="true"><circle className="composer-usage-track" cx="16" cy="16" r="12" /><circle className="composer-usage-progress" cx="16" cy="16" r="12" transform="rotate(-90 16 16)" strokeDasharray={2 * Math.PI * 12} strokeDashoffset={2 * Math.PI * 12 * (1 - (usagePercent ?? 0) / 100)} /><text x="16" y="16" textAnchor="middle" dominantBaseline="central">{usagePercent === null ? "?" : usagePercent}</text></svg>
