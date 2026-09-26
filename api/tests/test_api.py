@@ -425,3 +425,35 @@ def test_create_session_and_action_routes_return_service_results(monkeypatch):
     assert dispatched[0]["images"] == [
         {"mime_type": "image/jpeg", "data_base64": "/9j/"}
     ]
+
+
+def test_sessions_route_passes_query_limit_and_revision(monkeypatch, tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    deploy_id = "session_deploy_1700000000000_ab"
+    (session_dir / f"{deploy_id}.json").write_text(
+        json.dumps({"title": "Deploy pipeline", "status": "Active", "messages": []}),
+        encoding="utf-8",
+    )
+    for index in range(12):
+        (session_dir / f"session_bulk{index:02d}_1700000{index:04d}_ab.json").write_text(
+            json.dumps({"title": f"Bulk {index}", "status": "Active", "messages": []}),
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "SESSIONS_DB", str(tmp_path / "missing.sqlite3"))
+    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(tmp_path / "active"))
+    monkeypatch.setattr(sessions, "INTERNAL_PIDS_DIR", str(tmp_path / "internal"))
+    client = TestClient(create_app())
+
+    assert len(client.get("/api/v2/sessions").json()["sessions"]) == 10
+    assert len(client.get("/api/v2/sessions", params={"limit": 30}).json()["sessions"]) == 13
+
+    filtered = client.get("/api/v2/sessions", params={"query": "deploy"})
+    repeat = client.get("/api/v2/sessions", params={"query": "deploy"})
+    body = filtered.json()
+
+    assert filtered.status_code == 200
+    assert [item["id"] for item in body["sessions"]] == [deploy_id]
+    assert body["counts"]["total"] == 1
+    assert body["revision"] and body["revision"] == repeat.json()["revision"]

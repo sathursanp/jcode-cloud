@@ -151,7 +151,7 @@ def test_internal_filter_and_cap_keep_true_counts(tmp_path):
         proc_root=str(tmp_path / "missing-proc"),
     )
     assert result["counts"]["total"] == 12
-    assert len(result["sessions"]) == 10
+    assert len(result["sessions"]) == 12
     assert all(not item["is_internal"] for item in result["sessions"])
 
     with_internal = sessions.get_sessions(
@@ -164,7 +164,19 @@ def test_internal_filter_and_cap_keep_true_counts(tmp_path):
         proc_root=str(tmp_path / "missing-proc"),
     )
     assert with_internal["counts"]["total"] == 15
+    assert len(with_internal["sessions"]) == 15
     assert sum(item["is_internal"] for item in with_internal["sessions"]) == 3
+
+    capped = sessions.get_sessions(
+        limit=10,
+        sessions_dir=str(session_dir),
+        db_path=str(tmp_path / "missing.sqlite3"),
+        active_pids_dir=str(active_dir),
+        internal_pids_dir=str(internal_dir),
+        proc_root=str(tmp_path / "missing-proc"),
+    )
+    assert capped["counts"]["total"] == 12
+    assert len(capped["sessions"]) == 10
 
 
 def test_session_list_includes_parent_and_reasoning_effort(tmp_path):
@@ -886,3 +898,105 @@ def test_gateway_action_accepts_protocol_specific_completion_events(event, reque
             sessions._gateway_action_request(gateway, request, timeout=0.01)
     else:
         assert sessions._gateway_action_request(gateway, request, timeout=0.01) == event
+
+
+def list_sessions_for_test(tmp_path, session_dir, **kwargs):
+    return sessions.get_sessions(
+        sessions_dir=str(session_dir),
+        db_path=str(tmp_path / "missing.sqlite3"),
+        active_pids_dir=str(tmp_path / "active"),
+        internal_pids_dir=str(tmp_path / "internal"),
+        proc_root=str(tmp_path / "missing-proc"),
+        **kwargs,
+    )
+
+
+def test_session_list_revision_is_stable_and_tracks_field_changes(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    first = "session_alpha_1700000000000_ab"
+    second = "session_beta_1700000001000_cd"
+    write_session(session_dir, first, title="Alpha", updated_at="2026-01-02T00:00:00Z")
+    write_session(session_dir, second, title="Beta", updated_at="2026-01-01T00:00:00Z")
+
+    baseline = list_sessions_for_test(tmp_path, session_dir)
+    repeat = list_sessions_for_test(tmp_path, session_dir)
+
+    assert isinstance(baseline["revision"], str) and baseline["revision"]
+    assert baseline["revision"] == repeat["revision"]
+
+    write_session(session_dir, first, title="Renamed", updated_at="2026-01-02T00:00:00Z")
+    assert list_sessions_for_test(tmp_path, session_dir)["revision"] != baseline["revision"]
+
+    write_session(session_dir, "session_gamma_1700000002000_ef", title="Gamma")
+    assert len(list_sessions_for_test(tmp_path, session_dir)["sessions"]) == 3
+
+
+def test_session_list_revision_ignores_volatile_process_state(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    write_session(session_dir, "session_alpha_1700000000000_ab", title="Alpha")
+
+    def first_scan(items, **kwargs):
+        for item in items:
+            item["pid"] = 4001
+            item["alive"] = True
+
+    def second_scan(items, **kwargs):
+        for item in items:
+            item["pid"] = 9002
+            item["alive"] = False
+
+    monkeypatch.setattr(sessions, "_scan_session_processes", first_scan)
+    alive = list_sessions_for_test(tmp_path, session_dir)
+    monkeypatch.setattr(sessions, "_scan_session_processes", second_scan)
+    resting = list_sessions_for_test(tmp_path, session_dir)
+
+    assert alive["sessions"][0]["pid"] == 4001 and alive["sessions"][0]["alive"] is True
+    assert resting["sessions"][0]["pid"] == 9002 and resting["sessions"][0]["alive"] is False
+    assert alive["revision"] == resting["revision"]
+
+
+def test_session_list_query_filters_metadata_only(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    alpha = "session_alpha_1700000000000_ab"
+    beta = "session_beta_1700000001000_cd"
+    gamma = "session_gamma_1700000002000_ef"
+    write_session(session_dir, alpha, title="Deploy pipeline", working_dir="/srv/app")
+    write_session(session_dir, beta, title="Brain notes", working_dir="/tmp/other")
+    write_session(
+        session_dir,
+        gamma,
+        title="Unrelated",
+        working_dir="/tmp/third",
+        messages=[{"id": "m1", "role": "user", "content": "secret-deploy-marker"}],
+    )
+
+    def listed(query=None):
+        result = list_sessions_for_test(tmp_path, session_dir, query=query)
+        return [item["id"] for item in result["sessions"]], result
+
+    assert listed("deploy")[0] == [alpha]
+    assert listed("DEPLOY")[0] == [alpha]
+    assert listed("brain")[0] == [beta]
+    assert listed("/tmp/third")[0] == [gamma]
+    assert listed("1700000001000_cd")[0] == [beta]
+    assert listed("secret-deploy-marker")[0] == []
+    assert listed("")[0] == listed("   ")[0] == [alpha, beta, gamma]
+    assert listed("deploy")[1]["counts"] == {"total": 1, "alive": 0}
+
+
+def test_session_list_limit_reaches_thirty_and_clamps_at_fifty(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    for index in range(35):
+        write_session(session_dir, f"session_bulk{index:02d}_1700000{index:04d}_ab", title=f"Bulk {index}")
+
+    thirty = list_sessions_for_test(tmp_path, session_dir, limit=30)
+
+    assert len(thirty["sessions"]) == 30
+    assert thirty["counts"]["total"] == 35
+    assert len(list_sessions_for_test(tmp_path, session_dir)["sessions"]) == 10
+    assert len(list_sessions_for_test(tmp_path, session_dir, limit=80)["sessions"]) == 35
+    assert thirty["revision"] != list_sessions_for_test(tmp_path, session_dir)["revision"]

@@ -32,6 +32,8 @@ FOCUSED_SESSION_FILE = settings.focused_session_file
 TODOS_DIR = settings.todos_dir
 CONFIG_PATH = settings.config_path
 SESSION_CAP = 10
+# Hard ceiling for `?limit=`. SESSION_CAP stays the default page size.
+SESSION_MAX_LIMIT = 50
 _models_cache: dict[str, Any] = {"expires": 0.0, "payload": None}
 _session_write_lock = threading.Lock()
 
@@ -299,9 +301,26 @@ def _read_rows(db_path: str, sessions_dir: str) -> list[tuple]:
     return rows
 
 
+def _summaries_revision(sessions: list[dict]) -> str:
+    """Opaque revision for a list of session summaries.
+
+    `pid`/`alive` are excluded on purpose: the pid changes whenever a session
+    restarts and the /proc scan can flip `alive` between two requests without
+    any user-visible change, so including them would churn the revision on
+    every poll. `fetched_at` is not part of the hashed payload either.
+    """
+    stable = [
+        {key: value for key, value in session.items() if key not in {"pid", "alive"}}
+        for session in sessions
+    ]
+    encoded = json.dumps(stable, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+
+
 def get_sessions(
     limit: int = SESSION_CAP,
     include_internal: bool = False,
+    query: str | None = None,
     *,
     db_path: str | None = None,
     sessions_dir: str | None = None,
@@ -314,6 +333,7 @@ def get_sessions(
     active_pids_dir = active_pids_dir or ACTIVE_PIDS_DIR
     internal_pids_dir = internal_pids_dir or INTERNAL_PIDS_DIR
     rows = _read_rows(db_path, sessions_dir)
+    needle = (query or "").strip().lower()
 
     sessions = []
     for row in rows:
@@ -337,12 +357,17 @@ def get_sessions(
         if not short_name:
             parts = session_id.split("_", 2)
             short_name = parts[1] if len(parts) > 1 else session_id
+        working_dir = data.get("working_dir") or (row[1] if len(row) > 1 else "") or ""
+        if needle and needle not in "\n".join(
+            (session_id, title, str(data.get("custom_title") or ""), short_name, working_dir)
+        ).lower():
+            continue
         sessions.append(
             {
                 "id": session_id,
                 "short_name": short_name,
                 "title": title,
-                "working_dir": data.get("working_dir") or (row[1] if len(row) > 1 else "") or "",
+                "working_dir": working_dir,
                 "provider": data.get("provider_key") or "",
                 "model": data.get("model") or "",
                 "parent_id": data.get("parent_id"),
@@ -375,10 +400,12 @@ def get_sessions(
         requested = int(limit)
     except (TypeError, ValueError):
         requested = SESSION_CAP
-    requested = max(0, min(requested, SESSION_CAP))
+    requested = max(0, min(requested, SESSION_MAX_LIMIT))
+    listed = sessions[:requested]
     return {
         "counts": {"total": total, "alive": alive},
-        "sessions": sessions[:requested],
+        "sessions": listed,
+        "revision": _summaries_revision(listed),
         "fetched_at": int(time.time()),
     }
 

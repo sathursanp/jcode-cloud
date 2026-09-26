@@ -295,6 +295,8 @@ class SessionCounts(APIModel):
 class SessionsResponse(APIModel):
     sessions: list[Session] = Field(default_factory=list)
     counts: SessionCounts
+    # Opaque id of the listed summaries; changes only when a listed field changes.
+    revision: str = ""
     fetched_at: int | None = None
 
 

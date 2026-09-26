@@ -72,8 +72,9 @@ def create_app() -> FastAPI:
     def get_sessions(
         limit: int = Query(10, ge=1),
         include_internal: bool = False,
+        query: str | None = None,
     ):
-        return sessions.get_sessions(limit=limit, include_internal=include_internal)
+        return sessions.get_sessions(limit=limit, include_internal=include_internal, query=query)
 
     @router.get("/sessions/{session_id}", response_model=SessionDetailResponse)
     def get_session_detail(session_id: str):
