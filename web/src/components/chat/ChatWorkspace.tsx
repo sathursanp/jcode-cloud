@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import NextImage from "next/image";
 import { api, type ModelOption, type SessionActionRequest, type SessionSummary, type SwarmWorkerSummary, type TranscriptMessage, type TranscriptToolCall } from "@/lib/api";
@@ -10,6 +10,10 @@ import { SwarmInspector } from "./SwarmInspector";
 import { useSessionChat } from "./use-session-chat";
 
 const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/** Sessions requested for the sidebar, and for a server-side search, which matches beyond this page. */
+const SESSION_LIST_LIMIT = 30;
+const SESSION_SEARCH_LIMIT = 50;
+const SEARCH_DEBOUNCE_MS = 300;
 const SLASH_COMMANDS = [
   { command: "/model", description: "Choose a model" },
   { command: "/effort", description: "Set reasoning effort" },
@@ -187,6 +191,7 @@ export function ChatWorkspace() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [workerContext, setWorkerContext] = useState<{ id: string; label: string } | null>(null);
   const [search, setSearch] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
   const [draft, setDraft] = useState("");
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
@@ -201,6 +206,7 @@ export function ChatWorkspace() {
   const [attachmentsProcessing, setAttachmentsProcessing] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const streamRef = useRef<HTMLDivElement>(null);
+  const sessionsSeqRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelSelectRef = useRef<HTMLSelectElement>(null);
   const renameRef = useRef<HTMLInputElement>(null);
@@ -281,36 +287,59 @@ export function ChatWorkspace() {
     setAttachmentError("");
   };
 
-  const refreshSessions = useCallback(async () => {
+  const refreshSessions = useCallback(async (query = "") => {
+    const seq = ++sessionsSeqRef.current;
     setSessionsLoading(true);
     try {
-      const response = await api.sessions(30, false);
+      const response = await api.sessions(query ? SESSION_SEARCH_LIMIT : SESSION_LIST_LIMIT, false, query);
+      if (seq !== sessionsSeqRef.current) return [];
       setSessions(response.sessions);
       setSessionsError("");
       return response.sessions;
     } catch (reason) {
-      setSessionsError(reason instanceof Error ? reason.message : "Unable to load sessions");
+      if (seq === sessionsSeqRef.current) setSessionsError(reason instanceof Error ? reason.message : "Unable to load sessions");
       return [];
     } finally {
-      setSessionsLoading(false);
+      if (seq === sessionsSeqRef.current) setSessionsLoading(false);
     }
   }, []);
+
+  // Sessions are listed a page at a time, so search has to ask the server instead of filtering
+  // whatever page happens to be loaded.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearchQuery(search.trim()), SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  const firstSearchRef = useRef(true);
+  useEffect(() => {
+    if (firstSearchRef.current) {
+      firstSearchRef.current = false;
+      return; // The mount effect below already requested the unfiltered list.
+    }
+    void refreshSessions(searchQuery);
+  }, [searchQuery, refreshSessions]);
 
   useEffect(() => {
     let active = true;
     const initialId = new URLSearchParams(window.location.search).get("session");
     const popstate = () => setSessionId(new URLSearchParams(window.location.search).get("session"));
     window.addEventListener("popstate", popstate);
-    void api.sessions(30, false).then((response) => {
+    // Shares the search sequence, so whichever request started last owns the list.
+    const seq = ++sessionsSeqRef.current;
+    void api.sessions(SESSION_LIST_LIMIT, false).then((response) => {
       if (!active) return;
-      setSessions(response.sessions);
-      setSessionsError("");
+      if (seq === sessionsSeqRef.current) {
+        // A search may have started while this page was in flight; it already replaced the list.
+        setSessions(response.sessions);
+        setSessionsError("");
+      }
       const selected = initialId ?? response.sessions[0]?.id ?? null;
-      setSessionId(selected);
+      setSessionId((current) => current ?? selected);
       if (selected && !initialId) router.replace(`/chat?session=${encodeURIComponent(selected)}`, { scroll: false });
     }).catch((reason: unknown) => {
-      if (active) setSessionsError(reason instanceof Error ? reason.message : "Unable to load sessions");
-    }).finally(() => { if (active) setSessionsLoading(false); });
+      if (active && seq === sessionsSeqRef.current) setSessionsError(reason instanceof Error ? reason.message : "Unable to load sessions");
+    }).finally(() => { if (active && seq === sessionsSeqRef.current) setSessionsLoading(false); });
     return () => { active = false; window.removeEventListener("popstate", popstate); };
   }, [router]);
 
@@ -355,10 +384,11 @@ export function ChatWorkspace() {
     if (selectedModelProvider) setActiveProvider(selectedModelProvider);
   }, [selectedModelProvider]);
   const filteredSessions = useMemo(() => {
+    if (searchQuery) return sessions; // Already filtered server-side.
     const query = search.trim().toLowerCase();
     if (!query) return sessions;
     return sessions.filter((item) => [item.title, item.short_name, item.id, item.working_dir].some((value) => value?.toLowerCase().includes(query)));
-  }, [search, sessions]);
+  }, [search, searchQuery, sessions]);
   const slashSuggestions = useMemo(() => {
     if (!draft.startsWith("/")) return [];
     const first = draft.trimStart().split(/\s/, 1)[0].toLowerCase();
@@ -373,6 +403,26 @@ export function ChatWorkspace() {
     if (!node) return;
     pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 80;
   }, []);
+  // Prepending happens above the viewport, so the stream has to be pushed down by exactly the
+  // height the new page added, otherwise the reader is thrown into a different message.
+  const prependAnchorRef = useRef<{ height: number; top: number } | null>(null);
+  const loadOlder = chat.loadOlder;
+  const loadOlderMessages = useCallback(() => {
+    const node = streamRef.current;
+    if (node) {
+      prependAnchorRef.current = { height: node.scrollHeight, top: node.scrollTop };
+      pinnedRef.current = false;
+    }
+    void loadOlder();
+  }, [loadOlder]);
+  useLayoutEffect(() => {
+    const anchor = prependAnchorRef.current;
+    const node = streamRef.current;
+    if (!anchor || !node) return;
+    prependAnchorRef.current = null;
+    const delta = node.scrollHeight - anchor.height;
+    if (delta > 0) node.scrollTop = anchor.top + delta;
+  }, [chat.olderToken]);
   useEffect(() => {
     pinnedRef.current = true;
   }, [sessionId]);
@@ -396,7 +446,7 @@ export function ChatWorkspace() {
     setCreating(true);
     try {
       const created = await api.createSession({ working_dir: session?.working_dir || "/home/ubuntu" });
-      const list = await refreshSessions();
+      const list = await refreshSessions(searchQuery);
       if (!list.some((item) => item.id === created.session_id)) {
         setSessions((current) => [{ id: created.session_id, title: "New session", short_name: shortSessionName(created.session_id), working_dir: created.working_dir, status: "New", alive: true, last_active_at: Date.now(), created_at: new Date().toISOString(), is_internal: false }, ...current]);
       }
@@ -406,7 +456,7 @@ export function ChatWorkspace() {
     } finally {
       setCreating(false);
     }
-  }, [refreshSessions, selectSession, session?.working_dir]);
+  }, [refreshSessions, searchQuery, selectSession, session?.working_dir]);
 
   const onModelChange = (value: string) => {
     if (value) void chat.setModel(value).catch(() => undefined);
@@ -563,6 +613,11 @@ export function ChatWorkspace() {
           {chat.error ? <div className="chat-error-banner" role="alert">{chat.error}<button type="button" onClick={() => void chat.refresh()}>Retry</button></div> : null}
           {notice ? <div className="chat-notice" role="status">{/^https?:\/\//i.test(notice) ? <><span>Discord thread ready</span><a href={notice} target="_blank" rel="noreferrer">Open thread ↗</a></> : <span>{notice}</span>}<button type="button" aria-label="Dismiss notice" onClick={() => setNotice("")}>×</button></div> : null}
           <div className="chat-stream" ref={streamRef} onScroll={handleStreamScroll} aria-live="polite">
+            {chat.hasOlder || chat.loadingOlder ? <div className="chat-load-older">
+              <button type="button" className="quiet-button" data-testid="load-older" onClick={loadOlderMessages} disabled={chat.loadingOlder} aria-busy={chat.loadingOlder}>
+                {chat.loadingOlder ? "loading older…" : "load older messages"}
+              </button>
+            </div> : null}
             {chat.messages.length ? chat.messages.map((message) => <MessageTurn key={message.id} message={message} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id))} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
             {chat.isProcessing && !(lastMessage?.role === "assistant" && lastMessage.isStreaming) ? <article className="assistant-turn"><div className="assistant-turn-meta"><span className="assistant-mark">▸</span><span>assistant</span></div><div className="assistant-working-card"><WorkingBubbles label={chat.phase.startsWith("running ") ? `Working · ${chat.phase}` : undefined} /></div></article> : null}
           </div>

@@ -57,8 +57,9 @@ export interface TokensResponse {
   totals: TokenTotals;
   series: TokenSeriesPoint[];
   fetched_at: string;
-  /** Present once the backend lands reconcile semantics; absent in slice 1. */
+  /** Snapshot id. An unchanged revision means the payload is identical, so callers can keep the previous object and skip re-rendering. */
   revision?: string;
+  /** True while a background recompute is in flight; `totals`/`series` are then the previous snapshot. */
   reconciling?: boolean;
 }
 
@@ -138,8 +139,35 @@ export interface SessionDetailResponse {
   swarm_workers: SwarmWorkerSummary[];
   token_totals: { input: number; output: number };
   fetched_at: number;
-  /** Present once the backend lands revision-aware responses; absent in slice 1. */
+  /** Only the windowed messages endpoint reports a revision today. */
   revision?: string;
+}
+
+export interface MessagesWindowPage {
+  /** Cursor for the page ending just before this window; null once the window reaches the transcript start. */
+  next_older: string | null;
+  /** Cursor anchored on the newest message in this window; echoes the request cursor when nothing is newer. */
+  next_newer: string | null;
+}
+
+/** One window of a transcript from GET /sessions/{id}/messages. */
+export interface SessionMessagesResponse {
+  session: SessionSummary;
+  /** Chronological window. A tool call and its result share one message, so windows never split them. */
+  messages: TranscriptMessage[];
+  page: MessagesWindowPage;
+  revision: string;
+  token_totals: { input: number; output: number };
+  fetched_at: number;
+}
+
+export interface SessionMessagesQuery {
+  limit?: number;
+  /** Page ending just before this cursor. */
+  before?: string | null;
+  /** Messages strictly newer than this cursor. */
+  after?: string | null;
+  signal?: AbortSignal;
 }
 
 export interface ModelOption {
@@ -181,7 +209,7 @@ export interface SessionsResponse {
   sessions: SessionSummary[];
   counts: { total: number; alive: number };
   fetched_at?: number;
-  /** Present once the backend lands revision-aware responses; absent in slice 1. */
+  /** Revision of the returned list; an unchanged revision means the loaded sessions are identical. */
   revision?: string;
 }
 
@@ -279,13 +307,33 @@ export class ApiError extends Error {
   }
 }
 
+/** 409 `cursor_stale`: the cursor anchor was rewritten (compaction or /clear). Callers must reset to the newest window. */
+export class CursorStaleError extends ApiError {
+  readonly reset: boolean;
+
+  constructor(detail: string, reset: boolean) {
+    super(409, detail || "cursor_stale");
+    this.name = "CursorStaleError";
+    this.reset = reset;
+  }
+}
+
+export function isCursorStale(reason: unknown): reason is CursorStaleError {
+  return reason instanceof CursorStaleError;
+}
+
 async function apiError(response: Response): Promise<ApiError> {
   let detail = "";
+  let reset = false;
   try {
-    const body = (await response.json()) as { detail?: unknown };
+    const body = (await response.json()) as { detail?: unknown; reset?: unknown };
     if (typeof body.detail === "string") detail = body.detail;
+    reset = body.reset === true;
   } catch {
     // Keep the status fallback when the server does not return JSON.
+  }
+  if (response.status === 409 && (reset || detail === "cursor_stale")) {
+    return new CursorStaleError(detail, reset);
   }
   return new ApiError(response.status, detail || `API request failed (${response.status})`);
 }
@@ -333,11 +381,30 @@ const mockGraphs: Record<GraphName, GraphResponse> = {
 };
 const mockCreatedSessions = new Map<string, SessionSummary>();
 
+/** Default transcript window. The API clamps larger requests to its own page maximum. */
+export const DEFAULT_MESSAGE_WINDOW = 25;
+
+/** Mocks serve a single window with no cursors, so nothing pretends to paginate offline. */
+function mockMessagesWindow(sessionId: string, limit: number): SessionMessagesResponse {
+  const mock = sessionDetailMock as SessionDetailResponse;
+  const known = sessionId === mock.session.id;
+  return {
+    session: known ? mock.session : { ...mock.session, id: sessionId, short_name: sessionId, title: "New session" },
+    messages: known ? mock.messages.slice(-limit) : [],
+    page: { next_older: null, next_newer: null },
+    revision: "mock",
+    token_totals: known ? mock.token_totals : { input: 0, output: 0 },
+    fetched_at: Math.floor(Date.now() / 1000),
+  };
+}
+
 export const api = {
   health: () => (MOCKS_ENABLED ? Promise.resolve(healthMock as HealthResponse) : fetchJson<HealthResponse>("/health")),
   usage: () => (MOCKS_ENABLED ? Promise.resolve(usageMock as UsageResponse) : fetchJson<UsageResponse>("/usage")),
-  tokens: () => (MOCKS_ENABLED ? Promise.resolve(tokensMock as TokensResponse) : fetchJson<TokensResponse>("/tokens")),
-  sessions: (limit = 10, includeInternal = false) => {
+  /** `refresh` asks the API to rebuild its cached snapshot in the background; the call itself still returns the current one. */
+  tokens: (refresh = false) => (MOCKS_ENABLED ? Promise.resolve(tokensMock as TokensResponse) : fetchJson<TokensResponse>(refresh ? "/tokens?refresh=1" : "/tokens")),
+  /** `query` filters server-side across session id, title, short name and working dir. */
+  sessions: (limit = 10, includeInternal = false, query = "") => {
     if (MOCKS_ENABLED) {
       const response = sessionsMock as SessionsResponse;
       const workers = (sessionDetailMock as SessionDetailResponse).swarm_workers.map((worker) => ({
@@ -352,17 +419,28 @@ export const api = {
         working_dir: worker.working_dir,
       }));
       const allSessions = [...mockCreatedSessions.values(), ...response.sessions, ...workers].filter((session) => includeInternal || !session.is_internal);
+      const needle = query.trim().toLowerCase();
+      const matches = needle ? allSessions.filter((session) => [session.id, session.title, session.short_name, session.working_dir].some((value) => value?.toLowerCase().includes(needle))) : allSessions;
       return Promise.resolve({
-        sessions: allSessions.slice(0, limit),
+        sessions: matches.slice(0, limit),
         counts: {
-          total: response.counts.total + workers.length + mockCreatedSessions.size,
-          alive: response.counts.alive + workers.filter((worker) => worker.alive).length + [...mockCreatedSessions.values()].filter((session) => session.alive).length,
+          total: needle ? matches.length : response.counts.total + workers.length + mockCreatedSessions.size,
+          alive: needle ? matches.filter((session) => session.alive).length : response.counts.alive + workers.filter((worker) => worker.alive).length + [...mockCreatedSessions.values()].filter((session) => session.alive).length,
         },
       });
     }
 
-    const query = new URLSearchParams({ limit: String(limit), include_internal: String(includeInternal) });
-    return fetchJson<SessionsResponse>(`/sessions?${query.toString()}`);
+    const search = new URLSearchParams({ limit: String(limit), include_internal: String(includeInternal) });
+    if (query.trim()) search.set("query", query.trim());
+    return fetchJson<SessionsResponse>(`/sessions?${search.toString()}`);
+  },
+  /** Windowed transcript. Throws CursorStaleError (resettable) when a cursor anchor is gone. */
+  sessionMessages: (sessionId: string, options: SessionMessagesQuery = {}) => {
+    if (MOCKS_ENABLED) return Promise.resolve(mockMessagesWindow(sessionId, options.limit ?? DEFAULT_MESSAGE_WINDOW));
+    const search = new URLSearchParams({ limit: String(options.limit ?? DEFAULT_MESSAGE_WINDOW) });
+    if (options.before) search.set("before", options.before);
+    if (options.after) search.set("after", options.after);
+    return fetchJson<SessionMessagesResponse>(`/sessions/${encodeURIComponent(sessionId)}/messages?${search.toString()}`, { signal: options.signal });
   },
   session: (sessionId: string, signal?: AbortSignal) => {
     if (MOCKS_ENABLED) {

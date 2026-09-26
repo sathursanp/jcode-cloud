@@ -12,7 +12,7 @@ export function SessionsPanel() {
   return (
     <Panel
       title="Sessions"
-      eyebrow="latest 10"
+      eyebrow={`latest ${data?.sessions.length ?? 30}`}
       description={data ? `${data.counts.alive} live · ${data.counts.total} total` : "loading"}
       className="sessions-panel"
       action={

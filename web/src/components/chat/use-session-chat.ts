@@ -3,12 +3,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
+  isCursorStale,
   mocksEnabled,
+  DEFAULT_MESSAGE_WINDOW,
+  type MessagesWindowPage,
   type ModelOption,
   type ModelsResponse,
   type SessionActionRequest,
   type SessionActionResponse,
   type SessionDetailResponse,
+  type SessionMessagesResponse,
   type SessionSummary,
   type SessionTodoItem,
   type SwarmWorkerSummary,
@@ -36,6 +40,11 @@ interface ChatState {
   selectedModel: string;
   defaultEffort: string;
   notice: string;
+  /** True while the loaded window has a page before it. */
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  /** Increments on every prepend, so the view can re-anchor the scroll position. */
+  olderToken: number;
 }
 
 const INITIAL_STATE: ChatState = {
@@ -50,14 +59,25 @@ const INITIAL_STATE: ChatState = {
   selectedModel: "",
   defaultEffort: "max",
   notice: "",
+  hasOlder: false,
+  loadingOlder: false,
+  olderToken: 0,
 };
 
 // Bounded in-memory cache: last 5 sessions, newest 200 messages each. Nothing is persisted.
 const DETAIL_CACHE_SESSIONS = 5;
 const DETAIL_CACHE_MESSAGES = 200;
-const detailCache = new Map<string, SessionDetailResponse>();
+/** Delta pages pulled in one sync before falling back to a fresh window. */
+const DELTA_MAX_PAGES = 3;
 
-function readCachedDetail(sessionId: string): SessionDetailResponse | null {
+interface CachedChat {
+  detail: SessionDetailResponse;
+  page: MessagesWindowPage;
+}
+
+const detailCache = new Map<string, CachedChat>();
+
+function readCachedChat(sessionId: string): CachedChat | null {
   const cached = detailCache.get(sessionId) ?? null;
   if (cached) {
     detailCache.delete(sessionId);
@@ -66,9 +86,10 @@ function readCachedDetail(sessionId: string): SessionDetailResponse | null {
   return cached;
 }
 
-function writeCachedDetail(sessionId: string, detail: SessionDetailResponse) {
+function writeCachedChat(sessionId: string, chat: CachedChat) {
+  const messages = chat.detail.messages.length > DETAIL_CACHE_MESSAGES ? chat.detail.messages.slice(-DETAIL_CACHE_MESSAGES) : chat.detail.messages;
   detailCache.delete(sessionId);
-  detailCache.set(sessionId, { ...detail, messages: detail.messages.slice(-DETAIL_CACHE_MESSAGES) });
+  detailCache.set(sessionId, { detail: { ...chat.detail, messages }, page: chat.page });
   while (detailCache.size > DETAIL_CACHE_SESSIONS) {
     detailCache.delete(detailCache.keys().next().value as string);
   }
@@ -100,24 +121,94 @@ function stripTranscriptionPrefix(content: string): string {
   return content.replace(/^\[transcription\]\s*/i, "");
 }
 
-function mergeOptimisticUserMessages(fetched: TranscriptMessage[], current: TranscriptMessage[], isProcessing: boolean): TranscriptMessage[] {
-  const messages = fetched.map((message) => message.role === "user" ? { ...message, content: stripTranscriptionPrefix(message.content) } : message);
-  if (!isProcessing) return messages;
+function isLocalMessage(id: string): boolean {
+  return id.startsWith("local-user-") || id.startsWith("live-assistant-");
+}
 
-  const persistedCounts = new Map<string, number>();
-  messages.filter((message) => message.role === "user").forEach((message) => {
-    const key = message.content.trim();
-    persistedCounts.set(key, (persistedCounts.get(key) ?? 0) + 1);
+/** Overlay a freshly fetched newest window on the transcript, keeping older pages already loaded. */
+function mergeWindowMessages(previous: TranscriptMessage[], incoming: TranscriptMessage[]): TranscriptMessage[] {
+  if (!incoming.length) return previous;
+  const index = previous.findIndex((message) => message.id === incoming[0].id);
+  if (index <= 0) return incoming;
+  return [...previous.slice(0, index), ...incoming];
+}
+
+/** Prepend an older page. Overlapping ids are dropped, so pages join with neither gaps nor repeats. */
+function prependOlderMessages(previous: TranscriptMessage[], older: TranscriptMessage[]): TranscriptMessage[] {
+  if (!older.length) return previous;
+  const known = new Set(previous.map((message) => message.id));
+  return [...older.filter((message) => !known.has(message.id)), ...previous];
+}
+
+/** Append messages the server reported as strictly newer than the tracked cursor. */
+function appendNewerMessages(previous: TranscriptMessage[], newer: TranscriptMessage[]): TranscriptMessage[] {
+  if (!newer.length) return previous;
+  const known = new Set(previous.map((message) => message.id));
+  return [...previous, ...newer.filter((message) => !known.has(message.id))];
+}
+
+/**
+ * Drop local placeholders the transcript has caught up with, keep the ones still pending.
+ * `dropUnmatchedOptimistic` is set for window loads, where the transcript is authoritative, but not
+ * for deltas: a user turn that has not been flushed yet would otherwise blink out of the view.
+ */
+function reconcileLocalMessages(messages: TranscriptMessage[], isProcessing: boolean, dropUnmatchedOptimistic: boolean): TranscriptMessage[] {
+  const persistedUsers = new Map<string, number>();
+  const persistedAssistant: string[] = [];
+  let lastPersistedAssistantIndex = -1;
+  messages.forEach((message, index) => {
+    if (isLocalMessage(message.id)) return;
+    if (message.role === "user") {
+      const key = stripTranscriptionPrefix(message.content).trim();
+      persistedUsers.set(key, (persistedUsers.get(key) ?? 0) + 1);
+    } else if (message.role === "assistant") {
+      const text = message.content.trim();
+      if (text) {
+        persistedAssistant.push(text);
+        lastPersistedAssistantIndex = index;
+      }
+    }
   });
-  const optimistic: TranscriptMessage[] = [];
-  current.filter((message) => message.id.startsWith("local-user-") && message.role === "user").forEach((message) => {
-    const content = stripTranscriptionPrefix(message.content);
-    const key = content.trim();
-    const count = persistedCounts.get(key) ?? 0;
-    if (count) persistedCounts.set(key, count - 1);
-    else optimistic.push({ ...message, content });
+
+  const result: TranscriptMessage[] = [];
+  messages.forEach((message, index) => {
+    if (!isLocalMessage(message.id)) {
+      result.push(message.role === "user" ? { ...message, content: stripTranscriptionPrefix(message.content) } : message);
+      return;
+    }
+    if (message.id.startsWith("local-user-")) {
+      if (dropUnmatchedOptimistic && !isProcessing) return;
+      const key = stripTranscriptionPrefix(message.content).trim();
+      const pending = persistedUsers.get(key) ?? 0;
+      if (pending) {
+        persistedUsers.set(key, pending - 1);
+        return;
+      }
+      result.push({ ...message, content: stripTranscriptionPrefix(message.content) });
+      return;
+    }
+    if (message.isStreaming) {
+      result.push(message);
+      return;
+    }
+    // A placeholder that sits before any persisted assistant turn is that turn, already stored.
+    const text = message.content.trim();
+    const superseded = index < lastPersistedAssistantIndex || (text ? persistedAssistant.some((persisted) => persisted.startsWith(text) || text.startsWith(persisted)) : lastPersistedAssistantIndex >= 0);
+    if (!superseded) result.push(message);
   });
-  return [...messages, ...optimistic];
+  return result;
+}
+
+function detailFromWindow(window: SessionMessagesResponse, previous: SessionDetailResponse | null, messages: TranscriptMessage[]): SessionDetailResponse {
+  return {
+    session: window.session,
+    messages,
+    todos: previous?.todos ?? [],
+    swarm_workers: previous?.swarm_workers ?? [],
+    token_totals: window.token_totals,
+    fetched_at: window.fetched_at,
+    revision: window.revision,
+  };
 }
 
 function workerFromEvent(value: unknown, parentId: string): SwarmWorkerSummary | null {
@@ -188,27 +279,33 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
   const sessionIdRef = useRef(sessionId);
   const fetchSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const olderCursorRef = useRef<string | null>(null);
+  const newerCursorRef = useRef<string | null>(null);
+  const olderInFlightRef = useRef(false);
+  const syncInFlightRef = useRef(false);
   stateRef.current = state;
   sessionIdRef.current = sessionId;
 
-  const refresh = useCallback(async () => {
+  // Only the newest window is read: the transcript is paged instead of pulled whole.
+  const loadWindow = useCallback(async () => {
     if (!sessionId) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     const seq = ++fetchSeqRef.current;
     try {
-      const detail = await api.session(sessionId, controller.signal);
+      const window = await api.sessionMessages(sessionId, { limit: DEFAULT_MESSAGE_WINDOW, signal: controller.signal });
       if (!mountedRef.current || sessionIdRef.current !== sessionId || seq !== fetchSeqRef.current) return;
-      writeCachedDetail(sessionId, detail);
+      olderCursorRef.current = window.page.next_older;
+      newerCursorRef.current = window.page.next_newer ?? newerCursorRef.current;
       setState((current) => {
-        const messages = mergeOptimisticUserMessages(detail.messages, current.detail?.messages ?? [], current.isProcessing);
+        const merged = mergeWindowMessages(current.detail?.messages ?? [], window.messages);
         return {
           ...current,
-          detail: { ...detail, messages },
+          detail: detailFromWindow(window, current.detail, reconcileLocalMessages(merged, current.isProcessing, true)),
           error: "",
-          isProcessing: current.isProcessing || detail.messages.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(detail.session.status),
-          liveWorkers: mergeWorkers(detail.swarm_workers ?? [], current.liveWorkers),
+          isProcessing: current.isProcessing || window.messages.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(window.session.status),
+          hasOlder: window.page.next_older !== null,
         };
       });
     } catch (reason) {
@@ -220,13 +317,123 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
     }
   }, [sessionId]);
 
+  /** Prepend the page before the oldest loaded message. `olderToken` moves once it lands. */
+  const loadOlder = useCallback(async () => {
+    const cursor = olderCursorRef.current;
+    if (!sessionId || !cursor || olderInFlightRef.current) return;
+    olderInFlightRef.current = true;
+    setState((current) => ({ ...current, loadingOlder: true }));
+    try {
+      const page = await api.sessionMessages(sessionId, { limit: DEFAULT_MESSAGE_WINDOW, before: cursor });
+      if (!mountedRef.current || sessionIdRef.current !== sessionId) return;
+      olderCursorRef.current = page.page.next_older;
+      setState((current) => ({
+        ...current,
+        loadingOlder: false,
+        hasOlder: page.page.next_older !== null,
+        olderToken: page.messages.length ? current.olderToken + 1 : current.olderToken,
+        detail: current.detail ? { ...current.detail, messages: prependOlderMessages(current.detail.messages, page.messages), token_totals: page.token_totals } : current.detail,
+      }));
+    } catch (reason) {
+      if (!mountedRef.current || sessionIdRef.current !== sessionId) return;
+      if (isCursorStale(reason)) {
+        // Compaction or /clear rewrote the anchors: drop back to the newest window.
+        olderCursorRef.current = null;
+        setState((current) => ({ ...current, loadingOlder: false, hasOlder: false }));
+        await loadWindow();
+        return;
+      }
+      setState((current) => ({ ...current, loadingOlder: false, error: reason instanceof Error ? reason.message : "Unable to load older messages" }));
+    } finally {
+      olderInFlightRef.current = false;
+    }
+  }, [sessionId, loadWindow]);
+
+  /** Ask for messages after the newest cursor instead of re-reading the window. */
+  const syncNewer = useCallback(async () => {
+    if (!sessionId || syncInFlightRef.current) return;
+    const cursor = newerCursorRef.current;
+    if (!cursor) {
+      await loadWindow();
+      return;
+    }
+    syncInFlightRef.current = true;
+    let next = cursor;
+    let collected: TranscriptMessage[] = [];
+    let snapshot: SessionMessagesResponse | null = null;
+    let budgetSpent = false;
+    try {
+      for (let page = 0; page < DELTA_MAX_PAGES; page += 1) {
+        const response = await api.sessionMessages(sessionId, { limit: DEFAULT_MESSAGE_WINDOW, after: next });
+        if (!mountedRef.current || sessionIdRef.current !== sessionId) return;
+        snapshot = response;
+        collected = [...collected, ...response.messages];
+        const advanced = response.page.next_newer;
+        if (!advanced || advanced === next) break; // The cursor is already the newest message.
+        next = advanced;
+        if (response.messages.length < DEFAULT_MESSAGE_WINDOW) break; // Caught up with the head.
+        budgetSpent = page === DELTA_MAX_PAGES - 1;
+      }
+    } catch (reason) {
+      if (!isCursorStale(reason)) return; // Keep the view as is; the connection banner reports failures.
+      olderCursorRef.current = null;
+      newerCursorRef.current = null;
+      await loadWindow();
+      return;
+    } finally {
+      syncInFlightRef.current = false;
+    }
+    newerCursorRef.current = next;
+    if (budgetSpent || !collected.length || !snapshot) {
+      // Either more than one sync can drain, or nothing changed. A fresh window settles both.
+      if (budgetSpent) await loadWindow();
+      return;
+    }
+    const head = snapshot;
+    setState((current) => ({
+      ...current,
+      detail: current.detail ? {
+        ...current.detail,
+        messages: reconcileLocalMessages(appendNewerMessages(current.detail.messages, collected), current.isProcessing, false),
+        session: head.session,
+        token_totals: head.token_totals,
+        revision: head.revision,
+      } : current.detail,
+      error: "",
+      isProcessing: current.isProcessing || collected.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(head.session.status),
+    }));
+  }, [sessionId, loadWindow]);
+
+  // Todos and swarm seeds still come from the detail endpoint, whose payload carries the whole
+  // transcript. It is fetched once per session open, alongside the window, never per gateway event.
+  const syncMetadata = useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      const detail = await api.session(sessionId);
+      if (!mountedRef.current || sessionIdRef.current !== sessionId) return;
+      setState((current) => current.detail ? {
+        ...current,
+        detail: { ...current.detail, todos: detail.todos, swarm_workers: detail.swarm_workers },
+      } : current);
+    } catch {
+      // Best effort: the transcript and gateway events work without the inspector seed.
+    }
+  }, [sessionId]);
+
   useEffect(() => {
     mountedRef.current = true;
     setState({ ...INITIAL_STATE, connection: mocksEnabled ? "mock" : "connecting" });
+    olderCursorRef.current = null;
+    newerCursorRef.current = null;
     if (sessionId) {
-      const cached = readCachedDetail(sessionId);
-      if (cached) setState((current) => ({ ...current, detail: cached }));
-      void refresh();
+      const cached = readCachedChat(sessionId);
+      if (cached) {
+        olderCursorRef.current = cached.page.next_older;
+        newerCursorRef.current = cached.page.next_newer;
+        setState((current) => ({ ...current, detail: cached.detail, hasOlder: cached.page.next_older !== null }));
+      }
+      void loadWindow();
+      void syncMetadata();
     }
     void api.models().then((models: ModelsResponse) => {
       if (mountedRef.current) setState((current) => ({ ...current, availableModels: models.models, selectedModel: models.selected_model, defaultEffort: models.default_effort }));
@@ -236,7 +443,13 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       abortRef.current?.abort();
       abortRef.current = null;
     };
-  }, [sessionId, refresh]);
+  }, [sessionId, loadWindow, syncMetadata]);
+
+  // Keep the bounded cache in step with what is on screen without copying state in every updater.
+  useEffect(() => {
+    if (!sessionId || !state.detail) return;
+    writeCachedChat(sessionId, { detail: state.detail, page: { next_older: olderCursorRef.current, next_newer: newerCursorRef.current } });
+  }, [sessionId, state.detail]);
 
   const handleEvent = useCallback((message: GatewayEvent) => {
     const type = asText(message.type);
@@ -264,7 +477,7 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
           },
         } : current.detail,
       }));
-      void refresh();
+      void syncNewer();
       return;
     }
     if (type === "text_delta" || type === "text_replace" || type === "reasoning_delta" || type === "reasoning_done") {
@@ -325,7 +538,7 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
           messages: current.detail.messages.map((item) => item.isStreaming ? { ...item, isStreaming: false } : item),
         } : null,
       }));
-      void refresh();
+      void syncNewer();
       return;
     }
     if (type === "error") {
@@ -373,7 +586,7 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       const notice = eventText(message, "detail", "message", "url", "thread_url", "text") || type.replaceAll("_", " ");
       setState((current) => ({ ...current, notice }));
     }
-  }, [refresh, sessionId]);
+  }, [syncNewer, sessionId]);
 
   useEffect(() => {
     if (!sessionId || mocksEnabled) {
@@ -486,7 +699,8 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
     todos: state.detail?.todos ?? [],
     swarmWorkers: mergeWorkers(state.detail?.swarm_workers ?? [], state.liveWorkers),
     tokenTotals: state.detail?.token_totals ?? { input: 0, output: 0 },
-    refresh,
+    refresh: loadWindow,
+    loadOlder,
     runAction,
     sendMessage,
     setModel,

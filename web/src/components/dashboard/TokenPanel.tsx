@@ -70,9 +70,12 @@ export function TokenPanel() {
       description="all machines · prompt plus generated tokens"
       className="token-panel"
       action={
-        <button className="quiet-button" type="button" onClick={() => void refresh()} disabled={isLoading}>
-          {isLoading ? "syncing" : "refresh"}
-        </button>
+        <span className="token-panel-actions">
+          {data?.reconciling ? <span className="token-reconcile-badge" role="status" title="The API is rebuilding this snapshot; the figures below are the previous ones.">reconciling</span> : null}
+          <button className="quiet-button" type="button" onClick={() => void refresh()} disabled={isLoading}>
+            {isLoading ? "syncing" : "refresh"}
+          </button>
+        </span>
       }
     >
       {error ? <PanelError message={`token usage error: ${error}`} /> : null}
