@@ -13,6 +13,8 @@ interface SwarmInspectorProps {
   workers: SwarmWorkerSummary[];
   todos: SessionTodoItem[];
   swarmPlan: unknown;
+  /** True until the session metadata read lands; counts are partial before that, so show loading. */
+  metadataLoading: boolean;
   onSelectWorker: (worker: SwarmWorkerSummary) => void;
 }
 
@@ -31,7 +33,7 @@ function planItems(plan: unknown): PlanItem[] {
   });
 }
 
-export function SwarmInspector({ workers, todos, swarmPlan, onSelectWorker }: SwarmInspectorProps) {
+export function SwarmInspector({ workers, todos, swarmPlan, metadataLoading, onSelectWorker }: SwarmInspectorProps) {
   const active = workers.filter((worker) => worker.alive || /running|ready/i.test(worker.status)).length;
   const plan = planItems(swarmPlan);
   return (
@@ -39,7 +41,7 @@ export function SwarmInspector({ workers, todos, swarmPlan, onSelectWorker }: Sw
       <section className="inspector-section">
         <header className="inspector-section-head">
           <div><p className="chat-eyebrow">coordination</p><h2>Swarm workers</h2></div>
-          <span className="inspector-count">{active}<span> / {workers.length}</span></span>
+          {metadataLoading ? <span className="inspector-loading" role="status">loading…</span> : <span className="inspector-count">{active}<span> / {workers.length}</span></span>}
         </header>
         {workers.length ? <div className="worker-list">
           {workers.map((worker) => {
@@ -52,25 +54,25 @@ export function SwarmInspector({ workers, todos, swarmPlan, onSelectWorker }: Sw
               <span className="worker-card-main">
                 <span className="worker-name-line"><strong>{shortName}</strong><span className="worker-label">{worker.label || worker.title}</span></span>
                 <span className="worker-model-line">{worker.model || worker.provider || "model unknown"} · {worker.status}</span>
-                {worker.todos_total > 0 ? <span className="worker-progress"><span><i style={{ width: `${percent}%` }} /></span><small>{worker.todos_completed}/{worker.todos_total} todos</small></span> : null}
+                {metadataLoading ? <span className="inspector-loading" role="status">todos loading…</span> : worker.todos_total > 0 ? <span className="worker-progress"><span><i style={{ width: `${percent}%` }} /></span><small>{worker.todos_completed}/{worker.todos_total} todos</small></span> : null}
                 {worker.output_tail ? <span className="worker-output">{worker.output_tail}</span> : null}
               </span>
               <span className="worker-open" aria-hidden="true">↗</span>
             </button>;
           })}
-        </div> : <p className="inspector-empty">No workers attached to this session.</p>}
+        </div> : <p className="inspector-empty" role={metadataLoading ? "status" : undefined}>{metadataLoading ? "Loading workers…" : "No workers attached to this session."}</p>}
       </section>
 
       <section className="inspector-section inspector-todos-section">
         <header className="inspector-section-head">
           <div><p className="chat-eyebrow">execution</p><h2>Plan &amp; todos</h2></div>
-          <span className="inspector-count">{todos.filter((todo) => todo.status === "completed").length}<span> / {todos.length}</span></span>
+          {metadataLoading ? <span className="inspector-loading" role="status">loading…</span> : <span className="inspector-count">{todos.filter((todo) => todo.status === "completed").length}<span> / {todos.length}</span></span>}
         </header>
         {plan.length ? <div className="swarm-plan-list" aria-label="Swarm plan">
           <p className="inspector-subhead">swarm plan</p>
           {plan.map((item) => <div className="plan-item" key={item.id}><span className={`todo-check ${item.status === "completed" ? "done" : item.status === "in_progress" ? "active" : ""}`} /> <span>{item.label}</span><small>{item.status.replaceAll("_", " ")}</small></div>)}
         </div> : null}
-        {todos.length ? <ul className="todo-list">
+        {metadataLoading && !todos.length ? <p className="inspector-empty" role="status">Loading todos…</p> : todos.length ? <ul className="todo-list">
           {todos.map((todo) => <li className={`todo-item todo-${todo.status}`} key={todo.id}>
             <span className={`todo-check ${todo.status === "completed" ? "done" : todo.status === "in_progress" ? "active" : ""}`} aria-hidden="true" />
             <span className="todo-copy"><span>{todo.content}</span>{todo.confidence ? <small>{todo.confidence}</small> : null}</span>

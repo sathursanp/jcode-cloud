@@ -143,6 +143,16 @@ export interface SessionDetailResponse {
   revision?: string;
 }
 
+/** Session metadata without the transcript: the inspector seed for a freshly opened session. */
+export interface SessionMetaResponse {
+  session: SessionSummary;
+  todos: SessionTodoItem[];
+  swarm_workers: SwarmWorkerSummary[];
+  token_totals: { input: number; output: number };
+  revision: string;
+  fetched_at: number;
+}
+
 export interface MessagesWindowPage {
   /** Cursor for the page ending just before this window; null once the window reaches the transcript start. */
   next_older: string | null;
@@ -441,6 +451,22 @@ export const api = {
     if (options.before) search.set("before", options.before);
     if (options.after) search.set("after", options.after);
     return fetchJson<SessionMessagesResponse>(`/sessions/${encodeURIComponent(sessionId)}/messages?${search.toString()}`, { signal: options.signal });
+  },
+  /** Inspector seed: same shapes as the detail endpoint, without the transcript. */
+  sessionMeta: (sessionId: string, signal?: AbortSignal) => {
+    if (MOCKS_ENABLED) {
+      const mock = sessionDetailMock as SessionDetailResponse;
+      const known = sessionId === mock.session.id;
+      return Promise.resolve({
+        session: known ? mock.session : { ...mock.session, id: sessionId, short_name: sessionId, title: "New session" },
+        todos: known ? mock.todos : [],
+        swarm_workers: known ? mock.swarm_workers : [],
+        token_totals: known ? mock.token_totals : { input: 0, output: 0 },
+        revision: "mock",
+        fetched_at: Math.floor(Date.now() / 1000),
+      } as SessionMetaResponse);
+    }
+    return fetchJson<SessionMetaResponse>(`/sessions/${encodeURIComponent(sessionId)}/meta`, { signal });
   },
   session: (sessionId: string, signal?: AbortSignal) => {
     if (MOCKS_ENABLED) {

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   api,
   isCursorStale,
   mocksEnabled,
@@ -40,6 +41,8 @@ interface ChatState {
   selectedModel: string;
   defaultEffort: string;
   notice: string;
+  /** True until the inspector metadata read settles; worker and todo counts are partial before that. */
+  metadataLoading: boolean;
   /** True while the loaded window has a page before it. */
   hasOlder: boolean;
   loadingOlder: boolean;
@@ -59,6 +62,7 @@ const INITIAL_STATE: ChatState = {
   selectedModel: "",
   defaultEffort: "max",
   notice: "",
+  metadataLoading: false,
   hasOlder: false,
   loadingOlder: false,
   olderToken: 0,
@@ -199,12 +203,35 @@ function reconcileLocalMessages(messages: TranscriptMessage[], isProcessing: boo
   return result;
 }
 
-function detailFromWindow(window: SessionMessagesResponse, previous: SessionDetailResponse | null, messages: TranscriptMessage[]): SessionDetailResponse {
+/** Inspector seed from the metadata read, so whichever request lands second does not drop it. */
+interface MetadataSeed {
+  todos: SessionTodoItem[];
+  swarm_workers: SwarmWorkerSummary[];
+}
+
+/**
+ * Metadata for the inspector. `/sessions/{id}/meta` returns it without the transcript; while that
+ * endpoint is not deployed everywhere yet the full detail read is the fallback, so the panel still
+ * fills. Delete the fallback once the metadata endpoint is live.
+ */
+async function readSessionMetadata(sessionId: string): Promise<MetadataSeed> {
+  try {
+    const meta = await api.sessionMeta(sessionId);
+    return { todos: meta.todos, swarm_workers: meta.swarm_workers };
+  } catch (reason) {
+    if (!(reason instanceof ApiError)) throw reason;
+    const detail = await api.session(sessionId);
+    return { todos: detail.todos, swarm_workers: detail.swarm_workers };
+  }
+}
+
+function detailFromWindow(window: SessionMessagesResponse, previous: SessionDetailResponse | null, messages: TranscriptMessage[], seed: MetadataSeed | null): SessionDetailResponse {
   return {
     session: window.session,
     messages,
-    todos: previous?.todos ?? [],
-    swarm_workers: previous?.swarm_workers ?? [],
+    // The seed is fresher than a cached detail; `previous` covers a re-opened session until it lands.
+    todos: seed?.todos ?? previous?.todos ?? [],
+    swarm_workers: seed?.swarm_workers ?? previous?.swarm_workers ?? [],
     token_totals: window.token_totals,
     fetched_at: window.fetched_at,
     revision: window.revision,
@@ -283,6 +310,7 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
   const newerCursorRef = useRef<string | null>(null);
   const olderInFlightRef = useRef(false);
   const syncInFlightRef = useRef(false);
+  const metadataRef = useRef<MetadataSeed | null>(null);
   stateRef.current = state;
   sessionIdRef.current = sessionId;
 
@@ -302,7 +330,7 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
         const merged = mergeWindowMessages(current.detail?.messages ?? [], window.messages);
         return {
           ...current,
-          detail: detailFromWindow(window, current.detail, reconcileLocalMessages(merged, current.isProcessing, true)),
+          detail: detailFromWindow(window, current.detail, reconcileLocalMessages(merged, current.isProcessing, true), metadataRef.current),
           error: "",
           isProcessing: current.isProcessing || window.messages.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(window.session.status),
           hasOlder: window.page.next_older !== null,
@@ -404,27 +432,32 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
     }));
   }, [sessionId, loadWindow]);
 
-  // Todos and swarm seeds still come from the detail endpoint, whose payload carries the whole
-  // transcript. It is fetched once per session open, alongside the window, never per gateway event.
+  // Todos and swarm seeds come from the metadata endpoint, which carries no transcript. Fetched once
+  // per session open, alongside the window, never per gateway event.
   const syncMetadata = useCallback(async () => {
     if (!sessionId) return;
+    setState((current) => ({ ...current, metadataLoading: true }));
     try {
-      const detail = await api.session(sessionId);
+      const seed = await readSessionMetadata(sessionId);
       if (!mountedRef.current || sessionIdRef.current !== sessionId) return;
-      setState((current) => current.detail ? {
+      metadataRef.current = seed;
+      setState((current) => ({
         ...current,
-        detail: { ...current.detail, todos: detail.todos, swarm_workers: detail.swarm_workers },
-      } : current);
+        metadataLoading: false,
+        detail: current.detail ? { ...current.detail, ...seed } : current.detail,
+      }));
     } catch {
       // Best effort: the transcript and gateway events work without the inspector seed.
+      if (mountedRef.current && sessionIdRef.current === sessionId) setState((current) => ({ ...current, metadataLoading: false }));
     }
   }, [sessionId]);
 
   useEffect(() => {
     mountedRef.current = true;
-    setState({ ...INITIAL_STATE, connection: mocksEnabled ? "mock" : "connecting" });
+    setState({ ...INITIAL_STATE, connection: mocksEnabled ? "mock" : "connecting", ...(sessionId ? { metadataLoading: true } : {}) });
     olderCursorRef.current = null;
     newerCursorRef.current = null;
+    metadataRef.current = null;
     if (sessionId) {
       const cached = readCachedChat(sessionId);
       if (cached) {

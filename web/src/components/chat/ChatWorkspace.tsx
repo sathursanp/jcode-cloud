@@ -350,6 +350,8 @@ export function ChatWorkspace() {
   const name = session ? displayName(session) : "new session";
   const workers = chat.swarmWorkers;
   const workerCount = workers.length;
+  // Workers report in one event at a time, so the count is partial until the metadata read lands.
+  const workerCountLabel = chat.metadataLoading ? "…" : String(workerCount);
   const availableModels = useMemo(() => chat.availableModels.filter((model) => model.available !== false), [chat.availableModels]);
   const modelValue = modelIdFor(session?.model || chat.selectedModel, availableModels);
   const selectedModelOption = availableModels.find((model) => model.id === modelValue);
@@ -565,7 +567,7 @@ export function ChatWorkspace() {
       <nav className="chat-mobile-switcher" aria-label="Chat workspace panels">
         <button type="button" className={mobilePanel === "sessions" ? "active" : ""} onClick={() => setMobilePanel("sessions")}>Sessions <span>{sessions.length}</span></button>
         <button type="button" className={mobilePanel === "chat" ? "active" : ""} onClick={() => setMobilePanel("chat")}>Chat</button>
-        <button type="button" className={mobilePanel === "inspector" ? "active" : ""} onClick={() => { setInspectorOpen(true); setMobilePanel("inspector"); }}>Swarm <span>{workerCount}</span></button>
+        <button type="button" className={mobilePanel === "inspector" ? "active" : ""} onClick={() => { setInspectorOpen(true); setMobilePanel("inspector"); }}>Swarm <span>{workerCountLabel}</span></button>
       </nav>
 
       <aside className={`chat-sidebar ${mobilePanel === "sessions" ? "mobile-visible" : ""}`} aria-label="Sessions">
@@ -607,7 +609,7 @@ export function ChatWorkspace() {
             </div>
             <div className="chat-header-controls">
               <span className="chat-token-count" title="Cumulative session tokens">{formatCompact(chat.tokenTotals.input)} in <i>/</i> {formatCompact(chat.tokenTotals.output)} out</span>
-              <button className={`chat-inspector-toggle ${inspectorOpen ? "active" : ""}`} type="button" onClick={() => setInspectorOpen((open) => !open)} aria-expanded={inspectorOpen} aria-label="Toggle swarm and todo inspector">⌘ <span>{workerCount}</span></button>
+              <button className={`chat-inspector-toggle ${inspectorOpen ? "active" : ""}`} type="button" onClick={() => setInspectorOpen((open) => !open)} aria-expanded={inspectorOpen} aria-label="Toggle swarm and todo inspector">⌘ <span>{workerCountLabel}</span></button>
             </div>
           </header>
           {chat.error ? <div className="chat-error-banner" role="alert">{chat.error}<button type="button" onClick={() => void chat.refresh()}>Retry</button></div> : null}
@@ -668,7 +670,7 @@ export function ChatWorkspace() {
       </section>
 
       <div className={`chat-inspector-wrap ${inspectorOpen ? "open" : ""} ${mobilePanel === "inspector" ? "mobile-visible" : ""}`}>
-        {session ? <SwarmInspector workers={workers} todos={chat.todos} swarmPlan={chat.swarmPlan} onSelectWorker={setWorkerSession} /> : null}
+        {session ? <SwarmInspector workers={workers} todos={chat.todos} swarmPlan={chat.swarmPlan} metadataLoading={chat.metadataLoading} onSelectWorker={setWorkerSession} /> : null}
       </div>
     </div>
   );
