@@ -917,6 +917,9 @@ def _swarm_workers(
         worker["output_tail"] = _last_assistant_text(worker_messages)
         workers.append(worker)
     _scan_session_processes(workers, proc_root=proc_root, active_pids_dir=ACTIVE_PIDS_DIR)
+    for worker in workers:
+        if worker.get("alive") is False and not _terminal_status(worker.get("status")):
+            worker["status"] = "stopped"
     workers.sort(key=lambda item: item.get("created_at") or item.get("last_active_at") or 0, reverse=True)
     return workers
 

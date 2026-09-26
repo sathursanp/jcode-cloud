@@ -418,7 +418,7 @@ def write_meta_fixture(session_dir: Path, todos_dir: Path) -> dict:
     write_snapshot(session_dir, spawned_id, title="Spawned only")
     # Not written in the canonical snapshot shape, so it can only be found by
     # loading the file (the probe reports "unknown" for it).
-    write_session(session_dir, legacy_id, parent_id=parent_id, title="Legacy child")
+    write_session(session_dir, legacy_id, parent_id=parent_id, title="Legacy child", status="Completed")
     write_snapshot(
         session_dir,
         unrelated_id,
@@ -714,7 +714,10 @@ def test_session_meta_matches_detail_fields_without_the_transcript(tmp_path, mon
     ids = write_meta_fixture(session_dir, todos_dir)
     monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
     monkeypatch.setattr(sessions, "TODOS_DIR", str(todos_dir))
-    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(tmp_path / "active"))
+    active_dir = tmp_path / "active"
+    active_dir.mkdir()
+    (active_dir / ids["linked_id"]).write_text(str(os.getpid()), encoding="utf-8")
+    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(active_dir))
 
     detail = sessions.get_session_detail(ids["parent_id"], proc_root=str(tmp_path / "missing-proc"))
     meta = meta_for(session_dir, todos_dir, ids["parent_id"])
@@ -734,6 +737,12 @@ def test_session_meta_matches_detail_fields_without_the_transcript(tmp_path, mon
         ids["legacy_id"],
     }
     workers = {worker["id"]: worker for worker in meta["swarm_workers"]}
+    assert workers[ids["linked_id"]]["status"] == "Active"
+    assert workers[ids["linked_id"]]["alive"] is True
+    assert workers[ids["spawned_id"]]["status"] == "stopped"
+    assert workers[ids["spawned_id"]]["alive"] is False
+    assert workers[ids["legacy_id"]]["status"] == "Completed"
+    assert workers[ids["legacy_id"]]["alive"] is False
     assert workers[ids["linked_id"]]["label"] == "API worker"
     assert workers[ids["linked_id"]]["todos_completed"] == workers[ids["linked_id"]]["todos_total"] == 1
     assert workers[ids["linked_id"]]["output_tail"] == "Finished worker analysis."
@@ -812,7 +821,7 @@ def test_session_meta_revision_is_stable_and_tracks_metadata_changes(tmp_path, m
     assert meta_for(session_dir, todos_dir, ids["parent_id"])["revision"] != after_worker["revision"]
 
 
-def test_session_meta_revision_ignores_volatile_process_state(tmp_path, monkeypatch):
+def test_session_meta_revision_tracks_reconciled_status_and_ignores_volatile_process_state(tmp_path, monkeypatch):
     session_dir = tmp_path / "sessions"
     todos_dir = tmp_path / "todos"
     session_dir.mkdir()
@@ -829,15 +838,24 @@ def test_session_meta_revision_ignores_volatile_process_state(tmp_path, monkeypa
             item["pid"] = 9002
             item["alive"] = False
 
+    def third_scan(items, **kwargs):
+        for item in items:
+            item["pid"] = 9003
+            item["alive"] = False
+
     monkeypatch.setattr(sessions, "_scan_session_processes", first_scan)
     alive = meta_for(session_dir, todos_dir, ids["parent_id"])
     monkeypatch.setattr(sessions, "_scan_session_processes", second_scan)
     resting = meta_for(session_dir, todos_dir, ids["parent_id"])
+    monkeypatch.setattr(sessions, "_scan_session_processes", third_scan)
+    new_pid = meta_for(session_dir, todos_dir, ids["parent_id"])
 
     assert alive["session"]["pid"] == 4001 and alive["session"]["alive"] is True
     assert resting["session"]["pid"] == 9002 and resting["session"]["alive"] is False
     assert all(worker["pid"] == 9002 for worker in resting["swarm_workers"])
-    assert alive["revision"] == resting["revision"]
+    assert {worker["status"] for worker in resting["swarm_workers"]} == {"stopped", "Completed"}
+    assert alive["revision"] != resting["revision"]
+    assert resting["revision"] == new_pid["revision"]
 
 
 def test_transcription_prefix_is_removed_from_user_text_blocks():
