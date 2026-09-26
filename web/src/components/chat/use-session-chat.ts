@@ -440,7 +440,7 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
     }
   }, [sessionId]);
 
-  const sendMessage = useCallback((content: string) => runAction({ action: stateRef.current.isProcessing ? "soft_interrupt" : "message", content }), [runAction]);
+  const sendMessage = useCallback((content: string, images?: SessionActionRequest["images"]) => runAction({ action: stateRef.current.isProcessing ? "soft_interrupt" : "message", content, ...(images?.length ? { images } : {}) }), [runAction]);
   const setModel = useCallback((model: string) => runAction({ action: "set_model", model }), [runAction]);
   const setReasoningEffort = useCallback((effort: string) => runAction({ action: "set_reasoning_effort", effort }), [runAction]);
   const cancelQueued = useCallback((messageId: string) => {

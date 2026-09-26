@@ -93,6 +93,7 @@ export interface TranscriptMessage {
   role: "user" | "assistant" | "system";
   content: string;
   timestamp?: number | string | null;
+  input_tokens?: number;
   reasoning?: string;
   tool_calls?: TranscriptToolCall[];
   isStreaming?: boolean;
@@ -143,6 +144,7 @@ export interface ModelOption {
   provider_label?: string;
   label: string;
   available: boolean;
+  context_window?: number;
 }
 
 export interface ModelsResponse {
@@ -159,6 +161,7 @@ export interface SessionActionRequest {
   model?: string;
   effort?: string;
   urgent?: boolean;
+  images?: Array<{ mime_type: string; data_base64: string }>;
 }
 
 export interface SessionActionResponse {
