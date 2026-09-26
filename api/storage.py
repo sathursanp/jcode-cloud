@@ -269,8 +269,9 @@ def _salvage_glued_entries(line: str) -> list[dict]:
 
 
 def _snapshot_vectors(snapshot: dict) -> dict[str, list]:
+    """Snapshot field names -> normalized lists (journal keys are append_*)."""
     vectors = {}
-    for field, _kind in (("messages", "message"), *VECTOR_KINDS):
+    for field in ("messages", "env_snapshots", "memory_injections", "replay_events"):
         value = snapshot.get(field, [])
         vectors[field] = value if isinstance(value, list) else []
     return vectors
@@ -321,6 +322,33 @@ def _replay(
                     )
                 ordinals[kind] += 1
         stats["journal_entries"] += 1
+
+    # Snapshot-origin items are revision 0; journal appends follow in order.
+    snapshot_origin = {
+        "messages": "message",
+        "env_snapshots": "env_snapshot",
+        "memory_injections": "memory_injection",
+        "replay_events": "replay_event",
+    }
+    for field, kind in snapshot_origin.items():
+        for item in snapshot.get(field, []) if isinstance(snapshot.get(field, []), list) else []:
+            events.append((kind, 0, ordinals[kind], json.dumps(item, sort_keys=True), None))
+            if kind == "message" and isinstance(item, dict):
+                input_tokens, output_tokens, cache_read = _usage_counts(item.get("token_usage"))
+                derived.append(
+                    (
+                        ordinals[kind],
+                        0,
+                        item.get("id"),
+                        item.get("role"),
+                        item.get("timestamp"),
+                        input_tokens,
+                        output_tokens,
+                        cache_read,
+                        json.dumps(item, sort_keys=True),
+                    )
+                )
+            ordinals[kind] += 1
 
     for line_no, raw_line in enumerate(journal_bytes.splitlines(), start=1):
         try:
@@ -374,8 +402,10 @@ def _persist(
     replayed: dict,
 ) -> None:
     # Checkpoint-replace: identical sources never reach here; changed sources
-    # replace the stored runtime wholesale.
+    # replace the stored runtime wholesale (artifacts/quarantine have no FK).
     with conn:
+        conn.execute("DELETE FROM session_artifacts WHERE session_id = ?", (session_id,))
+        conn.execute("DELETE FROM quarantine WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
         conn.execute(
             "INSERT INTO sessions (session_id, source_dir, snapshot_sha256, journal_sha256,"
@@ -390,21 +420,21 @@ def _persist(
             ),
         )
         vectors = replayed["snapshot_vectors"]
+        # revision > 0 rows are journal appends; revision 0 is the snapshot base
+        journal_appends = {
+            kind: sum(1 for event in replayed["events"] if event[0] == kind and event[1] > 0)
+            for kind in ("message", "env_snapshot", "memory_injection", "replay_event")
+        }
         conn.execute(
             "INSERT INTO runtime (session_id, messages_len, env_snapshots_len,"
             " memory_injections_len, replay_events_len, updated_at)"
             " VALUES (?, ?, ?, ?, ?, ?)",
             (
                 session_id,
-                # snapshot base + journal appends = final runtime lengths
-                len(vectors["messages"])
-                + sum(1 for event in replayed["events"] if event[0] == "message"),
-                len(vectors["append_env_snapshots"])
-                + sum(1 for event in replayed["events"] if event[0] == "env_snapshot"),
-                len(vectors["append_memory_injections"])
-                + sum(1 for event in replayed["events"] if event[0] == "memory_injection"),
-                len(vectors["append_replay_events"])
-                + sum(1 for event in replayed["events"] if event[0] == "replay_event"),
+                len(vectors["messages"]) + journal_appends["message"],
+                len(vectors["env_snapshots"]) + journal_appends["env_snapshot"],
+                len(vectors["memory_injections"]) + journal_appends["memory_injection"],
+                len(vectors["replay_events"]) + journal_appends["replay_event"],
                 replayed["now"],
             ),
         )
@@ -606,9 +636,9 @@ def check_parity(
     vectors = replayed["snapshot_vectors"]
     expected_lens = {
         "messages_len": len(vectors["messages"]),
-        "env_snapshots_len": len(vectors["append_env_snapshots"]),
-        "memory_injections_len": len(vectors["append_memory_injections"]),
-        "replay_events_len": len(vectors["append_replay_events"]),
+        "env_snapshots_len": len(vectors["env_snapshots"]),
+        "memory_injections_len": len(vectors["memory_injections"]),
+        "replay_events_len": len(vectors["replay_events"]),
     }
     for kind in ("message", "env_snapshot", "memory_injection", "replay_event"):
         expected_lens[
@@ -618,7 +648,7 @@ def check_parity(
                 "memory_injection": "memory_injections_len",
                 "replay_event": "replay_events_len",
             }[kind]
-        ] += sum(1 for event in replayed["events"] if event[0] == kind)
+        ] += sum(1 for event in replayed["events"] if event[0] == kind and event[1] > 0)
     for field, expected in expected_lens.items():
         if stored[field] != expected:
             mismatch.append(f"{field}: stored {stored[field]} != replayed {expected}")
