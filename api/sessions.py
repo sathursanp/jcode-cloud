@@ -41,10 +41,27 @@ MESSAGE_PAGE_MAX = 100
 # is enough to know whether a file is a child of another session without parsing
 # a multi-MB transcript.
 SESSION_HEAD_BYTES = 4096
-SESSION_HEAD_PARENT = re.compile(
-    rb'^\{\s*"id"\s*:\s*"[^"]*"\s*,\s*"parent_id"\s*:\s*(?:null|"([^"]*)")'
+# A snapshot keeps its summary metadata in two regions: `id`/`parent_id`/`title`/
+# `created_at`/`updated_at` before the message array and everything else (provider,
+# model, status, working_dir, saved, ...) after it. Both are read directly, so a
+# session summary never parses a transcript.
+SESSION_HEAD_KEYS = ("id", "parent_id", "title", "created_at", "updated_at")
+SESSION_TAIL_FIELDS = (
+    "provider_key",
+    "model",
+    "working_dir",
+    "short_name",
+    "status",
+    "last_active_at",
+    "is_debug",
+    "saved",
 )
+SESSION_TAIL_BLOCK = b'"provider_key":'
+SESSION_TAIL_BYTES = 16384
+# Snapshot fields a journal's meta records override, last non-null wins.
+SESSION_JOURNAL_FIELDS = ("parent_id", "title", "custom_title", "updated_at")
 _models_cache: dict[str, Any] = {"expires": 0.0, "payload": None}
+_JSON_DECODER = json.JSONDecoder()
 _session_write_lock = threading.Lock()
 
 TERMINAL_STATUSES = {
@@ -113,7 +130,7 @@ def _load_session_file(session_id: str, sessions_dir: str | None = None) -> dict
             continue
         meta = record.get("meta")
         if isinstance(meta, dict):
-            for field in ("parent_id", "title", "custom_title", "updated_at"):
+            for field in SESSION_JOURNAL_FIELDS:
                 if meta.get(field) is not None:
                     data[field] = meta[field]
         appended = record.get("append_messages")
@@ -296,7 +313,9 @@ def _read_rows(db_path: str, sessions_dir: str) -> list[tuple]:
         return rows
     for name in names:
         session_id = name[:-5]
-        data = _load_session_file(session_id, sessions_dir)
+        data = _probe_summary(session_id, sessions_dir)
+        if data is None:
+            data = _load_session_file(session_id, sessions_dir)
         rows.append(
             (
                 session_id,
@@ -352,7 +371,9 @@ def get_sessions(
         session_id = row[0] if row else None
         if not isinstance(session_id, str) or not session_id:
             continue
-        data = _load_session_file(session_id, sessions_dir)
+        data = _probe_summary(session_id, sessions_dir)
+        if data is None:
+            data = _load_session_file(session_id, sessions_dir)
         is_internal = _is_internal(session_id, data, internal_pids_dir)
         if is_internal and not include_internal:
             continue
@@ -691,27 +712,153 @@ def _last_assistant_text(messages: list[dict]) -> str:
     return ""
 
 
-def _probe_parent_id(session_id: str, sessions_dir: str) -> tuple[bool, str | None]:
-    """Read a session snapshot's `parent_id` without parsing its transcript.
+def _read_head_members(session_id: str, sessions_dir: str) -> dict | None:
+    """Leading members of a session snapshot, without parsing its transcript.
 
-    Returns `(known, parent_id)`. `known` is false when the file is unreadable or
-    does not start with the canonical snapshot shape (see SESSION_HEAD_PARENT), in
-    which case the caller must fall back to `_load_session_file`.
-
-    The head is authoritative: jcode rewrites the whole snapshot whenever
-    `parent_id` changes (`metadata_requires_snapshot` in jcode-base), so the file
-    head always carries the current parent even when a journal also records it.
+    Snapshots open with `{"id":...,"parent_id":...,"title":...,"created_at":...,
+    "updated_at":...,"messages":[...]`, so every member before the first container
+    is readable from the file head. Returns None when the file is unreadable or
+    truncated mid-member; the caller then falls back to `_load_session_file`.
     """
     try:
         with open(os.path.join(sessions_dir, f"{session_id}.json"), "rb") as fh:
             head = fh.read(SESSION_HEAD_BYTES)
     except OSError:
+        return None
+    try:
+        text = head.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    index = text.find("{")
+    if index < 0:
+        return None
+    members: dict = {}
+    index += 1
+    while index < len(text):
+        while index < len(text) and text[index] in " \t\r\n,":
+            index += 1
+        if index >= len(text) or text[index] != '"':
+            break
+        try:
+            key, index = _JSON_DECODER.raw_decode(text, index)
+            while index < len(text) and text[index].isspace():
+                index += 1
+            if index >= len(text) or text[index] != ":":
+                break
+            index += 1
+            while index < len(text) and text[index].isspace():
+                index += 1
+            if index >= len(text) or text[index] in "[{":
+                break  # the message array (or another container): stop here
+            value, index = _JSON_DECODER.raw_decode(text, index)
+        except (json.JSONDecodeError, IndexError):
+            break
+        members[key] = value
+    return members
+
+
+def _read_tail_members(session_id: str, sessions_dir: str) -> dict | None:
+    """Summary members a snapshot writes after its message array.
+
+    They start at `provider_key` and run to the end of the file, so the longest
+    suffix of the tail that parses as a JSON object body is exactly that block.
+    Anything else (truncated tail, a block without the summary fields) reports
+    None and the caller falls back to `_load_session_file`.
+    """
+    path = os.path.join(sessions_dir, f"{session_id}.json")
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - SESSION_TAIL_BYTES))
+            tail = fh.read()
+    except OSError:
+        return None
+    position = tail.rfind(SESSION_TAIL_BLOCK)
+    while position >= 0:
+        try:
+            members = json.loads(b"{" + tail[position:])
+        except (json.JSONDecodeError, ValueError, RecursionError):
+            members = None
+        if isinstance(members, dict) and all(field in members for field in SESSION_TAIL_FIELDS):
+            return members
+        position = tail.rfind(SESSION_TAIL_BLOCK, 0, position)
+    return None
+
+
+def _read_journal_members(session_id: str, sessions_dir: str) -> dict | None:
+    """Snapshot fields a session journal overrides, last non-null value wins.
+
+    Mirrors the journal merge in `_load_session_file` for the fields a summary
+    reads. None means the journal could not be read, not that it said nothing.
+    """
+    path = os.path.join(sessions_dir, f"{session_id}.journal.jsonl")
+    merged: dict = {}
+    seen = False
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                if not any(field in line for field in SESSION_JOURNAL_FIELDS):
+                    continue
+                try:
+                    record = json.loads(line)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                meta = record.get("meta") if isinstance(record, dict) else None
+                if not isinstance(meta, dict):
+                    continue
+                seen = True
+                for field in SESSION_JOURNAL_FIELDS:
+                    if meta.get(field) is not None:
+                        merged[field] = meta[field]
+    except (OSError, UnicodeDecodeError):
+        return None
+    return merged if seen else None
+
+
+def _probe_summary(session_id: str, sessions_dir: str) -> dict | None:
+    """Fields a session summary needs, read without parsing the transcript.
+
+    Returns None whenever the snapshot is not in the shape this fast path
+    understands, so the caller can use `_load_session_file` instead. `updated_at`
+    is required: without it `derive_last_active` would have to consult message
+    timestamps, which only a full load can see.
+    """
+    head = _read_head_members(session_id, sessions_dir)
+    if head is None or head.get("id") != session_id:
+        return None
+    if any(field not in head for field in SESSION_HEAD_KEYS) or head["updated_at"] is None:
+        return None
+    members = _read_tail_members(session_id, sessions_dir)
+    if members is None:
+        return None
+    data = {**members, **head}
+    journal_path = os.path.join(sessions_dir, f"{session_id}.journal.jsonl")
+    if os.path.exists(journal_path):
+        journal = _read_journal_members(session_id, sessions_dir)
+        if journal is None:
+            return None
+        for field in SESSION_JOURNAL_FIELDS:
+            if journal.get(field) is not None:
+                data[field] = journal[field]
+    return data
+
+
+def _probe_parent_id(session_id: str, sessions_dir: str) -> tuple[bool, str | None]:
+    """Read a session snapshot's `parent_id` without parsing its transcript.
+
+    Returns `(known, parent_id)`. `known` is false when the file is unreadable or
+    does not expose `parent_id` before its message array, in which case the caller
+    must fall back to `_load_session_file`.
+
+    The head is authoritative: jcode rewrites the whole snapshot whenever
+    `parent_id` changes (`metadata_requires_snapshot` in jcode-base), so the file
+    head always carries the current parent even when a journal also records it.
+    """
+    members = _read_head_members(session_id, sessions_dir)
+    if members is None or "parent_id" not in members:
         return False, None
-    match = SESSION_HEAD_PARENT.match(head)
-    if match is None:
-        return False, None
-    parent = match.group(1)
-    return True, parent.decode("utf-8", "replace") if parent is not None else None
+    parent = members["parent_id"]
+    return True, parent if isinstance(parent, str) else None
 
 
 def _swarm_worker_candidates(

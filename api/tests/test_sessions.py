@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -23,18 +24,50 @@ def write_session(directory: Path, session_id: str, **values):
 
 
 def write_snapshot(directory: Path, session_id: str, **values):
-    """Session file in the shape jcode writes: `id` then `parent_id` first."""
+    """Session file in the layout jcode writes.
+
+    Summary fields sit either side of the transcript: `id`, `parent_id`, `title`,
+    `created_at` and `updated_at` before `messages`, the rest after it. The list
+    endpoint reads those two regions instead of parsing the transcript, so
+    fixtures that mean to exercise the fast path have to use this layout.
+    """
     payload = {
         "id": session_id,
         "parent_id": None,
-        "status": "Active",
-        "working_dir": "/tmp/project",
+        "title": None,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:01Z",
+        "messages": [],
         "provider_key": "openai",
         "model": "test-model",
-        "messages": [],
+        "reasoning_effort": "high",
+        "is_canary": False,
+        "working_dir": "/tmp/project",
+        "short_name": session_id.split("_", 2)[1] if "_" in session_id else session_id,
+        "status": "Active",
+        "last_pid": None,
+        "last_active_at": "2026-01-01T00:00:01Z",
+        "is_debug": False,
+        "saved": False,
+        "env_snapshots": [],
         **values,
     }
     (directory / f"{session_id}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def write_session_table(db_path: Path, rows: list[tuple]):
+    """`recent_sessions` rows as jcode's session metadata database holds them."""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            "CREATE TABLE recent_sessions (session_id TEXT, working_dir TEXT, "
+            "generated_title TEXT, custom_title TEXT, updated_at_ms INTEGER, "
+            "last_active_at_ms INTEGER, saved INTEGER)"
+        )
+        conn.executemany("INSERT INTO recent_sessions VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def test_last_active_uses_newest_file_timestamp_then_sqlite_fallback():
@@ -415,6 +448,262 @@ def meta_for(session_dir: Path, todos_dir: Path, session_id: str):
         todos_dir=str(todos_dir),
         proc_root=str(session_dir.parent / "missing-proc"),
     )
+
+
+def summary_fields() -> tuple[str, ...]:
+    return sessions.SESSION_HEAD_KEYS + sessions.SESSION_TAIL_FIELDS + sessions.SESSION_JOURNAL_FIELDS
+
+
+def assert_probe_matches_full_load(probed: dict | None, loaded: dict):
+    assert probed is not None
+    for field in summary_fields():
+        assert probed.get(field) == loaded.get(field), field
+
+
+def test_summary_probe_reads_both_regions_and_journal_overrides(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_probe_1700000000000_ab"
+    write_snapshot(
+        session_dir,
+        session_id,
+        title="Head title",
+        parent_id="session_root_1700000000000_ab",
+        status="Running",
+        short_name="probe",
+        working_dir="/srv/probe",
+        provider_key="openai-oauth",
+        model="gpt-6-luna",
+        is_debug=True,
+        saved=True,
+    )
+
+    assert_probe_matches_full_load(
+        sessions._probe_summary(session_id, str(session_dir)),
+        sessions._load_session_file(session_id, str(session_dir)),
+    )
+    probed = sessions._probe_summary(session_id, str(session_dir))
+    assert probed["status"] == "Running"
+    assert probed["short_name"] == "probe"
+    assert probed["working_dir"] == "/srv/probe"
+    assert probed["provider_key"] == "openai-oauth"
+    assert probed["model"] == "gpt-6-luna"
+    assert probed["is_debug"] is True
+    assert probed["saved"] is True
+    assert probed["parent_id"] == "session_root_1700000000000_ab"
+    assert probed["title"] == "Head title"
+
+    journal = session_dir / f"{session_id}.journal.jsonl"
+    journal.write_text(
+        "\n".join(
+            [
+                json.dumps({"meta": {"title": "Journal title", "parent_id": None, "updated_at": "2026-01-02T00:00:00Z"}}),
+                json.dumps({"meta": {"title": None, "custom_title": "Renamed", "updated_at": "2026-01-03T00:00:00Z"}}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert_probe_matches_full_load(
+        sessions._probe_summary(session_id, str(session_dir)),
+        sessions._load_session_file(session_id, str(session_dir)),
+    )
+    probed = sessions._probe_summary(session_id, str(session_dir))
+    assert probed["title"] == "Journal title"
+    assert probed["custom_title"] == "Renamed"
+    assert probed["updated_at"] == "2026-01-03T00:00:00Z"
+
+
+def test_summary_probe_falls_back_when_a_snapshot_is_not_canonical(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    canonical = "session_canonical_1700000000000_ab"
+    write_snapshot(session_dir, canonical)
+    assert sessions._probe_summary(canonical, str(session_dir)) is not None
+
+    # Written in another key order (no summary fields before the transcript).
+    other_order = "session_ordered_1700000000001_cd"
+    write_session(session_dir, other_order)
+    assert sessions._probe_summary(other_order, str(session_dir)) is None
+
+    # No `updated_at`: only a full load can say what last_active_at is.
+    without_updated = "session_stamped_1700000000002_ef"
+    payload = json.loads((session_dir / f"{canonical}.json").read_text(encoding="utf-8"))
+    payload["id"] = without_updated
+    del payload["updated_at"]
+    (session_dir / f"{without_updated}.json").write_text(json.dumps(payload), encoding="utf-8")
+    assert sessions._probe_summary(without_updated, str(session_dir)) is None
+
+    # Truncated transcript: the tail no longer holds the metadata block.
+    truncated = "session_cut_1700000000003_gh"
+    raw = (session_dir / f"{canonical}.json").read_bytes()
+    (session_dir / f"{truncated}.json").write_bytes(raw[: len(raw) // 2])
+    assert sessions._probe_summary(truncated, str(session_dir)) is None
+
+    # Missing a summary field the fast path has to report.
+    without_saved = "session_unsaved_1700000000004_ij"
+    payload = json.loads((session_dir / f"{canonical}.json").read_text(encoding="utf-8"))
+    payload["id"] = without_saved
+    del payload["saved"]
+    (session_dir / f"{without_saved}.json").write_text(json.dumps(payload), encoding="utf-8")
+    assert sessions._probe_summary(without_saved, str(session_dir)) is None
+
+    assert sessions._probe_summary("session_missing_1700000000005_kl", str(session_dir)) is None
+
+
+def test_session_list_matches_a_full_load_for_every_reader(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    first = "session_alpha_1700000000000_ab"
+    second = "session_beta_1700000001000_cd"
+    internal = "session_gamma_1700000002000_ef"
+    legacy = "session_legacy_1700000003000_gh"
+    write_snapshot(
+        session_dir,
+        first,
+        title="Alpha",
+        short_name="alpha",
+        status="Active",
+        provider_key="openai-oauth",
+        model="gpt-6-luna",
+        saved=True,
+    )
+    write_snapshot(session_dir, second, title="Beta notes", working_dir="/srv/beta")
+    write_snapshot(session_dir, internal, parent_id=first, title="Worker")
+    write_session(session_dir, legacy, title="Legacy", status="Running", saved=True)
+
+    def listed(**kwargs):
+        return sessions.get_sessions(
+            sessions_dir=str(session_dir),
+            db_path=str(tmp_path / "missing.sqlite3"),
+            active_pids_dir=str(tmp_path / "active"),
+            internal_pids_dir=str(tmp_path / "internal"),
+            proc_root=str(tmp_path / "missing-proc"),
+            **kwargs,
+        )
+
+    variants = [
+        {},
+        {"include_internal": True},
+        {"limit": 1},
+        {"limit": 50},
+        {"query": "beta"},
+        {"query": "legacy"},
+        {"query": "gamma", "include_internal": True},
+        {"query": "session"},
+    ]
+    probed = {index: listed(**kwargs) for index, kwargs in enumerate(variants)}
+    monkeypatch.setattr(sessions, "_probe_summary", lambda session_id, sessions_dir: None)
+    full = {index: listed(**kwargs) for index, kwargs in enumerate(variants)}
+
+    for index, kwargs in enumerate(variants):
+        assert probed[index] == full[index], kwargs
+    monkeypatch.undo()
+
+    listed_sessions = {session["id"]: session for session in listed(include_internal=True, limit=50)["sessions"]}
+    assert listed_sessions[first]["status"] == "Active"
+    assert listed_sessions[first]["provider"] == "openai-oauth"
+    assert listed_sessions[first]["model"] == "gpt-6-luna"
+    assert listed_sessions[first]["short_name"] == "alpha"
+    assert listed_sessions[first]["saved"] is True
+    assert listed_sessions[internal]["is_internal"] is True
+    assert listed_sessions[legacy]["status"] == "Running"  # non-canonical snapshot: full load
+    assert listed_sessions[legacy]["saved"] is True
+
+
+def test_session_list_parses_snapshots_but_never_transcripts(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    canonical = "session_fast_1700000000000_ab"
+    journaled = "session_journal_1700000001000_cd"
+    legacy = "session_slow_1700000002000_ef"
+    transcript = [{"id": f"m{index}", "role": "user", "content": "x" * 200} for index in range(50)]
+    write_snapshot(session_dir, canonical, title="Fast", messages=transcript)
+    write_snapshot(session_dir, journaled, title="Journaled", messages=transcript)
+    (session_dir / f"{journaled}.journal.jsonl").write_text(
+        json.dumps({"meta": {"title": "Journaled", "updated_at": "2026-01-02T00:00:00Z"}}) + "\n",
+        encoding="utf-8",
+    )
+    write_session(session_dir, legacy, title="Slow", messages=transcript)
+
+    loaded: list[str] = []
+    original = sessions._load_session_file
+
+    def recording_load(session_id, sessions_dir=None):
+        loaded.append(session_id)
+        return original(session_id, sessions_dir)
+
+    monkeypatch.setattr(sessions, "_load_session_file", recording_load)
+    db_path = tmp_path / "sessions.sqlite3"
+    write_session_table(
+        db_path,
+        [
+            (canonical, "/tmp/project", "", "", 1767225601000, 1767225601000, 0),
+            (journaled, "/tmp/project", "", "", 1767225601000, 1767225601000, 0),
+            (legacy, "/tmp/project", "", "", 1767225601000, 1767225601000, 0),
+        ],
+    )
+
+    for database in (str(db_path), str(tmp_path / "missing.sqlite3")):
+        loaded.clear()
+        result = sessions.get_sessions(
+            sessions_dir=str(session_dir),
+            db_path=database,
+            active_pids_dir=str(tmp_path / "active"),
+            internal_pids_dir=str(tmp_path / "internal"),
+            proc_root=str(tmp_path / "missing-proc"),
+            limit=50,
+        )
+        assert len(result["sessions"]) == 3
+        # Only the snapshot that is not in the canonical layout is parsed in full
+        # (twice on the database-less reader: once for its row, once for its summary).
+        assert set(loaded) == {legacy}, (database, loaded)
+        assert len(loaded) <= 2, (database, loaded)
+
+
+def test_session_list_prefers_database_rows_and_stays_fast(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    first = "session_dbtitle_1700000000000_ab"
+    second = "session_generated_1700000001000_cd"
+    legacy = "session_legacyrow_1700000002000_ef"
+    write_snapshot(session_dir, first, title="File title", working_dir="", saved=False)
+    write_snapshot(session_dir, second, title="", working_dir="")
+    write_session(session_dir, legacy, title="Legacy")
+    db_path = tmp_path / "sessions.sqlite3"
+    write_session_table(
+        db_path,
+        [
+            (first, "/srv/db", "Generated", "Database title", 1767225601000, 1767225700000, 1),
+            (second, "/srv/db", "Generated title", "", 1767225601000, 1767225600000, 0),
+            (legacy, "/srv/legacy", "", "", 1767225500000, 1767225500000, 1),
+        ],
+    )
+
+    def listed(**kwargs):
+        return sessions.get_sessions(
+            sessions_dir=str(session_dir),
+            db_path=str(db_path),
+            active_pids_dir=str(tmp_path / "active"),
+            internal_pids_dir=str(tmp_path / "internal"),
+            proc_root=str(tmp_path / "missing-proc"),
+            limit=50,
+            **kwargs,
+        )
+
+    result = listed()
+    by_id = {session["id"]: session for session in result["sessions"]}
+
+    assert set(by_id) == {first, second, legacy}
+    assert by_id[first]["title"] == "Database title"      # the row's custom_title wins
+    assert by_id[first]["working_dir"] == "/srv/db"       # empty in the snapshot
+    assert by_id[first]["saved"] is False                 # the snapshot still says so
+    assert by_id[second]["title"] == "Generated title"    # falling back to the row
+    assert by_id[legacy]["saved"] is True                 # no `saved` in the file: row
+
+    monkeypatch.setattr(sessions, "_probe_summary", lambda session_id, sessions_dir: None)
+    assert listed() == result
 
 
 def test_session_meta_matches_detail_fields_without_the_transcript(tmp_path, monkeypatch):
