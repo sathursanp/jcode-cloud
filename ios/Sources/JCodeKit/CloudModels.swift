@@ -621,14 +621,48 @@ public struct CloudCreateSessionResponse: Codable, Equatable, Sendable {
     }
 }
 
+public struct CloudSessionActionRequest: Codable, Equatable, Sendable {
+    public var action: String
+    public var content: String?
+    public var model: String?
+    public var effort: String?
+    public var urgent: Bool?
+    public var clientOpId: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case action, content, model, effort, urgent, clientOpId = "client_op_id"
+    }
+
+    public init(
+        action: String,
+        content: String? = nil,
+        model: String? = nil,
+        effort: String? = nil,
+        urgent: Bool? = nil,
+        clientOpId: String? = nil
+    ) {
+        self.action = action
+        self.content = content
+        self.model = model
+        self.effort = effort
+        self.urgent = urgent
+        self.clientOpId = clientOpId
+    }
+}
+
 public struct CloudSessionActionResponse: Codable, Equatable, Sendable {
     public var ok: Bool
     public var sessionId: String
     public var action: String
     public var delivery: String
     public var detail: String?
+    public var deduplicated: Bool?
+    public var clientOpId: String?
 
-    private enum CodingKeys: String, CodingKey { case ok, sessionId = "session_id", action, delivery, detail }
+    private enum CodingKeys: String, CodingKey {
+        case ok, sessionId = "session_id", action, delivery, detail
+        case deduplicated, clientOpId = "client_op_id"
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -637,6 +671,8 @@ public struct CloudSessionActionResponse: Codable, Equatable, Sendable {
         action = c.value(String.self, forKey: .action, default: "")
         delivery = c.value(String.self, forKey: .delivery, default: "")
         detail = c.optional(String.self, forKey: .detail)
+        deduplicated = c.optional(Bool.self, forKey: .deduplicated)
+        clientOpId = c.optional(String.self, forKey: .clientOpId)
     }
 }
 

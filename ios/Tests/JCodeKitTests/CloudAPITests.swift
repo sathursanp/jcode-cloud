@@ -186,10 +186,16 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
 
     let action = try decode(
         CloudSessionActionResponse.self,
-        #"{"ok":true,"session_id":"session_abc","action":"message","delivery":"sent","detail":null}"#
+        #"{"ok":true,"session_id":"session_abc","action":"message","delivery":"sent","detail":null,"deduplicated":true,"client_op_id":"op-123"}"#
     )
     #expect(action.ok)
     #expect(action.sessionId == "session_abc")
+    #expect(action.deduplicated == true)
+    #expect(action.clientOpId == "op-123")
+
+    let request = CloudSessionActionRequest(action: "message", content: "hello", clientOpId: "op-123")
+    let requestJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any]
+    #expect(requestJSON?["client_op_id"] as? String == "op-123")
 }
 
 @Test func replaceTranscriptFiltersMachineMessagesAndUpdatesSessionMetadata() throws {

@@ -202,6 +202,7 @@ export interface ModelsResponse {
 
 export interface SessionActionRequest {
   action: "message" | "soft_interrupt" | "cancel" | "set_model" | "set_reasoning_effort" | "compact" | "clear" | "rename" | "handoff";
+  client_op_id?: string;
   content?: string;
   model?: string;
   effort?: string;
@@ -215,6 +216,8 @@ export interface SessionActionResponse {
   action: string;
   delivery: string;
   detail?: string | null;
+  deduplicated?: boolean;
+  client_op_id?: string | null;
 }
 
 export interface SessionsResponse {
@@ -526,7 +529,7 @@ export const api = {
   },
   sessionAction: (sessionId: string, body: SessionActionRequest): Promise<SessionActionResponse> => {
     if (MOCKS_ENABLED) {
-      return Promise.resolve({ ok: true, session_id: sessionId, action: body.action, delivery: "mock" });
+      return Promise.resolve({ ok: true, session_id: sessionId, action: body.action, delivery: "mock", deduplicated: false, client_op_id: body.client_op_id ?? null });
     }
     return fetchJson<SessionActionResponse>(`/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: "POST",
