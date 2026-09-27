@@ -29,6 +29,31 @@ function CodeBlock({ language, code }: CodeBlockProps) {
   );
 }
 
+function PlanCard({ markdown }: { markdown: string }) {
+  const [copied, setCopied] = useState(false);
+  const heading = markdown.match(/^\s*#{1,3}\s+(.+?)\s*#*\s*$/m);
+  const title = heading?.[1]?.trim() || "Plan";
+  const body = heading ? markdown.replace(heading[0], "").trim() : markdown.trim();
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(markdown);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return <section className="chat-plan-card" aria-label="Plan">
+    <header className="chat-plan-head">
+      <span className="chat-plan-icon" aria-hidden="true">⛭</span>
+      <strong>{title}</strong>
+      <span className="chat-plan-badge">plan-only</span>
+      <button type="button" onClick={() => void copy()} aria-label="Copy plan markdown">{copied ? "Copied" : "Copy"}</button>
+    </header>
+    {body ? <div className="chat-plan-body"><ChatMarkdown content={body} /></div> : null}
+  </section>;
+}
+
 function InlineMarkdown({ text }: { text: string }) {
   const pattern = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*\n]+\*|_[^_\n]+_|\[[^\]]+\]\([^\s)]+(?:\s+"[^"]*")?\))/g;
   const parts = text.split(pattern).filter(Boolean);
@@ -121,7 +146,7 @@ function splitTableRow(line: string): string[] {
 }
 
 function MarkdownBlock({ block }: { block: MarkdownBlockData }) {
-  if (block.type === "code") return <CodeBlock language={block.language} code={block.text} />;
+  if (block.type === "code") return block.language.toLowerCase() === "plan" ? <PlanCard markdown={block.text} /> : <CodeBlock language={block.language} code={block.text} />;
   if (block.type === "heading") {
     const text = <InlineMarkdown text={block.text} />;
     if (block.level <= 2) return <h2>{text}</h2>;

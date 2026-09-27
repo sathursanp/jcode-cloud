@@ -315,19 +315,29 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
     try {
       const window = await api.sessionMessages(sessionId, { limit: DEFAULT_MESSAGE_WINDOW, signal: controller.signal });
       if (!mountedRef.current || sessionIdRef.current !== sessionId || seq !== fetchSeqRef.current) return;
-      olderCursorRef.current = window.page.next_older;
+      let messages = window.messages;
+      let nextOlder = window.page.next_older;
+      const isUserPrompt = (item: TranscriptMessage) => item.role === "user" && !item.is_machine;
+      for (let pageIndex = 0; messages.length > 0 && !isUserPrompt(messages[0]) && pageIndex < DELTA_MAX_PAGES && nextOlder !== null; pageIndex += 1) {
+        const page = await api.sessionMessages(sessionId, { limit: DEFAULT_MESSAGE_WINDOW, before: nextOlder, signal: controller.signal });
+        if (!mountedRef.current || sessionIdRef.current !== sessionId || seq !== fetchSeqRef.current) return;
+        messages = prependOlderMessages(messages, page.messages);
+        nextOlder = page.page.next_older;
+        if (nextOlder === null) break;
+      }
+      olderCursorRef.current = nextOlder;
       newerCursorRef.current = window.page.next_newer ?? newerCursorRef.current;
       setState((current) => {
-        const merged = mergeWindowMessages(current.detail?.messages ?? [], window.messages);
-        const messages = reconcileLocalMessages(merged, current.isProcessing, true);
-        const tool = activeToolCall(messages);
+        const merged = mergeWindowMessages(current.detail?.messages ?? [], messages);
+        const reconciledMessages = reconcileLocalMessages(merged, current.isProcessing, true);
+        const tool = activeToolCall(reconciledMessages);
         return {
           ...current,
-          detail: detailFromWindow(window, current.detail, messages, metadataRef.current),
+          detail: detailFromWindow(window, current.detail, reconciledMessages, metadataRef.current),
           error: "",
           phase: tool ? `running ${tool.name}` : current.phase,
           isProcessing: current.isProcessing || window.messages.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(window.session.status) || Boolean(tool),
-          hasOlder: window.page.next_older !== null,
+          hasOlder: nextOlder !== null,
         };
       });
     } catch (reason) {
@@ -571,17 +581,33 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
           ? messages.map((item, index) => index === assistantIndex ? { ...item, tool_calls: nextCalls, ...(type === "tool_done" ? {} : { isStreaming: true }) } : item)
           : appendOrUpdateAssistant(messages, { tool_calls: nextCalls, ...(type === "tool_done" ? { isStreaming: false } : {}) });
         const runningTool = activeToolCall(nextMessages);
-        const isProcessing = type === "tool_done" ? Boolean(runningTool) : true;
         return {
           ...current,
-          phase: runningTool ? `running ${runningTool.name}` : isProcessing ? "thinking" : "idle",
-          isProcessing,
+          phase: runningTool ? `running ${runningTool.name}` : type === "tool_done" ? "sending context" : "thinking",
+          isProcessing: true,
           detail: { ...current.detail, messages: nextMessages },
         };
       });
       return;
     }
-    if (type === "message_end" || type === "done" || type === "interrupted") {
+    if (type === "message_end") {
+      setState((current) => {
+        const runningTool = activeToolCall(current.detail?.messages ?? []);
+        return {
+          ...current,
+          phase: runningTool ? `running ${runningTool.name}` : "sending context",
+          isProcessing: true,
+          detail: current.detail ? {
+            ...current.detail,
+            messages: current.detail.messages.map((item) => item.isStreaming && !runningTool ? { ...item, isStreaming: false } : item),
+          } : null,
+        };
+      });
+      void syncNewer();
+      return;
+    }
+    if (type === "done" || type === "interrupted") {
+      if (type === "done" && Number(message.id) === 1) return;
       setState((current) => ({
         ...current,
         phase: "idle",
@@ -601,12 +627,20 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
     }
     if (type === "status_detail" || type === "connection_phase") {
       const detail = eventText(message, "detail", "phase", "status");
+      const normalizedPhase: Record<string, string> = {
+        "sending request": "sending context",
+        authenticating: "refreshing auth",
+        connecting: "connecting",
+        "waiting for response": "waiting for response",
+        streaming: "streaming",
+      };
       setState((current) => {
         const tool = activeToolCall(current.detail?.messages ?? []);
+        const normalized = normalizedPhase[detail.toLowerCase()] ?? detail;
         return {
           ...current,
-          phase: tool ? `running ${tool.name}` : detail || current.phase,
-          isProcessing: Boolean(tool) || /thinking|stream|running/i.test(detail) || current.isProcessing,
+          phase: tool ? `running ${tool.name}` : type === "connection_phase" ? normalized || "sending context" : detail || current.phase,
+          isProcessing: type === "connection_phase" ? true : Boolean(tool) || /thinking|stream|running|sending|connect|auth|wait|retry|compact/i.test(detail) || current.isProcessing,
         };
       });
       return;
@@ -708,18 +742,26 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
 
   const runAction = useCallback(async (request: SessionActionRequest): Promise<SessionActionResponse | null> => {
     if (!sessionId) return null;
+    const queued = request.action === "soft_interrupt";
+    const userMessage: TranscriptMessage | null = request.action === "message" || queued
+      ? { id: makeId("local-user"), role: "user", content: request.content ?? "", timestamp: Date.now(), ...(queued ? { isQueued: true } : {}) }
+      : null;
+    const previous = stateRef.current;
+    if (userMessage) {
+      setState((current) => ({
+        ...current,
+        error: "",
+        phase: queued ? current.phase : "sending context",
+        isProcessing: true,
+        detail: current.detail ? { ...current.detail, messages: [...current.detail.messages, userMessage] } : current.detail,
+      }));
+    } else if (request.action === "compact") {
+      setState((current) => ({ ...current, error: "", isProcessing: true, phase: "sending context" }));
+    }
     try {
       const response = await api.sessionAction(sessionId, request);
-      if (request.action === "message" || request.action === "soft_interrupt") {
-        const queued = request.action === "soft_interrupt";
-        const userMessage: TranscriptMessage = { id: makeId("local-user"), role: "user", content: request.content ?? "", timestamp: Date.now(), ...(queued ? { isQueued: true } : {}) };
-        setState((current) => ({
-          ...current,
-          error: "",
-          phase: queued ? current.phase : "thinking",
-          isProcessing: true,
-          detail: current.detail ? { ...current.detail, messages: [...current.detail.messages, userMessage] } : current.detail,
-        }));
+      if (request.action === "compact") {
+        setState((current) => current.phase === "sending context" ? { ...current, isProcessing: previous.isProcessing, phase: previous.phase } : current);
       } else if (request.action === "set_model" || request.action === "set_reasoning_effort" || request.action === "rename") {
         setState((current) => current.detail ? {
           ...current,
@@ -739,7 +781,12 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       return response;
     } catch (reason) {
       const error = reason instanceof Error ? reason.message : "Unable to send session action";
-      setState((current) => ({ ...current, error }));
+      setState((current) => ({
+        ...current,
+        error,
+        ...(userMessage ? { isProcessing: previous.isProcessing, phase: previous.phase } : request.action === "compact" ? { isProcessing: previous.isProcessing, phase: previous.phase } : {}),
+        detail: userMessage && current.detail ? { ...current.detail, messages: current.detail.messages.filter((item) => item.id !== userMessage.id) } : current.detail,
+      }));
       throw reason;
     }
   }, [sessionId]);

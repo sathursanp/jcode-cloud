@@ -17,6 +17,7 @@ const SEARCH_DEBOUNCE_MS = 300;
 const SLASH_COMMANDS = [
   { command: "/model", description: "Choose a model" },
   { command: "/effort", description: "Set reasoning effort" },
+  { command: "/plan", description: "Create a plan-only response (no edits)" },
   { command: "/compact", description: "Compact this session" },
   { command: "/clear", description: "Clear the transcript" },
   { command: "/handoff", description: "Hand off to Discord" },
@@ -159,11 +160,19 @@ function formatDuration(seconds: number): string {
   return `${Math.floor(total / 3600)}:${String(Math.floor((total % 3600) / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 }
 
+type MachineActivityItem = {
+  id: string;
+  label: string;
+  detail: string;
+  silentGate?: boolean;
+};
+
 type TranscriptTurn = {
   id: string;
   userMessage?: TranscriptMessage;
   startUserMessage?: TranscriptMessage;
-  assistantMessages: TranscriptMessage[];
+  assistantMessages: Array<TranscriptMessage & { afterSilentGate?: boolean }>;
+  machineMessages: MachineActivityItem[];
 };
 
 function timestampMilliseconds(value: TranscriptMessage["timestamp"]): number | null {
@@ -172,39 +181,98 @@ function timestampMilliseconds(value: TranscriptMessage["timestamp"]): number | 
   return Number.isFinite(timestamp) ? timestamp : null;
 }
 
+function isMachineUserMessage(message: TranscriptMessage): boolean {
+  if (Boolean(message.is_machine) || message.display_role === "system" || message.display_role === "background_task") return true;
+  const cleaned = message.content.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "").trim();
+  if (!cleaned) return true;
+  const lower = cleaned.toLowerCase();
+  if (lower.startsWith("you have ") && lower.includes(" incomplete todo") && lower.endsWith("update the todo tool.")) return true;
+  return [
+    "[auto]", "[automated ", "[recovered", "[scheduled task]", "[attached image associated with the preceding tool result:",
+    "🐝 **swarm await finished**", "**background task**", "**background task started**", "**background task progress**", "**background task stalled**",
+    "⚠ file activity:", "dm from ", "broadcast from ", "task assigned to you by coordinator:", "plan updated", "plan approved by coordinator:",
+    "plan attached to this session", "your alignment score is not high enough.", "understand the user's intent better.",
+    "your understanding of the user's intent is not high enough.", "improve the goal's feedback loop.", "your feedback loop is not closed.",
+    "your hill-climbability is not high enough.", "before you treat this turn as finished, double-check the weak points",
+  ].some((prefix) => lower.startsWith(prefix));
+}
+
+function summarizeMachineMessage(content: string): { label: string; preview: string; silentGate: boolean } {
+  const trimmed = content.trim();
+  const firstLine = trimmed.split("\n", 1)[0].trim();
+  if (/^🐝\s*\*\*swarm await finished\*\*/i.test(trimmed)) {
+    return { label: "swarm await", preview: trimmed.split("\n").slice(1).find((line) => line.trim())?.trim() ?? "", silentGate: false };
+  }
+  if (/^you have \d+ incomplete todo/i.test(trimmed)) return { label: "auto-poke", preview: trimmed, silentGate: false };
+  if (/^\[auto\]\s*quality checks passed/i.test(trimmed)) return { label: "quality gate", preview: "Quality checks passed · final response", silentGate: false };
+  if (/^\[(?:auto|automated\b)[^\]]*\]/i.test(trimmed) && /do not reply/i.test(trimmed)) {
+    const afterPrefix = trimmed.replace(/^\[(?:auto|automated\b)[^\]]*\]\s*/i, "");
+    const sentence = afterPrefix.match(/^[\s\S]*?[.!?](?:\s|$)/)?.[0]?.trim() ?? afterPrefix.split("\n", 1)[0].trim();
+    return { label: "context check", preview: sentence, silentGate: true };
+  }
+  if (/^\*\*background task/i.test(trimmed)) return { label: "background task", preview: firstLine.replace(/^\*+|\*+$/g, ""), silentGate: false };
+  if (/^dm from /i.test(trimmed)) return { label: "swarm dm", preview: firstLine, silentGate: false };
+  if (/^⚠ file activity:/i.test(trimmed)) return { label: "file activity", preview: firstLine, silentGate: false };
+  if (/^you are entering planning mode\./i.test(trimmed)) return { label: "context", preview: "planning mode instructions sent to server", silentGate: false };
+  return { label: "context", preview: firstLine.slice(0, 90), silentGate: /\bdo not reply\b/i.test(content) };
+}
+
+function buildPlanPrompt(goal?: string): string {
+  const trimmed = goal?.trim() ?? "";
+  const goalLine = trimmed
+    ? `Goal: ${trimmed}\n\n`
+    : "Goal: produce a plan for the task or request currently in focus in this session. If the goal is ambiguous, infer the most useful interpretation from the recent conversation and repo state, and state your assumption.\n\n";
+  return (
+    "You are entering planning mode.\n\n" +
+    goalLine +
+    "Your job is to produce a clear, concrete, actionable plan. Do NOT implement anything yet: do not edit files, write patches, or change git state. You may freely read, search, run read-only commands, and analyze the codebase so the plan is grounded in how things actually work.\n\n" +
+    "When the plan is ready, present it directly in your reply inside a fenced code block whose language is `plan` (```plan ... ```). The UI renders that block as a dedicated plan card. Structure the plan inside the block with these sections: a top-level `# <short plan title>` heading, then Goal, Scope / affected areas, Approach (concrete ordered steps), Validation (how each part will be verified), and Open questions / decisions.\n\n" +
+    "Keep it tight and high-signal. Avoid speculative rewrites and busywork. After presenting the plan card, stop and wait for the user. Do not start implementing.\n\n" +
+    "Only once the user approves, use the `todo` tool to turn the plan into an executable todo list and then begin the work."
+  );
+}
+
+function parsePlanPrompt(content: string): { commandLabel: string; contextPrompt: string } | null {
+  if (!content.trimStart().startsWith("You are entering planning mode.") || !content.includes("```plan")) return null;
+  const goal = content.match(/^Goal:\s*(.+)$/m)?.[1] ?? "";
+  const commandLabel = goal.startsWith("produce a plan for the task or request currently in focus") ? "/plan" : `/plan ${goal.trim()}`;
+  return { commandLabel, contextPrompt: content };
+}
+
 function groupTranscriptTurns(messages: TranscriptMessage[]): TranscriptTurn[] {
-  const toolCallTimestamps = messages.flatMap((message) => message.role === "assistant" && message.tool_calls?.length
-    ? [timestampMilliseconds(message.timestamp)].filter((timestamp): timestamp is number => timestamp !== null)
-    : []);
   const turns: TranscriptTurn[] = [];
   let current: TranscriptTurn | undefined;
-  let previousUserContent: string | undefined;
+  let afterSilentGate = false;
   for (const message of messages) {
     if (message.role === "system") continue;
     if (message.role === "user") {
-      const timestamp = timestampMilliseconds(message.timestamp);
-      // The hook constructs optimistic users, so fold known machine echoes at render time.
-      const machine = /^(?:\[auto\]|\[recovered)/i.test(message.content)
-        || message.content.includes("<system-reminder>")
-        || message.content === previousUserContent
-        || (timestamp !== null && toolCallTimestamps.some((toolTimestamp) => Math.abs(timestamp - toolTimestamp) <= 1000));
-      previousUserContent = message.content;
-      if (!machine) {
-        current = { id: message.id, userMessage: message, startUserMessage: message, assistantMessages: [] };
+      if (!isMachineUserMessage(message)) {
+        const plan = parsePlanPrompt(message.content);
+        current = {
+          id: message.id,
+          userMessage: plan ? { ...message, content: plan.commandLabel } : message,
+          startUserMessage: message,
+          assistantMessages: [],
+          machineMessages: plan ? [{ id: `${message.id}-plan-ctx`, label: "context", detail: plan.contextPrompt }] : [],
+        };
         turns.push(current);
-      } else if (!current) {
-        current = { id: message.id, startUserMessage: message, assistantMessages: [] };
-        turns.push(current);
+        afterSilentGate = false;
       } else {
-        current.startUserMessage ??= message;
+        if (!current) {
+          current = { id: message.id, startUserMessage: message, assistantMessages: [], machineMessages: [] };
+          turns.push(current);
+        }
+        const summary = summarizeMachineMessage(message.content);
+        current.machineMessages.push({ id: message.id, label: summary.label, detail: message.content, silentGate: summary.silentGate });
+        afterSilentGate = summary.silentGate;
       }
       continue;
     }
     if (!current) {
-      current = { id: message.id, assistantMessages: [] };
+      current = { id: message.id, assistantMessages: [], machineMessages: [] };
       turns.push(current);
     }
-    current.assistantMessages.push(message);
+    current.assistantMessages.push({ ...message, afterSilentGate });
   }
   return turns;
 }
@@ -680,6 +748,18 @@ export function ChatWorkspace() {
         setDraft("");
         return;
       }
+      if (command === "/plan") {
+        try {
+          await chat.sendMessage(buildPlanPrompt(argument));
+          pinnedRef.current = true;
+          setDraft("");
+          clearAttachments();
+          setInlineFileStatus("");
+          setAttachmentError("");
+          if (textareaRef.current) textareaRef.current.style.height = "auto";
+        } catch { /* The hook exposes delivery errors. */ }
+        return;
+      }
       if (command === "/compact" || command === "/clear" || command === "/handoff") {
         try {
           const response = await chat.runAction({ action: command.slice(1) as "compact" | "clear" | "handoff" });
@@ -725,7 +805,7 @@ export function ChatWorkspace() {
       const complete = SLASH_COMMANDS.some((item) => item.command === command);
       if (!complete || draft.trim() === command) {
         event.preventDefault();
-        if (draft.trim() === command && ["/effort", "/compact", "/clear", "/handoff", "/new", "/rename"].includes(command)) void submit();
+        if (draft.trim() === command && ["/plan", "/effort", "/compact", "/clear", "/handoff", "/new", "/rename"].includes(command)) void submit();
         else {
           setDraft(`${slashSuggestions[slashIndex]?.command ?? slashSuggestions[0].command} `);
           setSlashIndex(0);
@@ -742,6 +822,7 @@ export function ChatWorkspace() {
   const parentName = parentId ? sessions.find((item) => item.id === parentId)?.short_name || shortSessionName(parentId) : "";
   const isOffline = chat.connection === "offline" || chat.phase === "offline";
   const phaseLabel = isOffline ? "offline" : chat.isProcessing ? chat.phase.startsWith("running ") ? chat.phase : chat.phase === "thinking" ? "thinking" : "streaming" : "idle";
+  const showDescriptivePhase = /^(?:running .+|sending context|waiting for response|connecting|refreshing auth|compacting|retrying .+)$/i.test(chat.phase);
 
   return (
     <div className={`chat-workspace ${inspectorOpen ? "" : "inspector-collapsed"} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
@@ -789,7 +870,7 @@ export function ChatWorkspace() {
                 <input ref={renameRef} value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)} aria-label="Session title" />
                 <button type="submit">Save</button><button type="button" onClick={() => setRenameOpen(false)}>Cancel</button>
               </form> : <div className="chat-title-row"><h2>{title}</h2><button type="button" className="chat-icon-button" aria-label="Rename session" onClick={() => setRenameOpen(true)}>✎</button></div>}
-              <div className="chat-header-meta"><span className={`turn-phase ${isOffline ? "offline" : chat.isProcessing ? "busy" : ""}`}>{chat.isProcessing && !isOffline ? <WorkingBubbles label={chat.phase.startsWith("running ") ? `Working · ${chat.phase}` : undefined} elapsed={elapsedLabel} /> : <><i />{phaseLabel}</>}</span><span className={`chat-connection-state ${chat.connection}`}>{chat.connection === "connected" ? "live" : chat.connection}</span><span className="chat-path" title={session.working_dir}>{session.working_dir}</span></div>
+              <div className="chat-header-meta"><span className={`turn-phase ${isOffline ? "offline" : chat.isProcessing ? "busy" : ""}`}>{chat.isProcessing && !isOffline ? <WorkingBubbles label={showDescriptivePhase ? `Working · ${chat.phase}` : undefined} elapsed={elapsedLabel} /> : <><i />{phaseLabel}</>}</span><span className={`chat-connection-state ${chat.connection}`}>{chat.connection === "connected" ? "live" : chat.connection}</span><span className="chat-path" title={session.working_dir}>{session.working_dir}</span></div>
             </div>
             <div className="chat-header-controls">
               <span className="chat-token-count" title="Cumulative session tokens">{formatCompact(chat.tokenTotals.input)} in <i>/</i> {formatCompact(chat.tokenTotals.output)} out</span>
@@ -880,13 +961,16 @@ export function ChatWorkspace() {
 function TurnBlock({ turn, isLastTurn, isProcessing, completedDurationSeconds, onCancelQueued, onOpenWorker }: { turn: TranscriptTurn; isLastTurn: boolean; isProcessing: boolean; completedDurationSeconds?: number; onCancelQueued: (id: string) => void; onOpenWorker: (id: string) => void }) {
   const [activityOpen, setActivityOpen] = useState(false);
   const isWorking = turn.assistantMessages.some((message) => message.isStreaming) || (isProcessing && isLastTurn);
+  const nonEmptyAssistantMessages = turn.assistantMessages.filter((message) => message.content.trim());
+  const answerMessage = [...nonEmptyAssistantMessages].reverse().find((message) => !message.afterSilentGate) ?? nonEmptyAssistantMessages.at(-1);
+  const intermediateAssistantMessages = nonEmptyAssistantMessages.filter((message) => message !== answerMessage);
   const hasAssistantContent = turn.assistantMessages.some((message) => message.content.trim() || message.reasoning?.trim() || message.tool_calls?.length);
   const userMessage = turn.userMessage;
-  const hasActivityLine = Boolean(userMessage) || isWorking || hasAssistantContent;
+  const hasActivityLine = Boolean(userMessage) || isWorking || hasAssistantContent || turn.machineMessages.length > 0;
   const timestamp = userMessage ? timeLabel(userMessage.timestamp) : "";
   const durationSeconds = !isWorking ? completedDurationSeconds ?? turnTimestampDuration(turn) : undefined;
-  const expanded = activityOpen && hasAssistantContent;
-  const answer = turn.assistantMessages.map((message) => message.content.trim()).filter(Boolean).join("\n\n");
+  const expanded = activityOpen && (hasAssistantContent || turn.machineMessages.length > 0);
+  const answer = answerMessage?.content.trim() ?? "";
   if (!userMessage && !hasActivityLine) return null;
   return <div className="turn-block">
     {userMessage ? <article className="user-turn">
@@ -900,6 +984,8 @@ function TurnBlock({ turn, isLastTurn, isProcessing, completedDurationSeconds, o
       </button>
       {!isWorking && answer ? <ChatMarkdown content={answer} /> : null}
       {expanded ? <div className="turn-activity">
+        {turn.machineMessages.map((item) => <MachineContextPill key={item.id} item={item} />)}
+        {intermediateAssistantMessages.map((message) => <MachineContextPill key={`${message.id}-note`} item={{ id: `${message.id}-note`, label: "assistant note", detail: message.content }} />)}
         {turn.assistantMessages.map((message) => message.reasoning ? <ThoughtPill key={`${message.id}-thought`} reasoning={message.reasoning} streaming={Boolean(message.isStreaming)} /> : null)}
         {turn.assistantMessages.flatMap((message) => (message.tool_calls ?? []).map((call) => <ToolCallPill key={`${message.id}-${call.id}`} call={call} onOpenWorker={onOpenWorker} />))}
       </div> : null}
@@ -920,6 +1006,18 @@ function ThoughtPill({ reasoning, streaming }: { reasoning: string; streaming: b
   return <div className={`thought-group ${open ? "expanded" : ""}`}>
     <button type="button" className="thought-pill" onClick={() => setOpen((value) => !value)} aria-expanded={open}><span className={`thought-chevron ${open ? "open" : ""}`}>▸</span>{streaming ? <span className="thinking-dot" aria-hidden="true" /> : null}<strong>{streaming ? "Thinking…" : "Thought"}</strong><span className="thought-preview">{preview}{reasoning.split("\n").length > 1 ? ` · ${reasoning.split("\n").length} lines` : ""}</span></button>
     {open ? <pre className="thought-content">{reasoning}</pre> : null}
+  </div>;
+}
+
+function MachineContextPill({ item }: { item: MachineActivityItem }) {
+  const [open, setOpen] = useState(false);
+  const { preview } = summarizeMachineMessage(item.detail);
+  return <div className={`thought-group ${open ? "expanded" : ""}`}>
+    <button type="button" className="thought-pill" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+      <span className={`thought-chevron ${open ? "open" : ""}`} aria-hidden="true">▸</span>
+      <strong>{item.label}</strong><span className="thought-preview">{preview}</span>
+    </button>
+    {open ? <pre className="thought-content">{item.detail}</pre> : null}
   </div>;
 }
 

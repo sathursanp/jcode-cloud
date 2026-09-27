@@ -554,6 +554,16 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .chat-code-head button { padding: 3px 6px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--cyan); font: inherit; text-transform: none; }
 .chat-code-block pre { max-height: 480px; margin: 0; padding: 12px; overflow: auto; color: #cde2ed; font: 10px/1.65 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .chat-code-block code { font: inherit; }
+.chat-plan-card { max-width: 100%; margin: 12px 0; overflow: hidden; border: 1px solid rgba(59, 169, 240, .3); border-radius: 11px; background: linear-gradient(150deg, rgba(14, 34, 48, .96), rgba(7, 15, 23, .98)); box-shadow: 0 8px 24px rgba(0, 0, 0, .15); }
+.chat-plan-head { display: flex; min-width: 0; align-items: center; gap: 9px; padding: 9px 11px; border-bottom: 1px solid rgba(59, 169, 240, .18); background: rgba(59, 169, 240, .055); }
+.chat-plan-icon { display: grid; width: 24px; height: 24px; flex: 0 0 auto; place-items: center; border: 1px solid rgba(110, 199, 255, .3); border-radius: 7px; background: rgba(59, 169, 240, .1); color: var(--cyan); font-size: 14px; }
+.chat-plan-head > strong { min-width: 0; overflow: hidden; color: var(--text); font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.chat-plan-badge { flex: 0 0 auto; margin-left: auto; padding: 3px 6px; border: 1px solid rgba(59, 169, 240, .23); border-radius: 99px; background: rgba(59, 169, 240, .07); color: var(--mint); font: 8px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .05em; text-transform: uppercase; }
+.chat-plan-head button { flex: 0 0 auto; padding: 4px 7px; border: 1px solid rgba(131, 163, 184, .2); border-radius: 6px; background: rgba(6, 15, 22, .55); color: var(--cyan); font: 9px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.chat-plan-head button:hover { border-color: var(--mint); color: var(--text); }
+.chat-plan-body { padding: 12px 15px 14px; }
+.chat-plan-body > .chat-markdown { max-width: none; font-size: 12px; }
+.chat-plan-body > .chat-markdown h2, .chat-plan-body > .chat-markdown h3, .chat-plan-body > .chat-markdown h4 { margin-top: 15px; }
 .chat-table-wrap { max-width: 100%; margin: 12px 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
 .chat-markdown table { width: 100%; border-collapse: collapse; font-size: 11px; }
 .chat-markdown th, .chat-markdown td { padding: 7px 9px; border-bottom: 1px solid rgba(131, 163, 184, .12); text-align: left; }

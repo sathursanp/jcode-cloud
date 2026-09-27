@@ -96,6 +96,8 @@ export interface TranscriptMessage {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  display_role?: string | null;
+  is_machine?: boolean | null;
   timestamp?: number | string | null;
   input_tokens?: number;
   reasoning?: string;
