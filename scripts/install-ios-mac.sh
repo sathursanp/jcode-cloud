@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+if [[ -d "/Applications/Xcode.app/Contents/Developer" ]]; then
+  export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SIMULATOR=0
 DEVICE_UDID=""
-TEAM_ID="TAS6ARKDN7"
+TEAM_ID="Z5BL39KX84"
 DERIVED_DATA="${TMPDIR:-/tmp}/jcode-cloud-ios-derived-${UID:-$(id -u)}"
 
 usage() {
@@ -14,7 +19,7 @@ Usage: ./scripts/install-ios-mac.sh [--simulator] [--device UDID] [--team TEAM_I
 Default: build and install on a connected iPhone.
 --simulator  Build and launch on an already booted iOS Simulator.
 --device     Choose a connected iPhone by UDID instead of auto-discovery.
---team       Override the Xcode signing team (default: TAS6ARKDN7).
+--team       Override the Xcode signing team (default: Z5BL39KX84).
 EOF
 }
 
@@ -107,7 +112,7 @@ if ((SIMULATOR)); then
 else
   if [[ -z "$DEVICE_UDID" ]]; then
     DEVICE_UDID="$(xcrun devicectl list devices 2>&1 | awk '
-      tolower($0) ~ /iphone/ && tolower($0) ~ /connected/ {
+      tolower($0) ~ /iphone/ && (tolower($0) ~ /connected/ || tolower($0) ~ /(^|[[:space:]])available([[:space:]]|$)/) {
         for (i = 1; i <= NF; i++) {
           value = $i
           gsub(/[()]/, "", value)
@@ -127,12 +132,15 @@ else
   fi
   echo "== Build for iPhone $DEVICE_UDID =="
   xcodebuild -quiet -project "$PROJECT" -scheme JCodeMobile -configuration Debug \
-    -destination "platform=iOS,id=$DEVICE_UDID" -allowProvisioningUpdates \
+    -destination "generic/platform=iOS" -allowProvisioningUpdates \
     -derivedDataPath "$DERIVED_DATA" CODE_SIGN_STYLE=Automatic \
     DEVELOPMENT_TEAM="$TEAM_ID" build
   APP_PATH="$DERIVED_DATA/Build/Products/Debug-iphoneos/JCodeMobile.app"
   echo "== Install on iPhone =="
   xcrun devicectl device install app --device "$DEVICE_UDID" "$APP_PATH"
+  echo "== Launch on iPhone =="
+  xcrun devicectl device process launch --device "$DEVICE_UDID" "$APP_BUNDLE_ID" || \
+    echo "App installed, but launch was unavailable. Check that the iPhone is awake and connected."
 fi
 
 echo "Done."

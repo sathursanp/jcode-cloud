@@ -143,7 +143,7 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
 @Test func decodesBrainAndFlexibleGraphPayloads() throws {
     let page = try decode(
         CloudBrainPage.self,
-        #"{"path":"Docs/test.md","mtime":12,"revision":"r1","tags":["ios"],"title":"Test","content":"# Test"}"#
+        ##"{"path":"Docs/test.md","mtime":12,"revision":"r1","tags":["ios"],"title":"Test","content":"# Test"}"##
     )
     #expect(page.id == "Docs/test.md")
     #expect(page.content == "# Test")
