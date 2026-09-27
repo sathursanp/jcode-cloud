@@ -49,9 +49,7 @@ extension AppModel {
         activeServer = credential
         parentSessionID = token.sessionId
         connect(to: credential, sessionID: token.sessionId)
-        await refreshDashboard()
-        await refreshSessionMeta()
-        await refreshModels()
+        await bootstrapFromBackend()
     }
 
     func refreshDashboard(query: String? = nil) async {
@@ -59,7 +57,7 @@ extension AppModel {
         do {
             cloudState.usage = try await client.fetchUsage(refresh: false)
             cloudState.tokens = try await client.fetchTokens(refresh: false)
-            cloudState.cloudSessions = try await client.fetchSessions(limit: 20, query: query).sessions
+            cloudState.cloudSessions = try await client.fetchSessions(limit: 10, query: query).sessions
             cloudState.errorMessage = nil
         } catch {
             cloudState.errorMessage = error.localizedDescription
@@ -94,7 +92,7 @@ extension AppModel {
         guard let client = cloudClient else { return }
         do {
             cloudState.cloudSessions = try await client.fetchSessions(
-                limit: 20,
+                limit: 10,
                 query: query.isEmpty ? nil : query
             ).sessions
         } catch {
@@ -105,9 +103,11 @@ extension AppModel {
     func openSession(_ summary: CloudSessionSummary) {
         guard let activeServer else { return }
         selectedTab = .chat
-        parentSessionID = summary.id
-        connect(to: activeServer, sessionID: summary.id)
+        rememberSession(summary.id)
+        connect(to: activeServer, sessionID: summary.id, workingDir: summary.workingDir)
+        Task { await hydrateSession(sessionID: summary.id, summary: summary) }
     }
+
 }
 
 enum AppModelError: LocalizedError {

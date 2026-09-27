@@ -6,7 +6,13 @@ import Foundation
 /// snake_case tags). Only the requests the iOS app uses are modeled; the server
 /// ignores fields it does not expect.
 public enum Request: Equatable, Sendable {
-    case subscribe(id: UInt64, targetSessionID: String?)
+    case subscribe(
+        id: UInt64,
+        workingDir: String = "/home/ubuntu",
+        targetSessionID: String? = nil,
+        allowSessionTakeover: Bool = false,
+        crashOnDisconnect: Bool = false
+    )
     case message(id: UInt64, content: String)
     case cancel(id: UInt64)
     case softInterrupt(id: UInt64, content: String, urgent: Bool)
@@ -22,7 +28,7 @@ public enum Request: Equatable, Sendable {
 
     public var id: UInt64 {
         switch self {
-        case let .subscribe(id, _), let .message(id, _), let .cancel(id),
+        case let .subscribe(id, _, _, _, _), let .message(id, _), let .cancel(id),
             let .softInterrupt(id, _, _), let .cancelSoftInterrupts(id),
             let .ping(id), let .getHistory(id), let .resumeSession(id, _),
             let .setModel(id, _), let .setReasoningEffort(id, _), let .compact(id),
@@ -35,9 +41,12 @@ public enum Request: Equatable, Sendable {
     public func encodedLine() throws -> String {
         var object: [String: Any] = ["id": id]
         switch self {
-        case let .subscribe(_, targetSessionID):
+        case let .subscribe(_, workingDir, targetSessionID, allowSessionTakeover, crashOnDisconnect):
             object["type"] = "subscribe"
-            if let targetSessionID {
+            object["working_dir"] = workingDir.isEmpty ? "/home/ubuntu" : workingDir
+            object["allow_session_takeover"] = allowSessionTakeover
+            object["crash_on_disconnect"] = crashOnDisconnect
+            if let targetSessionID, !targetSessionID.isEmpty {
                 object["target_session_id"] = targetSessionID
             }
         case let .message(_, content):

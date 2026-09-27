@@ -79,7 +79,7 @@ private func makeConnection(transport: FakeTransport) -> Connection {
 @Test func connectSubscribesAndSyncsHistory() async throws {
     let transport = FakeTransport()
     let connection = makeConnection(transport: transport)
-    let stream = await connection.start()
+    let stream = await connection.start(resumeSessionID: "sess_abc", workingDir: "/workspace")
 
     var iterator = stream.makeAsyncIterator()
     // connecting -> connected
@@ -94,7 +94,12 @@ private func makeConnection(transport: FakeTransport) -> Connection {
         try await Task.sleep(nanoseconds: 10_000_000)
     }
     #expect(sent.count == 2)
-    #expect(sent[0].contains("\"type\":\"subscribe\""))
+    let subscribe = try JSONSerialization.jsonObject(with: Data(sent[0].utf8)) as? [String: Any]
+    #expect(subscribe?["type"] as? String == "subscribe")
+    #expect(subscribe?["working_dir"] as? String == "/workspace")
+    #expect(subscribe?["target_session_id"] as? String == "sess_abc")
+    #expect(subscribe?["allow_session_takeover"] as? Bool == false)
+    #expect(subscribe?["crash_on_disconnect"] as? Bool == false)
     #expect(sent[1].contains("\"type\":\"get_history\""))
 
     await connection.stop()

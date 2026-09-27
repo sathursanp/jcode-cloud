@@ -89,13 +89,15 @@ public struct CloudAPIClient: Sendable {
         content: String? = nil,
         model: String? = nil,
         effort: String? = nil,
-        urgent: Bool? = nil
+        urgent: Bool? = nil,
+        clientOpId: String? = nil
     ) async throws -> CloudSessionActionResponse {
         var body: [String: Any] = ["action": action]
         if let content { body["content"] = content }
         if let model { body["model"] = model }
         if let effort { body["effort"] = effort }
         if let urgent { body["urgent"] = urgent }
+        if let clientOpId { body["client_op_id"] = clientOpId }
         return try await send(["sessions", sessionID, "messages"], method: "POST", body: body)
     }
 

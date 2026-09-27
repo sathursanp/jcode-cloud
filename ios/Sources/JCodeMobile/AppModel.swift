@@ -5,7 +5,9 @@ import Observation
 @MainActor
 @Observable
 final class AppModel {
-    var selectedTab: AppTab = .chat
+    static let activeSessionDefaultsKey = "jcode.active.session.id"
+
+    var selectedTab: AppTab = .dashboard
     var session = SessionState()
     var servers: [ServerCredential]
     var activeServer: ServerCredential?
@@ -24,14 +26,15 @@ final class AppModel {
         self.store = store
         servers = store.loadAll()
         activeServer = servers.last
+        parentSessionID = UserDefaults.standard.string(forKey: Self.activeSessionDefaultsKey)
     }
 
     var isConnected: Bool { session.phase == .connected }
 }
 
 enum AppTab: String, CaseIterable, Identifiable {
-    case chat
     case dashboard
+    case chat
     case brain
     case graphs
 

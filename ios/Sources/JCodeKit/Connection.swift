@@ -57,6 +57,7 @@ public actor Connection {
     private var runTask: Task<Void, Never>?
     private var continuation: AsyncStream<ConnectionOutput>.Continuation?
     private var targetSessionID: String?
+    private var workingDir = "/home/ubuntu"
     private var stopped = false
     /// Set when the server announced a reload; the next reconnect attempt
     /// skips backoff because the drop is expected and the server returns fast.
@@ -77,8 +78,12 @@ public actor Connection {
 
     /// Starts the connection loop. The returned stream yields phase changes
     /// and decoded events until `stop()` is called or the stream is cancelled.
-    public func start(resumeSessionID: String? = nil) -> AsyncStream<ConnectionOutput> {
+    public func start(
+        resumeSessionID: String? = nil,
+        workingDir: String = "/home/ubuntu"
+    ) -> AsyncStream<ConnectionOutput> {
         targetSessionID = resumeSessionID
+        self.workingDir = workingDir.isEmpty ? "/home/ubuntu" : workingDir
         stopped = false
         expectServerReload = false
         closeRequestedReason = nil
@@ -175,7 +180,8 @@ public actor Connection {
 
     private func subscribeAndSync() async throws {
         let sessionID = targetSessionID
-        try await send { .subscribe(id: $0, targetSessionID: sessionID) }
+        let workingDir = self.workingDir
+        try await send { .subscribe(id: $0, workingDir: workingDir, targetSessionID: sessionID) }
         try await send { .getHistory(id: $0) }
     }
 

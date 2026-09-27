@@ -50,9 +50,33 @@ private func encodedObject(_ request: Request) throws -> [String: Any] {
     let object = try encodedObject(.subscribe(id: 1, targetSessionID: "sess_abc"))
     #expect(object["type"] as? String == "subscribe")
     #expect(object["target_session_id"] as? String == "sess_abc")
+    #expect(object["working_dir"] as? String == "/home/ubuntu")
+    #expect(object["allow_session_takeover"] as? Bool == false)
+    #expect(object["crash_on_disconnect"] as? Bool == false)
 
     let bare = try encodedObject(.subscribe(id: 2, targetSessionID: nil))
     #expect(bare["target_session_id"] == nil)
+    #expect(bare["working_dir"] as? String == "/home/ubuntu")
+}
+
+@Test func encodesSubscribeWorkingDirectoryAndLifecycleFlags() throws {
+    let object = try encodedObject(
+        .subscribe(
+            id: 3,
+            workingDir: "/workspace/project",
+            targetSessionID: "session_123",
+            allowSessionTakeover: true,
+            crashOnDisconnect: true
+        )
+    )
+    #expect(object["working_dir"] as? String == "/workspace/project")
+    #expect(object["target_session_id"] as? String == "session_123")
+    #expect(object["allow_session_takeover"] as? Bool == true)
+    #expect(object["crash_on_disconnect"] as? Bool == true)
+
+    let empty = try encodedObject(.subscribe(id: 4, workingDir: "", targetSessionID: ""))
+    #expect(empty["working_dir"] as? String == "/home/ubuntu")
+    #expect(empty["target_session_id"] == nil)
 }
 
 @Test func encodesControlRequests() throws {

@@ -107,6 +107,36 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     #expect(CloudTokenCounts().cacheHitPercent == 0)
 }
 
+@Test func decodesProviderExtrasAndDailyTokenDetails() throws {
+    let usage = try decode(
+        CloudUsageResponse.self,
+        #"{"providers":[{"id":"deepseek","name":"DeepSeek","provider_name":"DeepSeek API","extra_info":[["Balance","$12.50"],["Last used","today"]],"windows":[]}]}"#
+    )
+    #expect(usage.providers.first?.providerName == "DeepSeek API")
+    #expect(usage.providers.first?.extraInfo == [["Balance", "$12.50"], ["Last used", "today"]])
+
+    let window = try decode(
+        CloudUsageWindow.self,
+        #"{"label":"week","percent_used":37.5,"percent_left":0}"#
+    )
+    #expect(window.remainingPercent == 62.5)
+    let reported = try decode(
+        CloudUsageWindow.self,
+        #"{"label":"day","percent_used":85,"percent_left":20}"#
+    )
+    #expect(reported.remainingPercent == 20)
+
+    let point = try decode(
+        CloudTokenSeriesPoint.self,
+        #"{"day":"2026-09-27","input":100,"output":25,"cache_read":40,"turns":3,"by_provider":[{"label":"OpenAI","input":90,"output":20,"turns":2}]}"#
+    )
+    #expect(point.inputPlusOutput == 125)
+    #expect(point.cacheHitPercent == 40)
+    #expect(point.uncachedInput == 60)
+    #expect(point.byProvider.first?.label == "OpenAI")
+    #expect(point.byProvider.first?.input == 90)
+}
+
 @Test func decodesSessionsMessagesMetadataAndModelPayloads() throws {
     let sessions = try decode(
         CloudSessionsResponse.self,
@@ -220,6 +250,78 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     #expect(state.reasoningEffort == "high")
     #expect(state.tokenInput == 80)
     #expect(state.tokenOutput == 12)
+}
+
+@Test func replaceTranscriptUsesStableIDsAndRunningSessionStatus() throws {
+    let response = try decode(
+        CloudSessionMessagesResponse.self,
+        #"{"session":{"id":"session_stable","status":"running","alive":true},"messages":[{"id":"rest-message-1","role":"assistant","content":"thinking","tool_calls":[{"id":"tool-1","name":"bash","input":"pwd","status":"running"}]}],"page":{}}"#
+    )
+    let first = SessionReducer.replaceTranscript(
+        in: SessionState(), with: response.messages, session: response.session
+    )
+    let second = SessionReducer.replaceTranscript(
+        in: SessionState(), with: response.messages, session: response.session
+    )
+    #expect(first.transcript.first?.id == second.transcript.first?.id)
+    #expect(first.isProcessing)
+}
+
+@Test func historyPreservesRicherRESTTranscriptAndFiltersMachineUserMessages() throws {
+    let rest = try decode(
+        CloudSessionMessagesResponse.self,
+        #"{"session":{"id":"session_abc","title":"REST title","provider":"zai","model":"glm-5.3-flash"},"messages":[{"id":"user-1","role":"user","content":"real prompt"},{"id":"assistant-1","role":"assistant","content":"answer","reasoning":"private reasoning","tool_calls":[{"id":"tool-1","name":"bash","input":"pwd","output":"/repo","status":"succeeded"}]},{"id":"user-2","role":"user","content":"follow-up"},{"id":"assistant-2","role":"assistant","content":"follow-up answer"}],"page":{},"token_totals":{"input":30,"output":4}}"#
+    )
+    let hydrated = SessionReducer.replaceTranscript(
+        in: SessionState(), with: rest.messages, session: rest.session, tokenTotals: rest.tokenTotals
+    )
+    let history = ServerEvent.HistoryPayload(
+        id: 5,
+        sessionID: "session_abc",
+        messages: [
+            HistoryMessage(role: "user", content: "real prompt"),
+            HistoryMessage(role: "user", content: "[auto] runtime context"),
+            HistoryMessage(role: "user", content: "<system-reminder>internal</system-reminder>"),
+            HistoryMessage(role: "assistant", content: "answer")
+        ],
+        providerName: "openai-oauth",
+        providerModel: "gpt-6-luna",
+        availableModels: ["gpt-6-luna"],
+        totalTokens: .init(input: 40, output: 8),
+        allSessions: ["session_abc", "session_other"],
+        serverVersion: "v0.88.0",
+        displayTitle: "WebSocket title",
+        reasoningEffort: "high"
+    )
+
+    let updated = SessionReducer.reduce(hydrated, .event(.history(history)))
+    #expect(updated.transcript == hydrated.transcript)
+    #expect(updated.transcript[1].reasoning == "private reasoning")
+    #expect(updated.transcript[1].toolCalls.first?.name == "bash")
+    #expect(updated.sessionID == "session_abc")
+    #expect(updated.sessionTitle == "WebSocket title")
+    #expect(updated.providerName == "openai-oauth")
+    #expect(updated.modelName == "gpt-6-luna")
+    #expect(updated.availableModels == ["gpt-6-luna"])
+    #expect(updated.allSessions == ["session_abc", "session_other"])
+    #expect(updated.serverVersion == "v0.88.0")
+    #expect(updated.reasoningEffort == "high")
+    #expect(updated.tokenInput == 40)
+    #expect(updated.tokenOutput == 8)
+
+    let unhydrated = SessionReducer.reduce(
+        SessionState(),
+        .event(.history(.init(
+            id: 6,
+            sessionID: "session_machine",
+            messages: [
+                HistoryMessage(role: "user", content: "visible question"),
+                HistoryMessage(role: "user", content: "🐝 **Swarm await finished** (1/1)"),
+                HistoryMessage(role: "user", content: "Broadcast from another session")
+            ]
+        )))
+    )
+    #expect(unhydrated.transcript.map(\.text) == ["visible question"])
 }
 
 @Test func gatewayAndOlderCredentialsKeepCloudDefaults() throws {

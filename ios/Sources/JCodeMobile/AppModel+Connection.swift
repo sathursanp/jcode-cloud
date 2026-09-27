@@ -26,6 +26,7 @@ extension AppModel {
         servers = store.loadAll()
         activeServer = credential
         connect(to: credential)
+        await bootstrapFromBackend()
     }
 
     func removeServer(_ credential: ServerCredential) {
@@ -37,31 +38,26 @@ extension AppModel {
         }
     }
 
-    func connect(to credential: ServerCredential, sessionID: String? = nil) {
+    func connect(
+        to credential: ServerCredential,
+        sessionID: String? = nil,
+        workingDir: String = "/home/ubuntu"
+    ) {
         session = SessionState()
-        parentSessionID = sessionID
+        rememberSession(sessionID)
         inspectingWorker = nil
         workerTranscript = []
-        open(credential, sessionID: sessionID)
+        open(credential, sessionID: sessionID, workingDir: workingDir)
     }
 
     func retryConnection() {
         guard let activeServer else { return }
-        open(activeServer, sessionID: parentSessionID ?? session.sessionID)
+        let sessionID = parentSessionID ?? session.sessionID
+        open(activeServer, sessionID: sessionID, workingDir: workingDirectory(for: sessionID))
     }
 
     func handleForeground() {
-        if activeServer != nil {
-            switch session.phase {
-            case .disconnected, .failed: retryConnection()
-            case .connecting, .connected, .reconnecting: break
-            }
-        }
-        Task {
-            await refreshDashboard()
-            await refreshSessionMeta()
-            await refreshModels()
-        }
+        Task { await bootstrapFromBackend() }
     }
 
     func disconnect() {
@@ -80,23 +76,48 @@ extension AppModel {
         send { .cancelSoftInterrupts(id: $0) }
     }
 
-    private func open(_ credential: ServerCredential, sessionID: String?) {
+    func open(
+        _ credential: ServerCredential,
+        sessionID: String?,
+        workingDir: String = "/home/ubuntu"
+    ) {
         pumpTask?.cancel()
         pumpTask = nil
         let previousConnection = connection
         connection = nil
         Task { await previousConnection?.stop() }
         activeServer = credential
+        if let sessionID { rememberSession(sessionID) }
         session = SessionReducer.reduce(session, .phase(.connecting))
         let socket = Connection(configuration: .init(gateway: credential.gateway, authToken: credential.token))
         connection = socket
         pumpTask = Task { [weak self] in
-            let stream = await socket.start(resumeSessionID: sessionID)
+            let stream = await socket.start(resumeSessionID: sessionID, workingDir: workingDir)
             for await output in stream {
                 guard let self else { return }
                 self.session = SessionReducer.reduce(self.session, output)
+                if self.parentSessionID == nil, let sessionID = self.session.sessionID {
+                    self.rememberSession(sessionID)
+                }
             }
         }
+    }
+
+    func rememberSession(_ sessionID: String?) {
+        parentSessionID = sessionID
+        if let sessionID, !sessionID.isEmpty {
+            UserDefaults.standard.set(sessionID, forKey: AppModel.activeSessionDefaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: AppModel.activeSessionDefaultsKey)
+        }
+    }
+
+    func workingDirectory(for sessionID: String?) -> String {
+        guard let sessionID,
+            let workingDir = cloudSessions.first(where: { $0.id == sessionID })?.workingDir,
+            !workingDir.isEmpty
+        else { return "/home/ubuntu" }
+        return workingDir
     }
 
     func send(_ build: @escaping @Sendable (UInt64) -> Request) {

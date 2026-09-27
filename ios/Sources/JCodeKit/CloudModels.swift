@@ -64,6 +64,10 @@ public struct CloudUsageWindow: Codable, Equatable, Sendable, Identifiable {
     public var resetsAt: String?
     public var resetIn: String?
 
+    public var remainingPercent: Double {
+        max(0, min(100, percentLeft > 0 || percentUsed == 0 ? percentLeft : 100 - percentUsed))
+    }
+
     private enum CodingKeys: String, CodingKey {
         case label, percentUsed = "percent_used", percentLeft = "percent_left"
         case resetsAt = "resets_at", resetIn = "reset_in"
@@ -82,24 +86,29 @@ public struct CloudUsageWindow: Codable, Equatable, Sendable, Identifiable {
 public struct CloudUsageProvider: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String
+    public var providerName: String
     public var kind: String
     public var source: String
     public var windows: [CloudUsageWindow]
+    public var extraInfo: [[String]]
     public var lastUsed: String?
     public var missing: Bool
     public var error: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, source, windows, lastUsed = "last_used", missing, error
+        case id, name, providerName = "provider_name", kind, source, windows
+        case extraInfo = "extra_info", lastUsed = "last_used", missing, error
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.value(String.self, forKey: .id, default: "")
         name = c.value(String.self, forKey: .name, default: "")
+        providerName = c.value(String.self, forKey: .providerName, default: "")
         kind = c.value(String.self, forKey: .kind, default: "")
         source = c.value(String.self, forKey: .source, default: "")
         windows = c.value([CloudUsageWindow].self, forKey: .windows, default: [])
+        extraInfo = c.value([[String]].self, forKey: .extraInfo, default: [])
         lastUsed = c.optional(String.self, forKey: .lastUsed)
         missing = c.value(Bool.self, forKey: .missing, default: false)
         error = c.optional(String.self, forKey: .error)
@@ -169,11 +178,17 @@ public struct CloudTokenSeriesPoint: Codable, Equatable, Sendable, Identifiable 
     public var input: Int
     public var output: Int
     public var cacheRead: Int
+    public var uncachedInput: Int
     public var total: Int
     public var turns: Int
+    public var byProvider: [CloudTokenProvider]
+
+    public var inputPlusOutput: Int { input + output }
+    public var cacheHitPercent: Double { input > 0 ? (Double(cacheRead) / Double(input)) * 100.0 : 0.0 }
 
     private enum CodingKeys: String, CodingKey {
-        case day, input, output, cacheRead = "cache_read", total, turns
+        case day, input, output, cacheRead = "cache_read", uncachedInput = "uncached_input"
+        case total, turns, byProvider = "by_provider"
     }
 
     public init(from decoder: Decoder) throws {
@@ -182,8 +197,10 @@ public struct CloudTokenSeriesPoint: Codable, Equatable, Sendable, Identifiable 
         input = c.value(Int.self, forKey: .input, default: 0)
         output = c.value(Int.self, forKey: .output, default: 0)
         cacheRead = c.value(Int.self, forKey: .cacheRead, default: 0)
+        uncachedInput = c.value(Int.self, forKey: .uncachedInput, default: max(0, input - cacheRead))
         total = c.value(Int.self, forKey: .total, default: 0)
         turns = c.value(Int.self, forKey: .turns, default: 0)
+        byProvider = c.value([CloudTokenProvider].self, forKey: .byProvider, default: [])
     }
 }
 

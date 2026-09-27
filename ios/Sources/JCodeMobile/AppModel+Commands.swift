@@ -15,8 +15,8 @@ extension AppModel {
     }
 
     func interrupt() {
-        if let worker = inspectingWorker {
-            Task { await performAction("cancel", sessionID: worker.id) }
+        if let targetSessionID = actionSessionID {
+            Task { await performAndHydrateAction("cancel", sessionID: targetSessionID) }
         } else {
             send { .cancel(id: $0) }
         }
@@ -24,31 +24,41 @@ extension AppModel {
 
     func switchSession(_ sessionID: String) {
         guard let activeServer else { return }
-        parentSessionID = sessionID
-        connect(to: activeServer, sessionID: sessionID)
-        Task { await refreshSessionMeta(sessionID: sessionID) }
+        let summary = cloudSessions.first(where: { $0.id == sessionID })
+        selectedTab = .chat
+        rememberSession(sessionID)
+        connect(to: activeServer, sessionID: sessionID, workingDir: summary?.workingDir ?? "/home/ubuntu")
+        Task { await hydrateSession(sessionID: sessionID, summary: summary) }
     }
 
     func setModel(_ model: String) {
-        if let worker = inspectingWorker { Task { await performAction("set_model", sessionID: worker.id, model: model) } }
+        if let targetSessionID = actionSessionID {
+            Task { await performAndHydrateAction("set_model", sessionID: targetSessionID, model: model) }
+        }
         else { send { .setModel(id: $0, model: model) } }
     }
 
     func setReasoningEffort(_ effort: String) {
-        if let worker = inspectingWorker { Task { await performAction("set_reasoning_effort", sessionID: worker.id, effort: effort) } }
+        if let targetSessionID = actionSessionID {
+            Task { await performAndHydrateAction("set_reasoning_effort", sessionID: targetSessionID, effort: effort) }
+        }
         else { send { .setReasoningEffort(id: $0, effort: effort) } }
     }
 
     func compactConversation() {
-        if let worker = inspectingWorker { Task { await performAction("compact", sessionID: worker.id) } }
+        if let targetSessionID = actionSessionID {
+            Task { await performAndHydrateAction("compact", sessionID: targetSessionID) }
+        }
         else { send { .compact(id: $0) } }
     }
 
     func renameSession(_ title: String) {
         let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let worker = inspectingWorker {
+        if let targetSessionID = actionSessionID {
             Task {
-                await performAction("rename", sessionID: worker.id, content: cleaned.isEmpty ? nil : cleaned)
+                await performAndHydrateAction(
+                    "rename", sessionID: targetSessionID, content: cleaned.isEmpty ? nil : cleaned
+                )
             }
         } else {
             send { .renameSession(id: $0, title: cleaned.isEmpty ? nil : cleaned) }
@@ -56,8 +66,14 @@ extension AppModel {
     }
 
     func clearConversation() {
-        session = SessionReducer.reduce(session, intent: .clearedConversation)
-        if let worker = inspectingWorker { Task { await performAction("clear", sessionID: worker.id) } }
+        if inspectingWorker == nil {
+            session = SessionReducer.reduce(session, intent: .clearedConversation)
+        } else {
+            workerTranscript = []
+        }
+        if let targetSessionID = actionSessionID {
+            Task { await performAndHydrateAction("clear", sessionID: targetSessionID) }
+        }
         else { send { .clear(id: $0) } }
     }
 
@@ -92,8 +108,24 @@ extension AppModel {
 
     func sendMessage(_ text: String) {
         guard !text.isEmpty else { return }
-        if let worker = inspectingWorker {
-            Task { await performAction("message", sessionID: worker.id, content: text) }
+        if let targetSessionID = actionSessionID {
+            let action = session.isProcessing ? "soft_interrupt" : "message"
+            if inspectingWorker == nil {
+                let intent: LocalIntent = session.isProcessing
+                    ? .userQueuedInterrupt(text)
+                    : .userSentMessage(text)
+                session = SessionReducer.reduce(session, intent: intent)
+            } else {
+                workerTranscript.append(TranscriptEntry(role: .user, text: text))
+            }
+            Task {
+                await performAndHydrateAction(
+                    action,
+                    sessionID: targetSessionID,
+                    content: text,
+                    urgent: false
+                )
+            }
         } else if session.isProcessing {
             session = SessionReducer.reduce(session, intent: .userQueuedInterrupt(text))
             send { .softInterrupt(id: $0, content: text, urgent: false) }
@@ -108,7 +140,8 @@ extension AppModel {
         sessionID: String,
         content: String? = nil,
         model: String? = nil,
-        effort: String? = nil
+        effort: String? = nil,
+        urgent: Bool? = nil
     ) async {
         guard let client = cloudClient else { return }
         do {
@@ -118,12 +151,36 @@ extension AppModel {
                 content: content,
                 model: model,
                 effort: effort,
-                urgent: nil
+                urgent: urgent,
+                clientOpId: UUID().uuidString
             )
             if !result.ok { cloudState.errorMessage = result.detail ?? "Action failed." }
         } catch {
             cloudState.errorMessage = error.localizedDescription
         }
+    }
+
+    private var actionSessionID: String? {
+        inspectingWorker?.id ?? parentSessionID ?? session.sessionID
+    }
+
+    private func performAndHydrateAction(
+        _ action: String,
+        sessionID: String,
+        content: String? = nil,
+        model: String? = nil,
+        effort: String? = nil,
+        urgent: Bool? = nil
+    ) async {
+        await performAction(
+            action,
+            sessionID: sessionID,
+            content: content,
+            model: model,
+            effort: effort,
+            urgent: urgent
+        )
+        await hydrateSession(sessionID: sessionID)
     }
 
     private func planPrompt(_ goal: String) -> String {

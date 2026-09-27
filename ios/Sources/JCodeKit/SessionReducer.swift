@@ -179,7 +179,8 @@ public enum SessionReducer {
         tokenTotals: CloudSessionTokenTotals? = nil
     ) -> SessionState {
         var state = state
-        state.transcript = messages.filter { !$0.isMachine }.map { message in
+        let visibleMessages = messages.filter { !$0.isMachine }
+        state.transcript = visibleMessages.map { message in
             let role: TranscriptEntry.Role
             switch message.role.lowercased() {
             case "user": role = .user
@@ -207,7 +208,7 @@ public enum SessionReducer {
                 )
             }
             return TranscriptEntry(
-                id: UUID(uuidString: message.id) ?? UUID(),
+                id: UUID(uuidString: message.id) ?? stableUUID(for: message.id),
                 role: role,
                 text: message.content,
                 reasoning: message.reasoning,
@@ -221,6 +222,16 @@ public enum SessionReducer {
             state.modelName = session.model.isEmpty ? nil : session.model
             state.providerName = session.provider.isEmpty ? nil : session.provider
             state.reasoningEffort = session.reasoningEffort.isEmpty ? nil : session.reasoningEffort
+            let runningStatuses = ["running", "streaming", "thinking", "processing"]
+            state.isProcessing = runningStatuses.contains(session.status.lowercased())
+        }
+        if visibleMessages.contains(where: { message in
+            message.toolCalls.contains {
+                ["running", "executing", "streaming", "streaming_input", "input"]
+                    .contains($0.status.lowercased())
+            }
+        }) {
+            state.isProcessing = true
         }
         if let tokenTotals {
             state.tokenInput = UInt64(max(0, tokenTotals.input))
@@ -467,15 +478,14 @@ public enum SessionReducer {
         _ state: SessionState, _ payload: ServerEvent.HistoryPayload
     ) -> SessionState {
         var state = state
+        let preserveRESTTranscript = state.sessionID == payload.sessionID
+            && !state.transcript.isEmpty
+            && payload.messages.count <= state.transcript.count
         state.sessionID = payload.sessionID
         state.providerName = payload.providerName ?? state.providerName
         state.modelName = payload.providerModel ?? state.modelName
-        if !payload.availableModels.isEmpty {
-            state.availableModels = payload.availableModels
-        }
-        if !payload.allSessions.isEmpty {
-            state.allSessions = payload.allSessions
-        }
+        state.availableModels = payload.availableModels
+        state.allSessions = payload.allSessions
         state.serverVersion = payload.serverVersion ?? state.serverVersion
         state.sessionTitle = payload.displayTitle ?? state.sessionTitle
         state.reasoningEffort = payload.reasoningEffort ?? state.reasoningEffort
@@ -492,37 +502,66 @@ public enum SessionReducer {
 
         // History replaces the transcript wholesale: it is the server's
         // authoritative view, used on connect and reconnect.
-        state.transcript = payload.messages.compactMap { message in
-            let role: TranscriptEntry.Role
-            switch message.role {
-            case "user": role = .user
-            case "assistant": role = .assistant
-            case "system": role = .system
-            default: return nil
-            }
-            var toolCalls: [TranscriptEntry.ToolCall] = []
-            if let data = message.toolData {
-                toolCalls.append(
-                    .init(
-                        id: data.id,
-                        name: data.name,
-                        input: data.input,
-                        output: data.output ?? "",
-                        status: data.error.map { .failed($0) }
-                            ?? (data.output != nil ? .succeeded : .running)
-                    ))
-            } else {
-                toolCalls = message.toolCalls.map { name in
-                    .init(id: name, name: name, status: .succeeded)
+        if !preserveRESTTranscript {
+            state.transcript = payload.messages.compactMap { message in
+                guard !isMachineHistoryMessage(message) else { return nil }
+                let role: TranscriptEntry.Role
+                switch message.role {
+                case "user": role = .user
+                case "assistant": role = .assistant
+                case "system": role = .system
+                default: return nil
                 }
+                var toolCalls: [TranscriptEntry.ToolCall] = []
+                if let data = message.toolData {
+                    toolCalls.append(
+                        .init(
+                            id: data.id,
+                            name: data.name,
+                            input: data.input,
+                            output: data.output ?? "",
+                            status: data.error.map { .failed($0) }
+                                ?? (data.output != nil ? .succeeded : .running)
+                        ))
+                } else {
+                    toolCalls = message.toolCalls.map { name in
+                        .init(id: name, name: name, status: .succeeded)
+                    }
+                }
+                if message.content.isEmpty && toolCalls.isEmpty { return nil }
+                return TranscriptEntry(role: role, text: message.content, toolCalls: toolCalls)
             }
-            // Skip empty assistant placeholders.
-            if message.content.isEmpty && toolCalls.isEmpty {
-                return nil
-            }
-            return TranscriptEntry(role: role, text: message.content, toolCalls: toolCalls)
         }
         return state
+    }
+
+    private static func isMachineHistoryMessage(_ message: HistoryMessage) -> Bool {
+        guard message.role.lowercased() == "user" else { return false }
+        let content = message.content.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let prefixes = [
+            "[auto]", "[automated ", "[recovered", "<system-reminder>",
+            "🐝 **swarm await finished**", "**background task", "⚠ file activity:",
+            "dm from ", "broadcast from "
+        ]
+        return prefixes.contains(where: content.hasPrefix)
+            || (content.hasPrefix("you have ") && content.contains(" incomplete todo"))
+    }
+
+    private static func stableUUID(for value: String) -> UUID {
+        var first: UInt64 = 14_695_981_039_346_656_037
+        var second: UInt64 = 1_099_511_628_211
+        for byte in value.utf8 {
+            first = (first ^ UInt64(byte)) &* 1_099_511_628_211
+            second = (second ^ UInt64(byte &+ 1)) &* 14_695_981_039_346_656_037
+        }
+        var bytes = withUnsafeBytes(of: first.bigEndian) { Array($0) }
+        bytes += withUnsafeBytes(of: second.bigEndian) { Array($0) }
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
     }
 
     // MARK: - Helpers
