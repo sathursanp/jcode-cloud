@@ -24,3 +24,10 @@ secrets/
 *.key
 *.p12
 *.pfx
+
+# Generated analysis and iOS build artifacts
+graphify-out/
+ios/.build/
+ios/*.xcodeproj/
+ios/DerivedData/
+*.xcuserdata/

@@ -1,0 +1,67 @@
+import Foundation
+import JCodeKit
+import Observation
+
+@MainActor
+@Observable
+final class AppModel {
+    var selectedTab: AppTab = .chat
+    var session = SessionState()
+    var servers: [ServerCredential]
+    var activeServer: ServerCredential?
+    var draft = ""
+    var inspectingWorker: CloudSwarmWorker?
+    var parentSessionID: String?
+    var workerTranscript: [TranscriptEntry] = []
+
+    let store: any CredentialStore
+    let cloudState = CloudState()
+    var connection: Connection?
+    var pumpTask: Task<Void, Never>?
+    var workerPollTask: Task<Void, Never>?
+
+    init(store: any CredentialStore = KeychainCredentialStore()) {
+        self.store = store
+        servers = store.loadAll()
+        activeServer = servers.last
+    }
+
+    var isConnected: Bool { session.phase == .connected }
+}
+
+enum AppTab: String, CaseIterable, Identifiable {
+    case chat
+    case dashboard
+    case brain
+    case graphs
+
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+    var symbol: String {
+        switch self {
+        case .chat: "bubble.left.and.bubble.right.fill"
+        case .dashboard: "chart.bar.fill"
+        case .brain: "brain.head.profile"
+        case .graphs: "point.3.connected.trianglepath.dotted"
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class CloudState {
+    var usage: CloudUsageResponse?
+    var tokens: CloudTokensResponse?
+    var cloudSessions: [CloudSessionSummary] = []
+    var sessionTodos: [CloudTodoItem] = []
+    var swarmWorkers: [CloudSwarmWorker] = []
+    var modelCatalog: CloudModelsResponse?
+    var brainPages: [CloudBrainPageSummary] = []
+    var currentBrainPage: CloudBrainPage?
+    var brainBacklinks: [CloudBrainSearchResult] = []
+    var brainSearchResults: [CloudBrainSearchResult] = []
+    var currentGraph: CloudGraphResponse?
+    var selectedGraphName = "jcode-cloud"
+    var errorMessage: String?
+    var workerEntryIDs: [String: UUID] = [:]
+}

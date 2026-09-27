@@ -1,0 +1,56 @@
+# Jcode Cloud for iOS
+
+Jcode Cloud is a native, pure SwiftUI companion for the Jcode Cloud control
+plane. Its four tabs are **Chat**, **Dashboard**, **Brain**, and **Graphs**.
+The app uses the local `JCodeKit` Swift package for transport and protocol
+logic, while the SwiftUI app owns navigation and presentation.
+
+## One-tap Tailscale auto-connect
+
+The app requests a connection payload with
+`POST /api/v2/gateway-token`. The response provides the gateway bearer token,
+the current session when one is available, and the WebSocket URL. The app then
+connects to the Jcode gateway over the tailnet and subscribes to the selected
+session. The app does not need a separate pairing-code entry for a configured
+Jcode Cloud endpoint.
+
+The Mac or iPhone must be connected to the same Tailscale network as Jcode
+Cloud, and the configured API and gateway addresses must be reachable from that
+device.
+
+## Build, test, and install from a Mac
+
+From the repository root, connect an iPhone by USB or Wi-Fi and run:
+
+```sh
+./scripts/install-ios-mac.sh
+```
+
+The script verifies `JCodeKitTests` with `swift test`, generates
+`JCodeMobile.xcodeproj` with XcodeGen, builds the Debug app, and installs it on
+the first connected iPhone. Use `--device <UDID>` to choose a device and
+`--team <TEAM_ID>` to override the signing team. XcodeGen is installed with
+Homebrew when it is missing.
+
+To build and launch in an already booted iOS Simulator instead:
+
+```sh
+./scripts/install-ios-mac.sh --simulator
+```
+
+The physical-device path uses automatic signing and may ask Xcode to authenticate
+or register the device. The default development team is `TAS6ARKDN7` and the
+bundle identifier is `com.jcode.cloud`.
+
+## Local checks
+
+```sh
+cd ios
+swift test
+./TestHarness/check_production.sh
+```
+
+`check_production.sh` runs the cloud API and gateway contract smoke test, SwiftUI
+design-token lint, deterministic reward checks, plist/privacy checks, and Swift
+package tests when Swift is installed. The cloud contract test expects the API
+on `127.0.0.1:8080` or `127.0.0.1:8081` and the gateway on `127.0.0.1:7643`.

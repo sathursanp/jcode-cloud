@@ -1,0 +1,95 @@
+import JCodeKit
+import SwiftUI
+import UIKit
+
+struct RootView: View {
+    @Environment(AppModel.self) private var model
+    @State private var deepLinkError: String?
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                if model.activeServer == nil {
+                    PairingView()
+                } else {
+                    appShell
+                }
+            }
+            .environment(\.compactEdgePads, CompactEdgePads(safeArea: proxy.safeAreaInsets))
+        }
+        .task {
+            guard let server = model.activeServer else { return }
+            switch model.session.phase {
+            case .disconnected, .failed: model.connect(to: server)
+            case .connecting, .connected, .reconnecting: break
+            }
+            await model.refreshDashboard()
+            await model.refreshSessionMeta()
+            await model.refreshModels()
+            await model.refreshBrainPages()
+            await model.refreshGraph()
+        }
+        .onOpenURL { url in
+            if let cloudGateway = cloudGateway(from: url) {
+                Task {
+                    do {
+                        try await model.connectTailscaleAuto(
+                            host: cloudGateway.host,
+                            cloudPort: cloudGateway.cloudPort,
+                            gatewayPort: cloudGateway.port
+                        )
+                    } catch { deepLinkError = error.localizedDescription }
+                }
+                return
+            }
+            guard let payload = PairURI.parse(url.absoluteString) else { return }
+            Task {
+                do {
+                    try await model.pair(gateway: payload.gateway, code: payload.code, deviceName: UIDevice.current.name)
+                } catch { deepLinkError = "Pairing failed: \(error.localizedDescription)" }
+            }
+        }
+        .alert("Connection", isPresented: .init(
+            get: { deepLinkError != nil },
+            set: { if !$0 { deepLinkError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deepLinkError ?? "")
+        }
+    }
+
+    private var appShell: some View {
+        TabView(selection: Binding(
+            get: { model.selectedTab },
+            set: { model.selectedTab = $0 }
+        )) {
+            ChatView().tag(AppTab.chat)
+            DashboardView().tag(AppTab.dashboard)
+            BrainView().tag(AppTab.brain)
+            GraphsView().tag(AppTab.graphs)
+        }
+        .toolbar(.hidden, for: .tabBar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            AppTabBar(selection: Binding(
+                get: { model.selectedTab },
+                set: { model.selectedTab = $0 }
+            ))
+        }
+    }
+
+    private func cloudGateway(from url: URL) -> Gateway? {
+        if let gateway = CloudURI.parse(url.absoluteString) { return gateway }
+        guard url.scheme == "jcode-cloud",
+            let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        let items = components.queryItems ?? []
+        let value = { (name: String) -> String? in items.first(where: { $0.name == name })?.value }
+        let uriHost = components.host.flatMap { ["cloud", "connect"].contains($0) ? nil : $0 }
+        let host = value("host") ?? uriHost ?? Gateway.defaultTailscaleHost
+        let gatewayPort = value("port").flatMap(UInt16.init) ?? Gateway.defaultPort
+        let cloudPort = value("cloud_port").flatMap(UInt16.init) ?? Gateway.defaultCloudPort
+        return Gateway(host: host, port: gatewayPort, cloudPort: cloudPort)
+    }
+}

@@ -755,3 +755,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .thought-chevron, .turn-activity-toggle, .turn-activity-chevron, .composer-usage-control::after, .composer-usage-trigger, .composer-usage-gauge, .chat-send-button, .chat-session-row, .worker-card, .chat-new-button { transition: none; }
   .working-bubbles i { animation: none; opacity: .8; }
 }
+
+/* iOS standalone viewport and focus behavior */
+@media (max-width: 640px) {
+  .site-header { padding-top: env(safe-area-inset-top); }
+  .chat-composer textarea,
+  .chat-search input,
+  .chat-rename-form input,
+  .brain-search input,
+  .brain-editor { font-size: 16px; }
+}

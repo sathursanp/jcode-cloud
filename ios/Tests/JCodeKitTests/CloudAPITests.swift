@@ -1,0 +1,268 @@
+import Foundation
+import Testing
+
+@testable import JCodeKit
+
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+private final class CloudMockState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: ((URLRequest) -> (Int, Data))?
+    private var lastRequest: URLRequest?
+
+    func setHandler(_ handler: @escaping (URLRequest) -> (Int, Data)) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.handler = handler
+    }
+
+    func response(for request: URLRequest) -> (Int, Data)? {
+        lock.lock()
+        defer { lock.unlock() }
+        lastRequest = request
+        return handler?(request)
+    }
+
+    func lastURL() -> URL? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastRequest?.url
+    }
+}
+
+private final class CloudMockURLProtocol: URLProtocol {
+    static let state = CloudMockState()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let (status, data) = Self.state.response(for: request),
+            let url = request.url,
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private func mockSession() -> URLSession {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [CloudMockURLProtocol.self]
+    return URLSession(configuration: configuration)
+}
+
+private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+    try JSONDecoder().decode(type, from: Data(json.utf8))
+}
+
+@Test func decodesHealthUsageAndTokenPayloadsWithServerFieldNames() throws {
+    let health = try decode(
+        CloudHealthResponse.self,
+        #"{"status":"ok","version":"2.0","uptime_secs":12.5,"future":true}"#
+    )
+    #expect(health.status == "ok")
+    #expect(health.uptimeSecs == 12.5)
+
+    let usage = try decode(
+        CloudUsageResponse.self,
+        #"{"providers":[{"id":"zai","name":"Z.AI","kind":"oauth","source":"cli","windows":[{"label":"week","percent_used":25.5,"percent_left":74.5,"resets_at":"tomorrow","reset_in":"1d","future":1}],"missing":false}],"fetched_at":"2026-09-27T08:00:00.250Z","extra":"ignored"}"#
+    )
+    #expect(usage.providers.first?.windows.first?.id == "week")
+    #expect(usage.providers.first?.windows.first?.percentUsed == 25.5)
+    #expect(usage.fetchedAt > 0)
+    let numericUsage = try decode(CloudUsageResponse.self, #"{"fetched_at":123.75}"#)
+    #expect(numericUsage.fetchedAt == 123)
+
+    let tokens = try decode(
+        CloudTokensResponse.self,
+        #"{"totals":{"input":100,"output":20,"cache_read":60,"cache_creation":4,"uncached_input":40,"total":120,"turns":3},"series":[{"day":"2026-09-27","input":100,"output":20,"cache_read":60,"total":120,"turns":3}],"by_provider":[{"label":"OpenAI","input":100,"output":20,"cache_read":60,"total":120,"turns":3}],"fetched_at":123,"revision":"rev-1","reconciling":false,"future":true}"#
+    )
+    #expect(tokens.totals.inputPlusOutput == 120)
+    #expect(tokens.totals.cacheHitPercent == 60)
+    #expect(tokens.series.first?.id == "2026-09-27")
+    #expect(tokens.byProvider.first?.id == "OpenAI")
+}
+
+@Test func tokenTotalsNeverAddCacheReadToInputPlusOutput() throws {
+    let counts = try decode(
+        CloudTokenCounts.self,
+        #"{"input":120,"output":30,"cache_read":100,"total":250}"#
+    )
+    #expect(counts.inputPlusOutput == 150)
+    #expect(counts.cacheHitPercent == (100.0 / 120.0) * 100.0)
+    #expect(CloudTokenCounts().cacheHitPercent == 0)
+}
+
+@Test func decodesSessionsMessagesMetadataAndModelPayloads() throws {
+    let sessions = try decode(
+        CloudSessionsResponse.self,
+        #"{"sessions":[{"id":"session_abc","title":"","short_name":"abc","working_dir":"/repo","status":"Active","alive":true,"last_active_at":10,"created_at":9,"is_internal":false,"provider":"openai-oauth","model":"gpt-6-luna","parent_id":null,"reasoning_effort":"max","saved":true,"future":"ignored"}],"counts":{"total":1,"alive":1},"revision":"list-r"}"#
+    )
+    #expect(sessions.totalCount == 1)
+    #expect(sessions.aliveCount == 1)
+    #expect(sessions.sessions.first?.displayTitle == "abc")
+
+    let response = try decode(
+        CloudSessionMessagesResponse.self,
+        #"{"session":{"id":"session_abc","title":"Chat","short_name":"abc","working_dir":"/repo","status":"Active","alive":true,"provider":"zai","model":"glm-5.3-flash","reasoning_effort":"high"},"messages":[{"id":"m1","role":"assistant","content":"hello","timestamp":5,"reasoning":"thought","tool_calls":[{"id":"t1","name":"bash","intent":"run","input":"ls","output":"ok","status":"succeeded"}],"input_tokens":8,"display_role":"assistant","is_machine":false}],"page":{"next_older":"old","next_newer":"new"},"revision":"window-r","token_totals":{"input":9,"output":2},"fetched_at":100}"#
+    )
+    #expect(response.messages.first?.toolCalls.first?.name == "bash")
+    #expect(response.page.nextOlder == "old")
+    #expect(response.tokenTotals.input == 9)
+    #expect(response.session.model == "glm-5.3-flash")
+
+    let meta = try decode(
+        CloudSessionMetaResponse.self,
+        #"{"session":{"id":"session_abc"},"todos":[{"id":"todo1","content":"ship","status":"pending","priority":"high","confidence":"high","group":"app"}],"swarm_workers":[{"id":"session_worker","short_name":"worker","label":"ios","title":"iOS","status":"Active","alive":true,"model":"gpt-6-luna","provider":"openai","working_dir":"/repo","last_active_at":4,"todos_completed":1,"todos_total":2,"todos":[],"output_tail":"done"}],"token_totals":{"input":4,"output":2},"revision":"meta-r","fetched_at":200}"#
+    )
+    #expect(meta.todos.first?.group == "app")
+    #expect(meta.swarmWorkers.first?.todosCompleted == 1)
+
+    let models = try decode(
+        CloudModelsResponse.self,
+        #"{"selected_model":"openai-oauth:gpt-6-luna","default_effort":"max","efforts":["low","max"],"models":[{"id":"m","model":"gpt-6-luna","provider":"openai-oauth","provider_label":"OpenAI","label":"GPT-6 Luna","available":true,"context_window":1050000}],"fetched_at":300}"#
+    )
+    #expect(models.selectedModel == "openai-oauth:gpt-6-luna")
+    #expect(models.models.first?.contextWindow == 1_050_000)
+}
+
+@Test func decodesBrainAndFlexibleGraphPayloads() throws {
+    let page = try decode(
+        CloudBrainPage.self,
+        #"{"path":"Docs/test.md","mtime":12,"revision":"r1","tags":["ios"],"title":"Test","content":"# Test"}"#
+    )
+    #expect(page.id == "Docs/test.md")
+    #expect(page.content == "# Test")
+
+    let summary = try decode(
+        CloudBrainPageSummary.self,
+        #"{"path":"Docs/test.md","mtime":12,"size":8,"tags":["ios"],"title":"Test","revision":"r1"}"#
+    )
+    #expect(summary.size == 8)
+
+    let results = try decode(
+        [CloudBrainSearchResult].self,
+        #"[{"path":"Docs/test.md","snippet":"hello"}]"#
+    )
+    #expect(results.first?.id == "Docs/test.md:hello")
+
+    let graph = try decode(
+        CloudGraphResponse.self,
+        #"{"nodes":[{"id":12,"label":"Node","file":"node.rs","degree":3,"community":4,"community_name":"Core"}],"links":[{"source":12,"target":"13"}],"total_nodes":1,"total_links":1,"trimmed":false,"future":"ignored"}"#
+    )
+    #expect(graph.nodes.first?.id == "12")
+    #expect(graph.nodes.first?.community == "Core")
+    #expect(graph.links.first?.source == "12")
+    #expect(graph.links.first?.id == "12->13")
+}
+
+@Test func decodesGatewaySessionAndActionResponsePayloads() throws {
+    let gateway = try decode(
+        CloudGatewayTokenResponse.self,
+        #"{"token":"gateway-token","session_id":"session_abc","gateway_ws":"ws://jcode-cloud:7643/ws"}"#
+    )
+    #expect(gateway.sessionId == "session_abc")
+    #expect(gateway.gatewayWs == "ws://jcode-cloud:7643/ws")
+
+    let created = try decode(
+        CloudCreateSessionResponse.self,
+        #"{"session_id":"session_new","working_dir":"/home/ubuntu"}"#
+    )
+    #expect(created.sessionId == "session_new")
+
+    let action = try decode(
+        CloudSessionActionResponse.self,
+        #"{"ok":true,"session_id":"session_abc","action":"message","delivery":"sent","detail":null}"#
+    )
+    #expect(action.ok)
+    #expect(action.sessionId == "session_abc")
+}
+
+@Test func replaceTranscriptFiltersMachineMessagesAndUpdatesSessionMetadata() throws {
+    let response = try decode(
+        CloudSessionMessagesResponse.self,
+        #"{"session":{"id":"session_abc","title":"Hydrated","short_name":"abc","provider":"zai","model":"glm-5.3-flash","reasoning_effort":"high"},"messages":[{"id":"u1","role":"user","content":"prompt","is_machine":false},{"id":"m1","role":"user","content":"internal note","is_machine":true},{"id":"a1","role":"assistant","content":"answer","tool_calls":[{"id":"t1","name":"bash","input":"pwd","output":"/repo","status":"running"}]}],"page":{},"revision":"rev","token_totals":{"input":80,"output":12},"fetched_at":1}"#
+    )
+
+    let state = SessionReducer.replaceTranscript(
+        in: SessionState(),
+        with: response.messages,
+        session: response.session,
+        tokenTotals: response.tokenTotals
+    )
+    #expect(state.transcript.count == 2)
+    #expect(state.transcript.map(\.text) == ["prompt", "answer"])
+    #expect(state.transcript[1].toolCalls.first?.status == .running)
+    #expect(state.sessionID == "session_abc")
+    #expect(state.sessionTitle == "Hydrated")
+    #expect(state.modelName == "glm-5.3-flash")
+    #expect(state.providerName == "zai")
+    #expect(state.reasoningEffort == "high")
+    #expect(state.tokenInput == 80)
+    #expect(state.tokenOutput == 12)
+}
+
+@Test func gatewayAndOlderCredentialsKeepCloudDefaults() throws {
+    let gateway = Gateway(host: "jcode-cloud")
+    #expect(gateway.cloudBaseURL.absoluteString == "http://jcode-cloud:8080")
+    #expect(Gateway.defaultTailscaleHost == "jcode-cloud")
+    #expect(Gateway.fallbackTailscaleIP == "100.69.126.47")
+
+    let cloud = CloudURI.parse("jcode://cloud?host=tailnet&port=7643&cloud_port=8080")
+    #expect(cloud?.host == "tailnet")
+    #expect(cloud?.port == 7643)
+    #expect(cloud?.cloudPort == 8080)
+
+    let old = try decode(
+        ServerCredential.self,
+        #"{"host":"jcode-cloud","port":7643,"token":"tok","serverName":"jcode","serverVersion":"1","pairedAt":0}"#
+    )
+    #expect(old.cloudPort == Gateway.defaultCloudPort)
+    #expect(old.gateway.cloudBaseURL.absoluteString == "http://jcode-cloud:8080")
+}
+
+@Test func cloudAPIConstructsURLsAndMaps409BrainSave() async throws {
+    let session = mockSession()
+    let client = CloudAPIClient(
+        baseURL: URL(string: "https://cloud.example:8080")!,
+        session: session
+    )
+    CloudMockURLProtocol.state.setHandler { _ in
+        let body = Data(#"{"sessions":[],"counts":{"total":0,"alive":0},"revision":"r"}"#.utf8)
+        return (200, body)
+    }
+
+    let list = try await client.fetchSessions(limit: 12, query: "foo bar")
+    #expect(list.sessions.isEmpty)
+    let capturedURL = CloudMockURLProtocol.state.lastURL()
+    #expect(capturedURL?.path == "/api/v2/sessions")
+    let components = capturedURL.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+    #expect(components?.queryItems?.first(where: { $0.name == "limit" })?.value == "12")
+    #expect(components?.queryItems?.first(where: { $0.name == "query" })?.value == "foo bar")
+
+    CloudMockURLProtocol.state.setHandler { _ in
+        (409, Data(#"{"detail":"Page changed since it was loaded. Reload before saving."}"#.utf8))
+    }
+    do {
+        _ = try await client.saveBrainPage(path: "Docs/test.md", content: "new", expectedRevision: "old")
+        Issue.record("expected a stale revision error")
+    } catch let error as CloudAPIError {
+        #expect(error == .staleRevision("Page changed since it was loaded. Reload before saving."))
+    }
+
+    session.invalidateAndCancel()
+}

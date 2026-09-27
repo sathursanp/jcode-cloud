@@ -1,0 +1,142 @@
+import Foundation
+import JCodeKit
+
+@MainActor
+extension AppModel {
+    func sendDraft() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        draft = ""
+        guard text.first == "/" else {
+            sendMessage(text)
+            return
+        }
+        Task { await executeSlashCommand(text) }
+    }
+
+    func interrupt() {
+        if let worker = inspectingWorker {
+            Task { await performAction("cancel", sessionID: worker.id) }
+        } else {
+            send { .cancel(id: $0) }
+        }
+    }
+
+    func switchSession(_ sessionID: String) {
+        guard let activeServer else { return }
+        parentSessionID = sessionID
+        connect(to: activeServer, sessionID: sessionID)
+        Task { await refreshSessionMeta(sessionID: sessionID) }
+    }
+
+    func setModel(_ model: String) {
+        if let worker = inspectingWorker { Task { await performAction("set_model", sessionID: worker.id, model: model) } }
+        else { send { .setModel(id: $0, model: model) } }
+    }
+
+    func setReasoningEffort(_ effort: String) {
+        if let worker = inspectingWorker { Task { await performAction("set_reasoning_effort", sessionID: worker.id, effort: effort) } }
+        else { send { .setReasoningEffort(id: $0, effort: effort) } }
+    }
+
+    func compactConversation() {
+        if let worker = inspectingWorker { Task { await performAction("compact", sessionID: worker.id) } }
+        else { send { .compact(id: $0) } }
+    }
+
+    func renameSession(_ title: String) {
+        let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let worker = inspectingWorker {
+            Task {
+                await performAction("rename", sessionID: worker.id, content: cleaned.isEmpty ? nil : cleaned)
+            }
+        } else {
+            send { .renameSession(id: $0, title: cleaned.isEmpty ? nil : cleaned) }
+        }
+    }
+
+    func clearConversation() {
+        session = SessionReducer.reduce(session, intent: .clearedConversation)
+        if let worker = inspectingWorker { Task { await performAction("clear", sessionID: worker.id) } }
+        else { send { .clear(id: $0) } }
+    }
+
+    func executeSlashCommand(_ input: String) async {
+        let parts = input.split(maxSplits: 1, whereSeparator: \.isWhitespace).map(String.init)
+        let command = parts.first ?? input
+        let argument = parts.dropFirst().first ?? ""
+        switch command {
+        case "/plan": sendMessage(planPrompt(argument))
+        case "/continue": sendMessage(continuePrompt(argument))
+        case "/compact": compactConversation()
+        case "/clear": clearConversation()
+        case "/new": await createNewSession(title: argument.isEmpty ? nil : argument)
+        case "/rename": renameSession(argument)
+        case "/model": if !argument.isEmpty { setModel(argument) }
+        case "/effort": if !argument.isEmpty { setReasoningEffort(argument) }
+        default: sendMessage(input)
+        }
+    }
+
+    func createNewSession(title: String? = nil) async {
+        guard let client = cloudClient else { return }
+        do {
+            let workingDir = cloudSessions.first(where: { $0.id == (parentSessionID ?? session.sessionID) })?.workingDir ?? "/home/ubuntu"
+            let created = try await client.createSession(workingDir: workingDir, title: title)
+            switchSession(created.sessionId)
+            await refreshDashboard()
+        } catch {
+            cloudState.errorMessage = error.localizedDescription
+        }
+    }
+
+    func sendMessage(_ text: String) {
+        guard !text.isEmpty else { return }
+        if let worker = inspectingWorker {
+            Task { await performAction("message", sessionID: worker.id, content: text) }
+        } else if session.isProcessing {
+            session = SessionReducer.reduce(session, intent: .userQueuedInterrupt(text))
+            send { .softInterrupt(id: $0, content: text, urgent: false) }
+        } else {
+            session = SessionReducer.reduce(session, intent: .userSentMessage(text))
+            send { .message(id: $0, content: text) }
+        }
+    }
+
+    func performAction(
+        _ action: String,
+        sessionID: String,
+        content: String? = nil,
+        model: String? = nil,
+        effort: String? = nil
+    ) async {
+        guard let client = cloudClient else { return }
+        do {
+            let result = try await client.performSessionAction(
+                sessionID: sessionID,
+                action: action,
+                content: content,
+                model: model,
+                effort: effort,
+                urgent: nil
+            )
+            if !result.ok { cloudState.errorMessage = result.detail ?? "Action failed." }
+        } catch {
+            cloudState.errorMessage = error.localizedDescription
+        }
+    }
+
+    private func planPrompt(_ goal: String) -> String {
+        let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        let goalLine = trimmed.isEmpty
+            ? "Goal: produce a plan for the task or request currently in focus in this session. If the goal is ambiguous, infer the most useful interpretation from the recent conversation and repo state, and state your assumption.\n\n"
+            : "Goal: \(trimmed)\n\n"
+        return "You are entering planning mode.\n\n" + goalLine + "Your job is to produce a clear, concrete, actionable plan. Do NOT implement anything yet: do not edit files, write patches, or change git state. You may freely read, search, run read-only commands, and analyze the codebase so the plan is grounded in how things actually work.\n\nWhen the plan is ready, present it directly in your reply inside a fenced code block whose language is `plan` (```plan ... ```). Structure the plan inside the block with these sections: a top-level `# <short plan title>` heading, then Goal, Scope / affected areas, Approach (concrete ordered steps), Validation (how each part will be verified), and Open questions / decisions.\n\nKeep it tight and high-signal. Avoid speculative rewrites and busywork. After presenting the plan card, stop and wait for the user. Do not start implementing.\n\nOnly once the user approves, use the `todo` tool to turn the plan into an executable todo list and then begin the work."
+    }
+
+    private func continuePrompt(_ note: String) -> String {
+        let extra = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let instructions = extra.isEmpty ? "" : "\n\nAdditional instructions: \(extra)"
+        return "You are continuing this session.\n\nContinue where you left off. Check any incomplete todos, interrupted work, or remaining steps in this session and proceed to completion.\(instructions)"
+    }
+}
