@@ -18,6 +18,7 @@ const SLASH_COMMANDS = [
   { command: "/model", description: "Choose a model" },
   { command: "/effort", description: "Set reasoning effort" },
   { command: "/plan", description: "Create a plan-only response (no edits)" },
+  { command: "/continue", description: "Continue where this session left off" },
   { command: "/compact", description: "Compact this session" },
   { command: "/clear", description: "Clear the transcript" },
   { command: "/handoff", description: "Hand off to Discord" },
@@ -205,6 +206,7 @@ function summarizeMachineMessage(content: string): { label: string; preview: str
   }
   if (/^you have \d+ incomplete todo/i.test(trimmed)) return { label: "auto-poke", preview: trimmed, silentGate: false };
   if (/^\[auto\]\s*quality checks passed/i.test(trimmed)) return { label: "quality gate", preview: "Quality checks passed · final response", silentGate: false };
+  if (/^you are continuing this session\./i.test(trimmed)) return { label: "context", preview: "continuation instructions sent to server", silentGate: false };
   if (/^\[(?:auto|automated\b)[^\]]*\]/i.test(trimmed) && /do not reply/i.test(trimmed)) {
     const afterPrefix = trimmed.replace(/^\[(?:auto|automated\b)[^\]]*\]\s*/i, "");
     const sentence = afterPrefix.match(/^[\s\S]*?[.!?](?:\s|$)/)?.[0]?.trim() ?? afterPrefix.split("\n", 1)[0].trim();
@@ -239,6 +241,22 @@ function parsePlanPrompt(content: string): { commandLabel: string; contextPrompt
   return { commandLabel, contextPrompt: content };
 }
 
+function buildContinuePrompt(note?: string): string {
+  const trimmed = note?.trim() ?? "";
+  const extra = trimmed ? `\n\nAdditional instructions: ${trimmed}` : "";
+  return (
+    "You are continuing this session.\n\n" +
+    "Continue where you left off. Check any incomplete todos, interrupted work, or remaining steps in this session and proceed to completion." +
+    extra
+  );
+}
+
+function parseContinuePrompt(content: string): { commandLabel: string; contextPrompt: string } | null {
+  if (!content.trimStart().startsWith("You are continuing this session.") || !content.includes("Continue where you left off.")) return null;
+  const extra = content.match(/Additional instructions:\s*([\s\S]+)/)?.[1];
+  return { commandLabel: extra ? `/continue ${extra.trim()}` : "/continue", contextPrompt: content };
+}
+
 function groupTranscriptTurns(messages: TranscriptMessage[]): TranscriptTurn[] {
   const turns: TranscriptTurn[] = [];
   let current: TranscriptTurn | undefined;
@@ -247,13 +265,13 @@ function groupTranscriptTurns(messages: TranscriptMessage[]): TranscriptTurn[] {
     if (message.role === "system") continue;
     if (message.role === "user") {
       if (!isMachineUserMessage(message)) {
-        const plan = parsePlanPrompt(message.content);
+        const commandPrompt = parsePlanPrompt(message.content) ?? parseContinuePrompt(message.content);
         current = {
           id: message.id,
-          userMessage: plan ? { ...message, content: plan.commandLabel } : message,
+          userMessage: commandPrompt ? { ...message, content: commandPrompt.commandLabel } : message,
           startUserMessage: message,
           assistantMessages: [],
-          machineMessages: plan ? [{ id: `${message.id}-plan-ctx`, label: "context", detail: plan.contextPrompt }] : [],
+          machineMessages: commandPrompt ? [{ id: `${message.id}-command-ctx`, label: "context", detail: commandPrompt.contextPrompt }] : [],
         };
         turns.push(current);
         afterSilentGate = false;
@@ -336,7 +354,7 @@ export function ChatWorkspace() {
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsError, setSessionsError] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [workerContext, setWorkerContext] = useState<{ id: string; label: string } | null>(null);
+  const [workerContext, setWorkerContext] = useState<{ id: string; label: string; parentId?: string } | null>(null);
   const [search, setSearch] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [draft, setDraft] = useState("");
@@ -549,8 +567,27 @@ export function ChatWorkspace() {
     return () => { active = false; window.removeEventListener("popstate", popstate); };
   }, [router]);
 
-  const sessionHint = useMemo(() => sessions.find((item) => item.id === sessionId) ?? null, [sessionId, sessions]);
-  const chat = useSessionChat(sessionId, sessionHint);
+  const selectedSummary = useMemo(() => {
+    const selected = sessions.find((item) => item.id === sessionId) ?? null;
+    if (workerContext?.id === sessionId) {
+      if (selected) return { ...selected, ...(workerContext.parentId ? { parent_id: workerContext.parentId } : {}) };
+      const parent = sessions.find((item) => item.id === workerContext.parentId);
+      return {
+        id: sessionId,
+        title: workerContext.label,
+        short_name: shortSessionName(sessionId),
+        working_dir: parent?.working_dir || "/home/ubuntu",
+        status: "Active",
+        alive: true,
+        last_active_at: Date.now(),
+        created_at: new Date().toISOString(),
+        is_internal: true,
+        ...(workerContext.parentId ? { parent_id: workerContext.parentId } : {}),
+      };
+    }
+    return selected;
+  }, [sessionId, sessions, workerContext]);
+  const chat = useSessionChat(sessionId, selectedSummary);
   const { setModel: setSessionModel, setReasoningEffort: setSessionReasoningEffort } = chat;
   const session = chat.session;
   useEffect(() => {
@@ -689,8 +726,8 @@ export function ChatWorkspace() {
     void setSessionReasoningEffort("max").catch(() => undefined);
   }, [setSessionModel, setSessionReasoningEffort, sessionId]);
 
-  const selectSession = useCallback((id: string, workerLabel?: string) => {
-    setWorkerContext(workerLabel ? { id, label: workerLabel } : null);
+  const selectSession = useCallback((id: string, workerLabel?: string, workerParentId?: string) => {
+    setWorkerContext(workerLabel ? { id, label: workerLabel, parentId: workerParentId } : null);
     setSessionId(id);
     setMobilePanel("chat");
     router.replace(`/chat?session=${encodeURIComponent(id)}`, { scroll: false });
@@ -760,6 +797,18 @@ export function ChatWorkspace() {
         } catch { /* The hook exposes delivery errors. */ }
         return;
       }
+      if (command === "/continue") {
+        try {
+          await chat.sendMessage(buildContinuePrompt(argument));
+          pinnedRef.current = true;
+          setDraft("");
+          clearAttachments();
+          setInlineFileStatus("");
+          setAttachmentError("");
+          if (textareaRef.current) textareaRef.current.style.height = "auto";
+        } catch { /* The hook exposes delivery errors. */ }
+        return;
+      }
       if (command === "/compact" || command === "/clear" || command === "/handoff") {
         try {
           const response = await chat.runAction({ action: command.slice(1) as "compact" | "clear" | "handoff" });
@@ -805,7 +854,7 @@ export function ChatWorkspace() {
       const complete = SLASH_COMMANDS.some((item) => item.command === command);
       if (!complete || draft.trim() === command) {
         event.preventDefault();
-        if (draft.trim() === command && ["/plan", "/effort", "/compact", "/clear", "/handoff", "/new", "/rename"].includes(command)) void submit();
+        if (draft.trim() === command && ["/plan", "/continue", "/effort", "/compact", "/clear", "/handoff", "/new", "/rename"].includes(command)) void submit();
         else {
           setDraft(`${slashSuggestions[slashIndex]?.command ?? slashSuggestions[0].command} `);
           setSlashIndex(0);
@@ -817,8 +866,8 @@ export function ChatWorkspace() {
     if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void submit(); }
   };
 
-  const setWorkerSession = (worker: SwarmWorkerSummary) => selectSession(worker.id, worker.label || worker.short_name);
-  const parentId = session?.parent_id;
+  const setWorkerSession = (worker: SwarmWorkerSummary) => selectSession(worker.id, worker.label || worker.short_name, worker.parent_id || session?.id || undefined);
+  const parentId = session?.parent_id || (workerContext?.id === sessionId ? workerContext.parentId : undefined);
   const parentName = parentId ? sessions.find((item) => item.id === parentId)?.short_name || shortSessionName(parentId) : "";
   const isOffline = chat.connection === "offline" || chat.phase === "offline";
   const phaseLabel = isOffline ? "offline" : chat.isProcessing ? chat.phase.startsWith("running ") ? chat.phase : chat.phase === "thinking" ? "thinking" : "streaming" : "idle";
@@ -885,7 +934,7 @@ export function ChatWorkspace() {
                 {chat.loadingOlder ? "loading older…" : "load older messages"}
               </button>
             </div> : null}
-            {transcriptTurns.length ? transcriptTurns.map((turn, index) => <TurnBlock key={turn.id} turn={turn} isLastTurn={index === transcriptTurns.length - 1} isProcessing={chat.isProcessing} completedDurationSeconds={!chat.isProcessing && turn.assistantMessages.some((message) => message.id === lastAssistantMessage?.id) ? completedTurn?.seconds : undefined} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id))} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
+            {transcriptTurns.length ? transcriptTurns.map((turn, index) => <TurnBlock key={turn.id} turn={turn} isLastTurn={index === transcriptTurns.length - 1} isProcessing={chat.isProcessing} completedDurationSeconds={!chat.isProcessing && turn.assistantMessages.some((message) => message.id === lastAssistantMessage?.id) ? completedTurn?.seconds : undefined} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id), session?.id || undefined)} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
           </div>
           <div className={`chat-composer-wrap ${dragActive ? "drag-active" : ""}`} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragActive(true); } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false); }} onDrop={(event) => { event.preventDefault(); setDragActive(false); void addFiles(Array.from(event.dataTransfer.files)); }}>
             {dragActive ? <div className="chat-drop-overlay" aria-hidden="true">Drop images, videos, or text files</div> : null}

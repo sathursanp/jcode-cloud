@@ -75,6 +75,10 @@ const DETAIL_CACHE_SESSIONS = 5;
 const DETAIL_CACHE_MESSAGES = 200;
 /** Delta pages pulled in one sync before falling back to a fresh window. */
 const DELTA_MAX_PAGES = 3;
+const TRANSCRIPT_STREAM_EVENTS = new Set([
+  "text_delta", "text_replace", "reasoning_delta", "reasoning_done", "tool_start", "tool_input", "tool_exec", "tool_done",
+  "message_end", "done", "interrupted", "history", "tokens", "model_changed", "reasoning_effort_changed",
+]);
 
 interface CachedChat {
   detail: SessionDetailResponse;
@@ -295,6 +299,9 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
   const reconnectDelayRef = useRef(1000);
   const stateRef = useRef(state);
   const sessionIdRef = useRef(sessionId);
+  const sessionHintRef = useRef(sessionHint);
+  const wsSessionIdRef = useRef<string | null>(null);
+  const handleEventRef = useRef<(message: GatewayEvent) => void>(() => undefined);
   const fetchSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const olderCursorRef = useRef<string | null>(null);
@@ -304,6 +311,11 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
   const metadataRef = useRef<MetadataSeed | null>(null);
   stateRef.current = state;
   sessionIdRef.current = sessionId;
+  sessionHintRef.current = sessionHint;
+  const parentSessionId = asText((state.detail?.session.id === sessionId ? state.detail.session.parent_id : undefined) ?? sessionHint?.parent_id) || null;
+  const sessionIdentityReady = Boolean(sessionHint) || state.detail?.session.id === sessionId;
+  const wsSessionId = !sessionId ? null : !sessionIdentityReady ? wsSessionIdRef.current : parentSessionId || sessionId;
+  wsSessionIdRef.current = wsSessionId;
 
   // Only the newest window is read: the transcript is paged instead of pulled whole.
   const loadWindow = useCallback(async () => {
@@ -331,12 +343,13 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
         const merged = mergeWindowMessages(current.detail?.messages ?? [], messages);
         const reconciledMessages = reconcileLocalMessages(merged, current.isProcessing, true);
         const tool = activeToolCall(reconciledMessages);
+        const workerProcessing = /^(running|streaming|thinking|queued|spawned)$/i.test(window.session.status) || messages.some((item) => item.isStreaming) || Boolean(tool);
         return {
           ...current,
           detail: detailFromWindow(window, current.detail, reconciledMessages, metadataRef.current),
           error: "",
-          phase: tool ? `running ${tool.name}` : current.phase,
-          isProcessing: current.isProcessing || window.messages.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(window.session.status) || Boolean(tool),
+          phase: tool ? `running ${tool.name}` : parentSessionId ? workerProcessing ? window.session.status : "idle" : current.phase,
+          isProcessing: parentSessionId ? workerProcessing : current.isProcessing || window.messages.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(window.session.status) || Boolean(tool),
           hasOlder: nextOlder !== null,
         };
       });
@@ -347,7 +360,7 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
     }
-  }, [sessionId]);
+  }, [sessionId, parentSessionId]);
 
   /** Prepend the page before the oldest loaded message. `olderToken` moves once it lands. */
   const loadOlder = useCallback(async () => {
@@ -416,31 +429,47 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       syncInFlightRef.current = false;
     }
     newerCursorRef.current = next;
-    if (budgetSpent || !collected.length || !snapshot) {
+    if (budgetSpent) {
+      await loadWindow();
+      return;
+    }
+    if (!collected.length || !snapshot) {
       // Either more than one sync can drain, or nothing changed. A fresh window settles both.
-      if (budgetSpent) await loadWindow();
+      if (parentSessionId && snapshot) {
+        setState((current) => {
+          const tool = activeToolCall(current.detail?.messages ?? []);
+          const workerProcessing = /^(running|streaming|thinking|queued|spawned)$/i.test(snapshot!.session.status) || Boolean(tool) || Boolean(current.detail?.messages.some((item) => item.isStreaming));
+          return {
+            ...current,
+            phase: tool ? `running ${tool.name}` : workerProcessing ? snapshot!.session.status : "idle",
+            isProcessing: workerProcessing,
+            detail: current.detail ? { ...current.detail, session: snapshot!.session, token_totals: snapshot!.token_totals, revision: snapshot!.revision } : current.detail,
+          };
+        });
+      }
       return;
     }
     const head = snapshot;
     setState((current) => {
       const messages = current.detail ? reconcileLocalMessages(appendNewerMessages(current.detail.messages, collected), current.isProcessing, false) : collected;
       const tool = activeToolCall(messages);
+      const workerProcessing = /^(running|streaming|thinking|queued|spawned)$/i.test(head.session.status) || Boolean(tool) || messages.some((item) => item.isStreaming);
       return {
         ...current,
         detail: current.detail ? { ...current.detail, messages, session: head.session, token_totals: head.token_totals, revision: head.revision } : current.detail,
-        phase: tool ? `running ${tool.name}` : current.phase,
+        phase: tool ? `running ${tool.name}` : parentSessionId ? workerProcessing ? head.session.status : "idle" : current.phase,
         error: "",
-        isProcessing: current.isProcessing || collected.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(head.session.status) || Boolean(tool),
+        isProcessing: parentSessionId ? workerProcessing : current.isProcessing || collected.some((item) => item.isStreaming) || /processing|running|thinking|streaming/i.test(head.session.status) || Boolean(tool),
       };
     });
-  }, [sessionId, loadWindow]);
+  }, [sessionId, loadWindow, parentSessionId]);
 
   // Todos and swarm seeds come from the metadata endpoint, which carries no transcript. Fetched once
   // per session open, alongside the window, never per gateway event, and never as a fallback to the
   // full detail read: a failure here must surface rather than silently pull the whole transcript.
   const syncMetadata = useCallback(async () => {
     if (!sessionId) return;
-    setState((current) => ({ ...current, metadataLoading: true, metadataError: false }));
+    if (!metadataRef.current) setState((current) => ({ ...current, metadataLoading: true, metadataError: false }));
     try {
       const meta = await api.sessionMeta(sessionId);
       if (!mountedRef.current || sessionIdRef.current !== sessionId) return;
@@ -458,8 +487,17 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
   }, [sessionId]);
 
   useEffect(() => {
+    if (!sessionId || !parentSessionId) return;
+    const interval = window.setInterval(() => {
+      void syncNewer();
+      void syncMetadata();
+    }, 1500);
+    return () => window.clearInterval(interval);
+  }, [parentSessionId, sessionId, syncMetadata, syncNewer]);
+
+  useEffect(() => {
     mountedRef.current = true;
-    setState({ ...INITIAL_STATE, connection: mocksEnabled ? "mock" : "connecting", ...(sessionId ? { metadataLoading: true } : {}) });
+    setState({ ...INITIAL_STATE, connection: mocksEnabled ? "mock" : socketRef.current?.readyState === WebSocket.OPEN ? "connected" : "connecting", ...(sessionId ? { metadataLoading: true } : {}) });
     olderCursorRef.current = null;
     newerCursorRef.current = null;
     metadataRef.current = null;
@@ -500,6 +538,7 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
 
   const handleEvent = useCallback((message: GatewayEvent) => {
     const type = asText(message.type);
+    if (sessionIdRef.current !== wsSessionIdRef.current && TRANSCRIPT_STREAM_EVENTS.has(type)) return;
     if (type === "ack" || type === "session") {
       setState((current) => ({ ...current, connection: "connected" }));
       return;
@@ -662,13 +701,30 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
     }
     if (type === "swarm_status" || type === "comm_members") {
       const members = Array.isArray(message.members) ? message.members : Array.isArray(message.workers) ? message.workers : [];
+      const viewedSessionId = sessionIdRef.current;
+      const subscribedSessionId = wsSessionIdRef.current;
+      if (viewedSessionId !== subscribedSessionId) {
+        const worker = members.map((item) => workerFromEvent(item, subscribedSessionId ?? "")).find((item) => item?.id === viewedSessionId);
+        if (worker) {
+          setState((current) => ({
+            ...current,
+            liveWorkers: mergeWorkers(current.liveWorkers, [worker]),
+            isProcessing: /^(running|streaming|thinking|queued|spawned)$/i.test(worker.status),
+            phase: worker.output_tail || worker.status,
+          }));
+          void syncNewer();
+          void syncMetadata();
+        }
+        return;
+      }
+      if (!subscribedSessionId) return;
       const workers = members.filter((item) => {
         if (!item || typeof item !== "object") return false;
         const member = item as Record<string, unknown>;
         const parent = asText(member.report_back_to_session_id ?? member.parent_id ?? member.parent_session_id);
         const memberId = asText(member.id ?? member.session_id ?? member.sessionId);
-        return memberId !== sessionId && (parent === sessionId || stateRef.current.detail?.swarm_workers.some((worker) => worker.id === memberId));
-      }).map((item) => workerFromEvent(item, sessionId ?? "")).filter((item): item is SwarmWorkerSummary => item !== null);
+        return memberId !== subscribedSessionId && (parent === subscribedSessionId || stateRef.current.detail?.swarm_workers.some((worker) => worker.id === memberId));
+      }).map((item) => workerFromEvent(item, subscribedSessionId)).filter((item): item is SwarmWorkerSummary => item !== null);
       setState((current) => ({ ...current, liveWorkers: mergeWorkers(current.liveWorkers, workers) }));
       return;
     }
@@ -680,10 +736,11 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       const notice = eventText(message, "detail", "message", "text") || "Context compacted";
       setState((current) => ({ ...current, notice }));
     }
-  }, [syncNewer, sessionId]);
+  }, [syncMetadata, syncNewer]);
+  handleEventRef.current = handleEvent;
 
   useEffect(() => {
-    if (!sessionId || mocksEnabled) {
+    if (!wsSessionId || mocksEnabled) {
       if (mocksEnabled) setState((current) => ({ ...current, connection: "mock", phase: "idle" }));
       return;
     }
@@ -710,13 +767,13 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
         socket.onopen = () => {
           reconnectDelayRef.current = 1000;
           setState((current) => ({ ...current, connection: "connected" }));
-          const workingDir = stateRef.current.detail?.session.working_dir || sessionHint?.working_dir || "/home/ubuntu";
-          socket.send(JSON.stringify({ type: "subscribe", id: 1, working_dir: workingDir, target_session_id: sessionId, allow_session_takeover: false, crash_on_disconnect: false }));
+          const workingDir = stateRef.current.detail?.session.working_dir || sessionHintRef.current?.working_dir || "/home/ubuntu";
+          socket.send(JSON.stringify({ type: "subscribe", id: 1, working_dir: workingDir, target_session_id: wsSessionId, allow_session_takeover: false, crash_on_disconnect: false }));
           socket.send(JSON.stringify({ type: "get_history", id: 2 }));
-          socket.send(JSON.stringify({ type: "comm_list", id: 3, session_id: sessionId }));
+          socket.send(JSON.stringify({ type: "comm_list", id: 3, session_id: wsSessionId }));
         };
         socket.onmessage = (event) => {
-          try { handleEvent(JSON.parse(event.data) as GatewayEvent); } catch { /* Ignore malformed gateway frames. */ }
+          try { handleEventRef.current(JSON.parse(event.data) as GatewayEvent); } catch { /* Ignore malformed gateway frames. */ }
         };
         socket.onerror = () => setState((current) => ({ ...current, connection: "offline" }));
         socket.onclose = () => {
@@ -738,7 +795,7 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       stopped = true;
       close();
     };
-  }, [handleEvent, sessionId, sessionHint?.working_dir]);
+  }, [wsSessionId]);
 
   const runAction = useCallback(async (request: SessionActionRequest): Promise<SessionActionResponse | null> => {
     if (!sessionId) return null;
