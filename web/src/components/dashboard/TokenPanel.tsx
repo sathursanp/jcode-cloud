@@ -114,6 +114,8 @@ export function TokenPanel() {
                   <div
                     className={`series-bar-wrap${focusedDay === point.day ? " focused" : ""}${selectedDay === point.day ? " selected" : ""}`}
                     key={point.day}
+                    onClick={() => handleBarClick(point.day)}
+                    style={{ cursor: "pointer" }}
                   >
                     <button
                       aria-describedby={focusedDay === point.day || selectedDay === point.day ? tooltipId : undefined}
@@ -121,7 +123,10 @@ export function TokenPanel() {
                       className="series-bar"
                       type="button"
                       onBlur={() => setFocusedDay((current) => (current === point.day ? null : current))}
-                      onClick={() => handleBarClick(point.day)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleBarClick(point.day);
+                      }}
                       onFocus={() => {
                         setFocusedDay(point.day);
                         setSelectedDay((current) => (current === point.day ? current : null));
