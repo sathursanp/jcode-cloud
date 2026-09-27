@@ -127,7 +127,13 @@ def test_session_detail_route_returns_typed_transcript_fields(monkeypatch, tmp_p
                         "role": "assistant",
                         "content": [{"type": "text", "text": "hello"}],
                         "token_usage": {"input_tokens": 123, "output_tokens": 7},
-                    }
+                    },
+                    {
+                        "id": "u2",
+                        "role": "user",
+                        "content": "🐝 **Swarm await finished**\n\nAll members done...",
+                        "display_role": "background_task",
+                    },
                 ],
             }
         ),
@@ -145,6 +151,8 @@ def test_session_detail_route_returns_typed_transcript_fields(monkeypatch, tmp_p
     assert body["session"]["reasoning_effort"] == "high"
     assert body["messages"][0]["content"] == "hello"
     assert body["messages"][0]["input_tokens"] == 123
+    assert body["messages"][1]["display_role"] == "background_task"
+    assert body["messages"][1]["is_machine"] is True
     assert body["token_totals"] == {"input": 123, "output": 7}
 
 

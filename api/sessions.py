@@ -77,6 +77,45 @@ TERMINAL_STATUSES = {
     "terminated",
 }
 
+MACHINE_USER_PREFIXES = (
+    "[auto]",
+    "[automated ",
+    "[recovered",
+    "[scheduled task]",
+    "[attached image associated with the preceding tool result:",
+    "🐝 **swarm await finished**",
+    "**background task**",
+    "**background task started**",
+    "**background task progress**",
+    "**background task stalled**",
+    "⚠ file activity:",
+    "dm from ",
+    "broadcast from ",
+    "task assigned to you by coordinator:",
+    "plan updated",
+    "plan approved by coordinator:",
+    "plan attached to this session",
+    "your alignment score is not high enough.",
+    "understand the user's intent better.",
+    "your understanding of the user's intent is not high enough.",
+    "improve the goal's feedback loop.",
+    "your feedback loop is not closed.",
+    "your hill-climbability is not high enough.",
+    "before you treat this turn as finished, double-check the weak points",
+)
+
+
+def _is_machine_user_message(text: str, display_role: str | None = None) -> bool:
+    if display_role in {"system", "background_task"}:
+        return True
+    trimmed = text.strip()
+    if not trimmed:
+        return True
+    lower = trimmed.lower()
+    if lower.startswith("you have ") and " incomplete todo" in lower and lower.endswith("update the todo tool."):
+        return True
+    return lower.startswith(MACHINE_USER_PREFIXES)
+
 
 def _unix_seconds(value: Any) -> int | None:
     if value is None:
@@ -547,6 +586,13 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
         role = str(raw.get("role") or "").lower()
         if role not in {"user", "assistant", "system"}:
             continue
+        raw_display_role = raw.get("display_role")
+        display_role = (
+            raw_display_role.strip().lower()
+            if isinstance(raw_display_role, str)
+            and raw_display_role.strip().lower() in {"system", "background_task"}
+            else None
+        )
         blocks = _content_blocks(raw.get("content"))
         text_blocks = [
             block if isinstance(block, str) else block.get("text", "")
@@ -654,6 +700,10 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
         }
         if message_input_tokens is not None:
             message["input_tokens"] = message_input_tokens
+        if display_role is not None:
+            message["display_role"] = display_role
+        if role == "user" and _is_machine_user_message(message_text, display_role):
+            message["is_machine"] = True
         normalized.append(message)
     return normalized, totals, spawned
 

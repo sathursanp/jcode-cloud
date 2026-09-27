@@ -869,6 +869,107 @@ def test_transcription_prefix_is_removed_from_user_text_blocks():
     assert [message["content"] for message in messages] == ["hello there", "hello again"]
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "You have 2 incomplete todos. Continue working, or update the todo tool.",
+        "[auto] Quality checks passed...",
+        "[auto] Re-read the request...",
+        "**Background task** Started worker",
+        "DM from worker: Please check this result",
+        "⚠ File activity: changed api/sessions.py",
+    ],
+)
+def test_synthetic_user_messages_are_marked_machine(content):
+    messages, _, _ = sessions._normalize_transcript([{"role": "user", "content": content}])
+
+    assert messages[0]["is_machine"] is True
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "[auto]",
+        "[automated ",
+        "[recovered",
+        "[scheduled task]",
+        "[attached image associated with the preceding tool result:",
+        "🐝 **swarm await finished**",
+        "**background task**",
+        "**background task started**",
+        "**background task progress**",
+        "**background task stalled**",
+        "⚠ file activity:",
+        "dm from ",
+        "broadcast from ",
+        "task assigned to you by coordinator:",
+        "plan updated",
+        "plan approved by coordinator:",
+        "plan attached to this session",
+        "your alignment score is not high enough.",
+        "understand the user's intent better.",
+        "your understanding of the user's intent is not high enough.",
+        "improve the goal's feedback loop.",
+        "your feedback loop is not closed.",
+        "your hill-climbability is not high enough.",
+        "before you treat this turn as finished, double-check the weak points",
+    ],
+)
+def test_machine_user_prefixes_are_detected(prefix):
+    assert sessions._is_machine_user_message(f"{prefix} synthetic context") is True
+
+
+@pytest.mark.parametrize("display_role", [None, "background_task"])
+def test_swarm_await_message_is_marked_machine(display_role):
+    raw = {"role": "user", "content": "🐝 **Swarm await finished**\n\nAll members done..."}
+    if display_role is not None:
+        raw["display_role"] = display_role
+
+    messages, _, _ = sessions._normalize_transcript([raw])
+
+    assert messages[0]["is_machine"] is True
+    if display_role is None:
+        assert "display_role" not in messages[0]
+    else:
+        assert messages[0]["display_role"] == "background_task"
+
+
+@pytest.mark.parametrize(
+    ("raw_display_role", "expected_display_role"),
+    [(" SYSTEM ", "system"), ("Background_Task", "background_task"), ("assistant", None)],
+)
+def test_display_role_is_normalized_and_only_machine_roles_are_preserved(raw_display_role, expected_display_role):
+    messages, _, _ = sessions._normalize_transcript(
+        [{"role": "user", "content": "hello", "display_role": raw_display_role}]
+    )
+
+    if expected_display_role is None:
+        assert "display_role" not in messages[0]
+        assert "is_machine" not in messages[0]
+    else:
+        assert messages[0]["display_role"] == expected_display_role
+        assert messages[0]["is_machine"] is True
+
+
+def test_quoted_machine_prompt_with_followup_is_not_marked_machine():
+    content = (
+        "You have 2 incomplete todos. Continue working, or update the todo tool.\n"
+        "🐝 **Swarm await finished**...\n\n"
+        "this is part of agent working/machine not me"
+    )
+    messages, _, _ = sessions._normalize_transcript([{"role": "user", "content": content}])
+
+    assert "is_machine" not in messages[0]
+    assert "display_role" not in messages[0]
+
+
+def test_normal_user_message_does_not_gain_machine_fields():
+    messages, _, _ = sessions._normalize_transcript([{"role": "user", "content": "hello"}])
+
+    assert "is_machine" not in messages[0]
+    assert "display_role" not in messages[0]
+
+
 def test_batch_spawn_and_failed_tool_results_are_normalized():
     child_id = "session_batch_worker"
     long_command = "x" * 100

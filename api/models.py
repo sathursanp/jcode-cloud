@@ -135,6 +135,8 @@ class TranscriptMessage(APIModel):
     reasoning: str = ""
     tool_calls: list[TranscriptToolCall] = Field(default_factory=list)
     input_tokens: int | None = Field(default=None, ge=0)
+    display_role: str | None = None
+    is_machine: bool | None = None
 
 
 class SessionTodoItem(APIModel):
