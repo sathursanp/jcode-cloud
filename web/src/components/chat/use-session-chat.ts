@@ -318,7 +318,7 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       let messages = window.messages;
       let nextOlder = window.page.next_older;
       const isUserPrompt = (item: TranscriptMessage) => item.role === "user" && !item.is_machine;
-      for (let pageIndex = 0; messages.length > 0 && !isUserPrompt(messages[0]) && pageIndex < DELTA_MAX_PAGES && nextOlder !== null; pageIndex += 1) {
+      for (let pageIndex = 0; messages.length > 0 && (!isUserPrompt(messages[0]) || messages.filter(isUserPrompt).length < 3) && pageIndex < 4 && nextOlder !== null; pageIndex += 1) {
         const page = await api.sessionMessages(sessionId, { limit: DEFAULT_MESSAGE_WINDOW, before: nextOlder, signal: controller.signal });
         if (!mountedRef.current || sessionIdRef.current !== sessionId || seq !== fetchSeqRef.current) return;
         messages = prependOlderMessages(messages, page.messages);
@@ -676,8 +676,8 @@ export function useSessionChat(sessionId: string | null, sessionHint?: SessionSu
       setState((current) => ({ ...current, swarmPlan: message.plan ?? message.items ?? message.nodes ?? message }));
       return;
     }
-    if (type === "notification" || type === "compaction" || type === "soft_interrupt_injected") {
-      const notice = eventText(message, "detail", "message", "url", "thread_url", "text") || type.replaceAll("_", " ");
+    if (type === "compaction") {
+      const notice = eventText(message, "detail", "message", "text") || "Context compacted";
       setState((current) => ({ ...current, notice }));
     }
   }, [syncNewer, sessionId]);

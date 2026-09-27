@@ -676,7 +676,7 @@ export function ChatWorkspace() {
   useEffect(() => {
     const node = streamRef.current;
     if (node && pinnedRef.current) node.scrollTop = node.scrollHeight;
-  }, [chat.messages.length, lastMessage?.content, lastMessage?.reasoning]);
+  }, [chat.messages.length, chat.isProcessing, lastMessage?.content, lastMessage?.reasoning, lastMessage?.tool_calls?.length, notice]);
   useEffect(() => {
     if (renameOpen) { setRenameDraft(session?.title ?? ""); renameRef.current?.focus(); }
   }, [renameOpen, session?.title]);
