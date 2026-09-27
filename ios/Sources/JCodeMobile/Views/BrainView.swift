@@ -1,11 +1,26 @@
+import JCodeKit
 import SwiftUI
 
 struct BrainView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
     @State private var showDetail = false
+    @State private var selectedFolder: String?
+    @State private var expandedFolders: Set<String> = []
+    @State private var initializedFolders = false
 
     private var showingSearch: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var pages: [CloudBrainPageSummary] {
+        model.brainPages.filter { !$0.path.hasPrefix("__jcode_verification__/") }
+    }
+    private var folderGroups: [BrainFolder] {
+        let groups = Dictionary(grouping: pages) { page in
+            let directory = page.path.split(separator: "/").dropLast().joined(separator: "/")
+            return directory.isEmpty ? "Root" : directory
+        }
+        return groups.map { BrainFolder(path: $0.key, pages: $0.value.sorted { $0.path < $1.path }) }
+            .sorted { $0.path.localizedCaseInsensitiveCompare($1.path) == .orderedAscending }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,14 +42,36 @@ struct BrainView: View {
             .background(Theme.surface)
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium))
             .padding(.horizontal, 16)
+            folderFilterBar
             List {
                 if showingSearch {
                     ForEach(Array(model.brainSearchResults.enumerated()), id: \.offset) { _, result in
-                        pageRow(path: result.path, title: result.path, detail: result.snippet, tags: [])
+                        if !result.path.hasPrefix("__jcode_verification__/") {
+                            pageRow(path: result.path, title: result.path, detail: result.snippet, tags: [])
+                        }
                     }
                 } else {
-                    ForEach(model.brainPages) { page in
-                        pageRow(path: page.path, title: page.title, detail: page.path, tags: page.tags)
+                    ForEach(folderGroups.filter { selectedFolder == nil || $0.path == selectedFolder }) { folder in
+                        DisclosureGroup(isExpanded: folderExpansion(folder.path)) {
+                            ForEach(folder.pages) { page in
+                                pageRow(path: page.path, title: page.title, detail: page.path, tags: page.tags)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "folder.fill").foregroundStyle(Theme.accent)
+                                Text(folder.path).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                                Spacer()
+                                Text("\(folder.pages.count)")
+                                    .font(Theme.mono(9, weight: .medium))
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Theme.surfaceElevated)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .listRowBackground(Theme.surface)
+                        .accessibilityIdentifier("brain_folder_section_\(folder.path)")
                     }
                 }
             }
@@ -50,6 +87,54 @@ struct BrainView: View {
             guard !Task.isCancelled else { return }
             await model.searchBrain(query)
         }
+        .onChange(of: folderGroups.map(\.path)) {
+            guard !initializedFolders, !folderGroups.isEmpty else { return }
+            expandedFolders = Set(folderGroups.map(\.path))
+            initializedFolders = true
+        }
+        .onChange(of: selectedFolder) {
+            if let selectedFolder { expandedFolders.insert(selectedFolder) }
+        }
+    }
+
+    private var folderFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                folderChip("All", count: pages.count, folder: nil)
+                ForEach(folderGroups) { folder in
+                    folderChip(folder.path, count: folder.pages.count, folder: folder.path)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .padding(.bottom, 8)
+    }
+
+    private func folderChip(_ title: String, count: Int, folder: String?) -> some View {
+        Button { selectedFolder = folder } label: {
+            Text("\(title) (\(count))")
+                .font(Theme.mono(9, weight: .medium))
+                .foregroundStyle(selectedFolder == folder ? Theme.accent : Theme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(selectedFolder == folder ? Theme.mintTint : Theme.surface)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(selectedFolder == folder ? Theme.accent.opacity(0.4) : Theme.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title), \(count) pages")
+        .accessibilityIdentifier("brain_folder_\(folder ?? "all")")
+        .accessibilityValue(selectedFolder == folder ? "Selected" : "")
+    }
+
+    private func folderExpansion(_ folder: String) -> Binding<Bool> {
+        Binding(
+            get: { expandedFolders.contains(folder) },
+            set: { isExpanded in
+                if isExpanded { expandedFolders.insert(folder) }
+                else { expandedFolders.remove(folder) }
+            }
+        )
     }
 
     private var header: some View {
@@ -74,39 +159,17 @@ struct BrainView: View {
     }
 
     private func pageRow(path: String, title: String, detail: String, tags: [String]) -> some View {
-        Button {
+        BrainPageRow(title: title, detail: detail, tags: tags) {
             Task {
                 await model.openBrainPage(path: path)
                 showDetail = model.currentBrainPage != nil
             }
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(2)
-                if !tags.isEmpty {
-                    HStack(spacing: 5) {
-                        ForEach(tags.prefix(4), id: \.self) { tag in
-                            Text("#\(tag)")
-                                .font(Theme.mono(9))
-                                .foregroundStyle(Theme.cyan)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Theme.cyan.opacity(0.1))
-                                .clipShape(Capsule())
-                        }
-                    }
-                }
-            }
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
         }
-        .listRowBackground(Theme.surface)
-        .buttonStyle(.plain)
     }
+}
+
+private struct BrainFolder: Identifiable {
+    let path: String
+    let pages: [CloudBrainPageSummary]
+    var id: String { path }
 }

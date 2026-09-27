@@ -35,3 +35,16 @@ targets:
     dependencies:
       - package: JCodeKit
         product: JCodeKit
+
+  JCodeMobileUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/JCodeMobileUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jcode.cloud.ui-tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: JCodeMobile
+    dependencies:
+      - target: JCodeMobile

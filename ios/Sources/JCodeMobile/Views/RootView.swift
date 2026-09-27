@@ -7,28 +7,16 @@ struct RootView: View {
     @State private var deepLinkError: String?
 
     var body: some View {
-        GeometryReader { proxy in
-            ZStack {
-                Theme.background.ignoresSafeArea()
-                if model.activeServer == nil {
-                    PairingView()
-                } else {
-                    appShell
-                }
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            if model.activeServer == nil {
+                PairingView()
+            } else {
+                appShell
             }
-            .environment(\.compactEdgePads, CompactEdgePads(safeArea: proxy.safeAreaInsets))
         }
         .task {
-            guard let server = model.activeServer else { return }
-            switch model.session.phase {
-            case .disconnected, .failed: model.connect(to: server)
-            case .connecting, .connected, .reconnecting: break
-            }
-            await model.refreshDashboard()
-            await model.refreshSessionMeta()
-            await model.refreshModels()
-            await model.refreshBrainPages()
-            await model.refreshGraph()
+            await model.bootstrapFromBackend()
         }
         .onOpenURL { url in
             if let cloudGateway = cloudGateway(from: url) {
@@ -65,17 +53,19 @@ struct RootView: View {
             get: { model.selectedTab },
             set: { model.selectedTab = $0 }
         )) {
-            ChatView().tag(AppTab.chat)
             DashboardView().tag(AppTab.dashboard)
+            ChatView().tag(AppTab.chat)
             BrainView().tag(AppTab.brain)
             GraphsView().tag(AppTab.graphs)
         }
         .toolbar(.hidden, for: .tabBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            AppTabBar(selection: Binding(
-                get: { model.selectedTab },
-                set: { model.selectedTab = $0 }
-            ))
+            if model.selectedTab != .chat {
+                AppTabBar(selection: Binding(
+                    get: { model.selectedTab },
+                    set: { model.selectedTab = $0 }
+                ))
+            }
         }
     }
 

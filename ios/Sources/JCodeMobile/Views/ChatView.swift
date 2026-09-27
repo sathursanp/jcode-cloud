@@ -1,5 +1,6 @@
 import JCodeKit
 import SwiftUI
+import UIKit
 
 struct ChatView: View {
     @Environment(AppModel.self) private var model
@@ -8,6 +9,7 @@ struct ChatView: View {
     @State private var showModelPicker = false
     @State private var showSwarm = false
     @State private var sendCount = 0
+    @State private var keyboardVisible = false
 
     private var entries: [TranscriptEntry] {
         model.inspectingWorker == nil ? model.session.transcript : model.workerTranscript
@@ -46,6 +48,7 @@ struct ChatView: View {
             TranscriptView(
                 entries: entries,
                 isReasoning: model.inspectingWorker == nil && model.session.isReasoning,
+                keyboardVisible: keyboardVisible,
                 onSuggestion: { model.draft = $0 }
             )
             if model.inspectingWorker == nil, model.session.hasPendingInterrupts {
@@ -54,6 +57,7 @@ struct ChatView: View {
             }
             Composer(
                 draft: $model.draft,
+                keyboardVisible: $keyboardVisible,
                 isProcessing: model.inspectingWorker?.alive ?? model.session.isProcessing,
                 isConnected: model.isConnected,
                 onSend: { sendCount += 1; model.sendDraft() },
@@ -76,6 +80,28 @@ struct ChatView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
+            Button {
+                model.selectedTab = .dashboard
+                UIApplication.shared.sendAction(
+                    #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+                )
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .frame(width: 36, height: 36)
+                    .background(Theme.surface)
+                    .clipShape(Circle())
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat_back_dashboard")
+            .accessibilityLabel("Dashboard")
+            .contextMenu {
+                Button("Dashboard", systemImage: AppTab.dashboard.symbol) { model.selectedTab = .dashboard }
+                Button("Brain", systemImage: AppTab.brain.symbol) { model.selectedTab = .brain }
+                Button("Graphs", systemImage: AppTab.graphs.symbol) { model.selectedTab = .graphs }
+            }
             Button { showModelPicker = true } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(workerTitle ?? model.session.sessionTitle ?? "Jcode Cloud")

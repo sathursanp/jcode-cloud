@@ -1,0 +1,80 @@
+import XCTest
+
+final class TabSweepUITests: XCTestCase {
+    @MainActor
+    func testDashboardUsageBrainChatAndTabNavigation() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        let dashboardTab = app.buttons["tab_Dashboard"]
+        XCTAssertTrue(dashboardTab.waitForExistence(timeout: 20), "Dashboard should be the landing tab")
+        XCTAssertTrue(app.buttons["tab_Chat"].exists, "Chat navigation is available outside Chat")
+        XCTAssertTrue(app.staticTexts["REMAINING QUOTA"].waitForExistence(timeout: 10))
+        XCTAssertLessThanOrEqual(
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "recent_session_")).count,
+            10
+        )
+        capture("dashboard", app)
+
+        let tokenDay = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "token_day_")
+        ).firstMatch
+        XCTAssertTrue(tokenDay.waitForExistence(timeout: 15), "Daily token usage bars should be tappable")
+        tokenDay.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["daily_token_detail_card"].waitForExistence(timeout: 5),
+            "Selecting a day should show its detailed usage card"
+        )
+        let dashboardScroll = app.scrollViews.firstMatch
+        dashboardScroll.swipeUp()
+        XCTAssertTrue(app.staticTexts["PROMPT INPUT"].isHittable, "Daily token details should be visible below the chart")
+        capture("token_day_detail", app)
+        for _ in 0..<4 {
+            if app.staticTexts["Recent sessions"].exists { break }
+            dashboardScroll.swipeUp()
+        }
+        XCTAssertTrue(app.staticTexts["Recent sessions"].waitForExistence(timeout: 10))
+        XCTAssertLessThanOrEqual(
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "recent_session_")).count,
+            10
+        )
+        capture("recent_sessions", app)
+
+        app.buttons["tab_Brain"].tap()
+        let allFolders = app.buttons["brain_folder_all"]
+        XCTAssertTrue(allFolders.waitForExistence(timeout: 10), "Brain folder filters should be visible")
+        let folderChip = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@ AND identifier != %@", "brain_folder_", "brain_folder_all")
+        ).firstMatch
+        XCTAssertTrue(folderChip.waitForExistence(timeout: 10), "Brain should expose folder filters")
+        folderChip.tap()
+        XCTAssertEqual(folderChip.value as? String, "Selected")
+        capture("brain_folders", app)
+
+        app.buttons["tab_Graphs"].tap()
+        capture("graphs", app)
+
+        app.buttons["tab_Chat"].tap()
+        let backToDashboard = app.buttons["chat_back_dashboard"]
+        XCTAssertTrue(backToDashboard.waitForExistence(timeout: 10), "Chat navigation must remain reachable")
+        XCTAssertFalse(app.buttons["tab_Chat"].exists, "The floating tab bar is hidden in Chat")
+        capture("chat_restored_session", app)
+
+        let composer = app.textFields["Message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5), "Chat composer should be available")
+        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Composer tap should open the keyboard")
+        capture("chat_keyboard_composer", app)
+        backToDashboard.tap()
+        XCTAssertTrue(dashboardTab.waitForExistence(timeout: 5))
+        capture("dashboard_return", app)
+    }
+
+    @MainActor
+    private func capture(_ name: String, _ app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

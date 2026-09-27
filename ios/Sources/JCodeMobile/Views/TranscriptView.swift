@@ -11,6 +11,7 @@ import SwiftUI
 struct TranscriptView: View {
     let entries: [TranscriptEntry]
     let isReasoning: Bool
+    var keyboardVisible = false
     var onSuggestion: ((String) -> Void)? = nil
 
     /// True while the viewport is at (or near) the bottom of the content.
@@ -77,6 +78,10 @@ struct TranscriptView: View {
                 if isPinnedToBottom || entries.last?.role == .user {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
+            }
+            .onChange(of: keyboardVisible) {
+                guard keyboardVisible else { return }
+                proxy.scrollTo("bottom", anchor: .bottom)
             }
             .overlay(alignment: .bottomTrailing) {
                 if !isPinnedToBottom {

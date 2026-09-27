@@ -18,16 +18,39 @@ struct AppTabBar: View {
                     .foregroundStyle(selection == tab ? Theme.accent : Theme.textTertiary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
-                    .contentShape(Rectangle())
+                    .background {
+                        if selection == tab {
+                            Capsule(style: .continuous)
+                                .fill(Theme.mintTint)
+                                .overlay {
+                                    Capsule(style: .continuous)
+                                        .stroke(Theme.accent.opacity(0.4), lineWidth: 1)
+                                }
+                        }
+                    }
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("tab_\(tab.title)")
+                .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(selection == tab ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 4)
-        .background(Theme.surface)
-        .overlay(alignment: .top) { Hairline() }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .background {
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    Capsule(style: .continuous).fill(Theme.surfaceElevated.opacity(0.82))
+                }
+        }
+        .overlay {
+            Capsule(style: .continuous).stroke(Theme.borderStrong, lineWidth: 1)
+        }
+        .shadow(color: Theme.background.opacity(0.65), radius: 16, y: 8)
+        .padding(.horizontal, 20)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .animation(.snappy(duration: 0.2), value: selection)
     }
 }
