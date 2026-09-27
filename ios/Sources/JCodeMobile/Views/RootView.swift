@@ -49,16 +49,15 @@ struct RootView: View {
     }
 
     private var appShell: some View {
-        TabView(selection: Binding(
-            get: { model.selectedTab },
-            set: { model.selectedTab = $0 }
-        )) {
-            DashboardView().tag(AppTab.dashboard)
-            ChatView().tag(AppTab.chat)
-            BrainView().tag(AppTab.brain)
-            GraphsView().tag(AppTab.graphs)
+        Group {
+            switch model.selectedTab {
+            case .dashboard: DashboardView()
+            case .chat: ChatView()
+            case .brain: BrainView()
+            case .graphs: GraphsView()
+            }
         }
-        .toolbar(.hidden, for: .tabBar)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.selectedTab != .chat {
                 AppTabBar(selection: Binding(

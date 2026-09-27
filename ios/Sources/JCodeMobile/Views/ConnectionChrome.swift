@@ -33,6 +33,7 @@ struct StatusPill: View {
         .overlay { Capsule().stroke(isLive ? color.opacity(0.35) : Theme.border, lineWidth: 1) }
         .onAppear { pulse = true }
         .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("connection_status")
         .accessibilityLabel("Connection")
         .accessibilityValue(label)
     }

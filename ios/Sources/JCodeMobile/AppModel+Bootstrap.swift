@@ -60,51 +60,60 @@ extension AppModel {
             cloudState.errorMessage = error.localizedDescription
         }
 
+        let savedID = parentSessionID.flatMap { $0.isEmpty ? nil : $0 }
+        let savedValidationTask: Task<CloudSessionMessagesResponse?, Never>?
+        if let savedID, let client = cloudClient {
+            savedValidationTask = Task {
+                try? await client.fetchSessionMessages(sessionID: savedID, limit: 1)
+            }
+        } else {
+            savedValidationTask = nil
+        }
+
         await refreshDashboard()
+
+        let savedSummary = savedID.flatMap { id in
+            cloudSessions.first(where: { $0.id == id })
+        }
+        let backendSummary: CloudSessionSummary?
+        if savedSummary == nil, let savedID, let page = await savedValidationTask?.value,
+            page.session.id == savedID
+        {
+            backendSummary = page.session
+        } else {
+            savedValidationTask?.cancel()
+            backendSummary = nil
+        }
+        let gatewaySessionID = gatewayToken?.sessionId.flatMap { $0.isEmpty ? nil : $0 }
+        let targetSessionID = savedSummary?.id
+            ?? backendSummary?.id
+            ?? gatewaySessionID
+            ?? cloudSessions.first?.id
+        let targetSummary = savedSummary ?? backendSummary
+            ?? targetSessionID.flatMap { id in cloudSessions.first(where: { $0.id == id }) }
+
+        if let targetSessionID, !targetSessionID.isEmpty {
+            let workingDir = targetSummary?.workingDir.isEmpty == false
+                ? targetSummary?.workingDir ?? "/home/ubuntu"
+                : "/home/ubuntu"
+            let needsConnection: Bool
+            switch session.phase {
+            case .disconnected, .failed:
+                needsConnection = true
+            case .connected:
+                needsConnection = session.sessionID != targetSessionID
+            case .connecting, .reconnecting:
+                needsConnection = false
+            }
+            rememberSession(targetSessionID)
+            if needsConnection {
+                open(server, sessionID: targetSessionID, workingDir: workingDir)
+            }
+            await hydrateSession(sessionID: targetSessionID, summary: targetSummary)
+        }
+
         await refreshModels()
         await refreshBrainPages()
         await refreshGraph()
-
-        guard let client = cloudClient else { return }
-        var targetSessionID: String?
-        var targetSummary: CloudSessionSummary?
-        if let saved = parentSessionID, let listed = cloudSessions.first(where: { $0.id == saved }) {
-            targetSessionID = saved
-            targetSummary = listed
-        } else if let saved = parentSessionID,
-            let page = try? await client.fetchSessionMessages(sessionID: saved, limit: 1)
-        {
-            targetSessionID = saved
-            targetSummary = page.session
-        }
-        if targetSessionID == nil {
-            targetSessionID = gatewayToken?.sessionId.flatMap { $0.isEmpty ? nil : $0 }
-                ?? cloudSessions.first?.id
-        }
-        guard let targetSessionID, !targetSessionID.isEmpty else { return }
-        if targetSummary == nil {
-            if let listed = cloudSessions.first(where: { $0.id == targetSessionID }) {
-                targetSummary = listed
-            } else if let page = try? await client.fetchSessionMessages(sessionID: targetSessionID, limit: 1) {
-                targetSummary = page.session
-            }
-        }
-
-        let wasConnectedToDifferentSession = session.phase == .connected
-            && session.sessionID != targetSessionID
-        rememberSession(targetSessionID)
-        await hydrateSession(sessionID: targetSessionID, summary: targetSummary)
-
-        let workingDir = targetSummary?.workingDir.isEmpty == false
-            ? targetSummary?.workingDir ?? "/home/ubuntu"
-            : "/home/ubuntu"
-        switch session.phase {
-        case .disconnected, .failed:
-            open(server, sessionID: targetSessionID, workingDir: workingDir)
-        case .connected where wasConnectedToDifferentSession:
-            open(server, sessionID: targetSessionID, workingDir: workingDir)
-        case .connecting, .connected, .reconnecting:
-            break
-        }
     }
 }

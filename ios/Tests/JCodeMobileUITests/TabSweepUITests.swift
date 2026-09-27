@@ -10,6 +10,15 @@ final class TabSweepUITests: XCTestCase {
         XCTAssertTrue(dashboardTab.waitForExistence(timeout: 20), "Dashboard should be the landing tab")
         XCTAssertTrue(app.buttons["tab_Chat"].exists, "Chat navigation is available outside Chat")
         XCTAssertTrue(app.staticTexts["REMAINING QUOTA"].waitForExistence(timeout: 10))
+        let connectionStatus = app.descendants(matching: .any)["connection_status"]
+        XCTAssertTrue(connectionStatus.waitForExistence(timeout: 30))
+        let liveStatus = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "live"), object: connectionStatus
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [liveStatus], timeout: 15), .completed,
+            "The restored session should connect on the Dashboard"
+        )
         XCTAssertLessThanOrEqual(
             app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "recent_session_")).count,
             10
@@ -47,6 +56,7 @@ final class TabSweepUITests: XCTestCase {
             NSPredicate(format: "identifier BEGINSWITH %@ AND identifier != %@", "brain_folder_", "brain_folder_all")
         ).firstMatch
         XCTAssertTrue(folderChip.waitForExistence(timeout: 10), "Brain should expose folder filters")
+        XCTAssertNotEqual(folderChip.identifier, "brain_folder__attic", "Underscore folders should sort last")
         folderChip.tap()
         XCTAssertEqual(folderChip.value as? String, "Selected")
         capture("brain_folders", app)
@@ -58,12 +68,23 @@ final class TabSweepUITests: XCTestCase {
         let backToDashboard = app.buttons["chat_back_dashboard"]
         XCTAssertTrue(backToDashboard.waitForExistence(timeout: 10), "Chat navigation must remain reachable")
         XCTAssertFalse(app.buttons["tab_Chat"].exists, "The floating tab bar is hidden in Chat")
+        XCTAssertEqual(connectionStatus.value as? String, "live")
         capture("chat_restored_session", app)
 
         let composer = app.textFields["Message"]
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "Chat composer should be available")
         composer.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Composer tap should open the keyboard")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Composer tap should open the software keyboard")
+        XCTAssertGreaterThan(keyboard.frame.height, 200, "The full software keyboard should be visible")
+        XCTAssertTrue(keyboard.isHittable, "The software keyboard should be on-screen")
+        XCTAssertLessThan(keyboard.frame.minY, app.frame.maxY, "The keyboard should overlap the app's visible screen area")
+        XCTAssertLessThanOrEqual(
+            composer.frame.maxY,
+            keyboard.frame.minY,
+            "Composer should sit above the software keyboard"
+        )
+        XCTAssertEqual(connectionStatus.value as? String, "live")
         capture("chat_keyboard_composer", app)
         backToDashboard.tap()
         XCTAssertTrue(dashboardTab.waitForExistence(timeout: 5))

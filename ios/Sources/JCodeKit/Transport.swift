@@ -14,46 +14,29 @@ public protocol WebSocketTransport: Sendable {
 
 /// URLSession-backed transport used in production.
 ///
-/// Auth is sent via `Authorization: Bearer <token>` on the upgrade request,
-/// matching the gateway's preferred auth source.
+/// Auth is sent in both the upgrade request header and query string for
+/// compatibility with URLSession WebSocket handshake behavior on Apple OSes.
 public actor URLSessionWebSocketTransport: WebSocketTransport {
     private var task: URLSessionWebSocketTask?
 
     public init() {}
 
     public func connect(url: URL, authToken: String) async throws {
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: Self.authenticatedURL(url: url, authToken: authToken))
         request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 10
         let task = URLSession.shared.webSocketTask(with: request)
         task.resume()
         self.task = task
-        // Force the handshake to complete (and surface auth failures) by
-        // sending a WebSocket-level ping before declaring success.
-        do {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                task.sendPing { error in
-                    if let error {
-                        cont.resume(throwing: error)
-                    } else {
-                        cont.resume()
-                    }
-                }
-            }
-        } catch {
-            // The gateway rejects unknown/revoked tokens at the upgrade with
-            // 401. Surface that distinctly so the connection loop can stop
-            // retrying and prompt a re-pair instead of backing off forever.
-            if let http = task.response as? HTTPURLResponse, http.statusCode == 401 {
-                throw TransportError.unauthorized
-            }
-            throw error
-        }
     }
 
     public func send(text: String) async throws {
         guard let task else { throw TransportError.notConnected }
-        try await task.send(.string(text))
+        do {
+            try await task.send(.string(text))
+        } catch {
+            throw Self.mapTransportError(error, response: task.response)
+        }
     }
 
     public func receiveText() async throws -> String? {
@@ -63,12 +46,14 @@ public actor URLSessionWebSocketTransport: WebSocketTransport {
             do {
                 message = try await task.receive()
             } catch {
+                let mapped = Self.mapTransportError(error, response: task.response)
+                if case TransportError.unauthorized = mapped { throw mapped }
                 // Treat close as end-of-stream rather than error when the
                 // task reports a normal closure.
                 if task.closeCode != .invalid {
                     return nil
                 }
-                throw error
+                throw mapped
             }
             switch message {
             case .string(let text):
@@ -86,6 +71,21 @@ public actor URLSessionWebSocketTransport: WebSocketTransport {
     public func close() async {
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
+    }
+
+    static func authenticatedURL(url: URL, authToken: String) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+        var queryItems = components.queryItems ?? []
+        guard !queryItems.contains(where: { $0.name == "token" }) else { return url }
+        queryItems.append(URLQueryItem(name: "token", value: authToken))
+        components.queryItems = queryItems
+        return components.url ?? url
+    }
+
+    static func mapTransportError(_ error: Error, response: URLResponse?) -> Error {
+        (response as? HTTPURLResponse)?.statusCode == 401 ? TransportError.unauthorized : error
     }
 }
 

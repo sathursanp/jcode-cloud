@@ -179,8 +179,14 @@ public enum SessionReducer {
         tokenTotals: CloudSessionTokenTotals? = nil
     ) -> SessionState {
         var state = state
-        let visibleMessages = messages.filter { !$0.isMachine }
-        state.transcript = visibleMessages.map { message in
+        let visibleMessages = messages.compactMap { message -> (CloudTranscriptMessage, String)? in
+            guard !message.isMachine,
+                let content = visibleTranscriptContent(role: message.role, content: message.content)
+            else { return nil }
+            return (message, content)
+        }
+        state.transcript = visibleMessages.map { item in
+            let (message, content) = item
             let role: TranscriptEntry.Role
             switch message.role.lowercased() {
             case "user": role = .user
@@ -210,7 +216,7 @@ public enum SessionReducer {
             return TranscriptEntry(
                 id: UUID(uuidString: message.id) ?? stableUUID(for: message.id),
                 role: role,
-                text: message.content,
+                text: content,
                 reasoning: message.reasoning,
                 toolCalls: toolCalls
             )
@@ -225,8 +231,8 @@ public enum SessionReducer {
             let runningStatuses = ["running", "streaming", "thinking", "processing"]
             state.isProcessing = runningStatuses.contains(session.status.lowercased())
         }
-        if visibleMessages.contains(where: { message in
-            message.toolCalls.contains {
+        if visibleMessages.contains(where: { item in
+            item.0.toolCalls.contains {
                 ["running", "executing", "streaming", "streaming_input", "input"]
                     .contains($0.status.lowercased())
             }
@@ -504,7 +510,9 @@ public enum SessionReducer {
         // authoritative view, used on connect and reconnect.
         if !preserveRESTTranscript {
             state.transcript = payload.messages.compactMap { message in
-                guard !isMachineHistoryMessage(message) else { return nil }
+                guard let content = visibleTranscriptContent(
+                    role: message.role, content: message.content
+                ) else { return nil }
                 let role: TranscriptEntry.Role
                 switch message.role {
                 case "user": role = .user
@@ -528,23 +536,39 @@ public enum SessionReducer {
                         .init(id: name, name: name, status: .succeeded)
                     }
                 }
-                if message.content.isEmpty && toolCalls.isEmpty { return nil }
-                return TranscriptEntry(role: role, text: message.content, toolCalls: toolCalls)
+                if content.isEmpty && toolCalls.isEmpty { return nil }
+                return TranscriptEntry(role: role, text: content, toolCalls: toolCalls)
             }
         }
         return state
     }
 
-    private static func isMachineHistoryMessage(_ message: HistoryMessage) -> Bool {
-        guard message.role.lowercased() == "user" else { return false }
-        let content = message.content.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    private static func visibleTranscriptContent(role: String, content: String) -> String? {
+        guard role.lowercased() == "user" else { return content }
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.lowercased()
+        if normalized.hasPrefix("you are entering planning mode.") {
+            return trimmed.split(separator: "\n").map(String.init)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { $0.lowercased().hasPrefix("goal:") } ?? "Plan request"
+        }
+        if normalized.hasPrefix("you are continuing this session.") {
+            if let range = trimmed.range(of: "Additional instructions:", options: .caseInsensitive) {
+                return String(trimmed[range.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return "Continue session"
+        }
         let prefixes = [
             "[auto]", "[automated ", "[recovered", "<system-reminder>",
             "🐝 **swarm await finished**", "**background task", "⚠ file activity:",
             "dm from ", "broadcast from "
         ]
-        return prefixes.contains(where: content.hasPrefix)
-            || (content.hasPrefix("you have ") && content.contains(" incomplete todo"))
+        if prefixes.contains(where: normalized.hasPrefix)
+            || (normalized.hasPrefix("you have ") && normalized.contains(" incomplete todo"))
+        {
+            return nil
+        }
+        return content
     }
 
     private static func stableUUID(for value: String) -> UUID {

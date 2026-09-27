@@ -267,6 +267,26 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     #expect(first.isProcessing)
 }
 
+@Test func replaceTranscriptReducesExpandedPlanningPromptsToUserIntent() throws {
+    let response = try decode(
+        CloudSessionMessagesResponse.self,
+        #"{"session":{"id":"session_prompts"},"messages":[{"id":"plan","role":"user","content":"You are entering planning mode.\n\nGoal: write a focused plan\n\nYour job is to produce a clear, concrete plan.","is_machine":false},{"id":"continue","role":"user","content":"You are continuing this session.\n\nContinue where you left off.\n\nAdditional instructions: check the current behavior","is_machine":false},{"id":"answer","role":"assistant","content":"answer"}],"page":{}}"#
+    )
+    let state = SessionReducer.replaceTranscript(in: SessionState(), with: response.messages)
+    #expect(state.transcript.map(\.text) == [
+        "Goal: write a focused plan", "Additional instructions: check the current behavior", "answer"
+    ])
+}
+
+@Test func historyReducesExpandedPlanningPromptsToUserIntent() throws {
+    let history = #"{"type":"history","id":1,"session_id":"session_prompts","messages":[{"role":"user","content":"You are entering planning mode.\n\nGoal: write a focused plan\n\nYour job is to produce a clear, concrete plan."},{"role":"user","content":"You are continuing this session.\n\nContinue where you left off.\n\nAdditional instructions: check the current behavior"}]}"#
+    let event = try ServerEvent.decode(line: history)
+    let state = SessionReducer.reduce(SessionState(), .event(event))
+    #expect(state.transcript.map { $0.text } == [
+        "Goal: write a focused plan", "Additional instructions: check the current behavior"
+    ])
+}
+
 @Test func historyPreservesRicherRESTTranscriptAndFiltersMachineUserMessages() throws {
     let rest = try decode(
         CloudSessionMessagesResponse.self,

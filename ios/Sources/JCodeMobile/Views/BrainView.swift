@@ -19,7 +19,14 @@ struct BrainView: View {
             return directory.isEmpty ? "Root" : directory
         }
         return groups.map { BrainFolder(path: $0.key, pages: $0.value.sorted { $0.path < $1.path }) }
-            .sorted { $0.path.localizedCaseInsensitiveCompare($1.path) == .orderedAscending }
+            .sorted { lhs, rhs in
+                if lhs.path == "Root" { return rhs.path != "Root" }
+                if rhs.path == "Root" { return false }
+                let lhsIsPrivate = lhs.path.hasPrefix("_")
+                let rhsIsPrivate = rhs.path.hasPrefix("_")
+                if lhsIsPrivate != rhsIsPrivate { return !lhsIsPrivate }
+                return lhs.path.localizedCaseInsensitiveCompare(rhs.path) == .orderedAscending
+            }
     }
 
     var body: some View {
