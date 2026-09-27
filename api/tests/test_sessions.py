@@ -1141,18 +1141,6 @@ def test_session_titles_prefer_custom_title_in_files_and_database_fallback(tmp_p
     assert result["sessions"][0]["title"] == "Custom"
 
 
-def test_persisting_title_updates_custom_title_too(tmp_path, monkeypatch):
-    session_dir = tmp_path / "sessions"
-    session_dir.mkdir()
-    session_id = "session_title_1700000000000_ab"
-    write_session(session_dir, session_id, title="Old", custom_title="Older")
-    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
-
-    assert sessions._persist_session_field(session_id, "title", "New") is True
-    data = json.loads((session_dir / f"{session_id}.json").read_text(encoding="utf-8"))
-    assert data["title"] == data["custom_title"] == "New"
-
-
 def test_create_session_subscribes_without_takeover_and_renames(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -1262,6 +1250,128 @@ def test_create_session_uses_default_title_and_is_immediately_loadable(tmp_path,
     }
 
 
+def test_create_session_waits_briefly_for_daemon_snapshot(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    session_path = session_dir / "session_new.json"
+
+    class FakeGateway:
+        def __init__(self):
+            self.sock = SimpleNamespace(settimeout=lambda value: None)
+            self.events = iter(
+                [
+                    {"type": "session", "session_id": "session_new"},
+                    {"type": "done", "id": 1},
+                    {"type": "done", "id": 2},
+                ]
+            )
+
+        def send_json(self, value):
+            pass
+
+        def recv_json(self):
+            return next(self.events)
+
+        def close(self):
+            pass
+
+    def write_daemon_snapshot(_):
+        session_path.write_text(
+            json.dumps({"id": "session_new", "title": "daemon title", "messages": []}),
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: FakeGateway())
+    monkeypatch.setattr(sessions.time, "sleep", write_daemon_snapshot)
+
+    assert sessions.create_session("/tmp/project", "requested title")["session_id"] == "session_new"
+    assert json.loads(session_path.read_text(encoding="utf-8"))["title"] == "daemon title"
+
+
+def test_normalized_session_cache_hits_and_invalidates_for_snapshot_and_journal(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_cache_1700000000000_ab"
+    write_snapshot(
+        session_dir,
+        session_id,
+        messages=[{"id": "base", "role": "user", "content": "base message"}],
+    )
+    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(tmp_path / "active"))
+    normalize_calls = 0
+    normalize = sessions._normalize_transcript
+
+    def recording_normalize(messages):
+        nonlocal normalize_calls
+        normalize_calls += 1
+        return normalize(messages)
+
+    monkeypatch.setattr(sessions, "_normalize_transcript", recording_normalize)
+
+    sessions.get_session_meta(
+        session_id, sessions_dir=str(session_dir), proc_root=str(tmp_path / "missing-proc")
+    )
+    initial = sessions.get_session_messages(
+        session_id, sessions_dir=str(session_dir), proc_root=str(tmp_path / "missing-proc")
+    )
+    assert normalize_calls == 1
+    assert [message["id"] for message in initial["messages"]] == ["base"]
+
+    journal = session_dir / f"{session_id}.journal.jsonl"
+    journal.write_text(
+        json.dumps({"append_messages": [{"id": "journal", "role": "assistant", "content": "new"}]})
+        + "\n",
+        encoding="utf-8",
+    )
+    after_journal = sessions.get_session_meta(
+        session_id, sessions_dir=str(session_dir), proc_root=str(tmp_path / "missing-proc")
+    )
+    page = sessions.get_session_messages(
+        session_id, sessions_dir=str(session_dir), proc_root=str(tmp_path / "missing-proc")
+    )
+    assert normalize_calls == 2
+    assert after_journal["token_totals"] == {"input": 0, "output": 0}
+    assert [message["id"] for message in page["messages"]] == ["base", "journal"]
+
+    write_snapshot(
+        session_dir,
+        session_id,
+        messages=[
+            {"id": "base", "role": "user", "content": "base message"},
+            {"id": "snapshot", "role": "assistant", "content": "snapshot update"},
+        ],
+    )
+    detail = sessions.get_session_detail(
+        session_id, sessions_dir=str(session_dir), proc_root=str(tmp_path / "missing-proc")
+    )
+    assert normalize_calls == 3
+    assert {message["id"] for message in detail["messages"]} == {"base", "snapshot", "journal"}
+
+
+def test_load_session_file_retries_when_snapshot_generation_changes_mid_read(tmp_path, monkeypatch):
+    session_id = "session_race_1700000000000_ab"
+    write_session(tmp_path, session_id, messages=[{"id": "message", "role": "user", "content": "ok"}])
+    signatures = iter([(1, 1, 1, 1), (2, 2, 2, 2), (2, 2, 2, 2), (2, 2, 2, 2)])
+    monkeypatch.setattr(sessions, "_session_stat_key", lambda *_: next(signatures))
+    original_load = json.load
+    snapshot_reads = 0
+
+    def count_snapshot_reads(handle):
+        nonlocal snapshot_reads
+        snapshot_reads += 1
+        return original_load(handle)
+
+    monkeypatch.setattr(sessions.json, "load", count_snapshot_reads)
+
+    result = sessions._load_session_file(session_id, str(tmp_path))
+
+    assert snapshot_reads == 2
+    assert result["messages"][0]["id"] == "message"
+
+
 def test_message_falls_back_to_persistent_gateway_delivery(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -1307,6 +1417,74 @@ def test_message_falls_back_to_persistent_gateway_delivery(tmp_path, monkeypatch
     assert gateway.sent[0]["target_session_id"] == session_id
     assert gateway.sent[0]["allow_session_takeover"] is False
     assert gateway.sent[0]["crash_on_disconnect"] is False
+
+
+def test_session_message_dispatch_is_serialized_per_session(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_serial_1700000000000_ab"
+    write_session(session_dir, session_id)
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    first_send_started = Event()
+    allow_first_send = Event()
+    second_connected = Event()
+    gateways = []
+
+    class FakeGateway:
+        def __init__(self, index):
+            self.index = index
+            self.sock = SimpleNamespace(settimeout=lambda value: None)
+            self.sent = []
+            self.events = iter(
+                [
+                    {"type": "session", "session_id": session_id},
+                    {"type": "done", "id": 1},
+                    {"type": "history", "id": 1, "activity": {"is_processing": False}},
+                    {"type": "done", "id": 2},
+                ]
+            )
+
+        def send_json(self, value):
+            self.sent.append(value)
+            if value.get("type") == "message" and self.index == 0:
+                first_send_started.set()
+                if not allow_first_send.wait(3):
+                    raise TimeoutError("test did not release first gateway send")
+
+        def recv_json(self):
+            return next(self.events)
+
+        def close(self):
+            pass
+
+    def connect(*args, **kwargs):
+        gateway = FakeGateway(len(gateways))
+        gateways.append(gateway)
+        if gateway.index == 1:
+            second_connected.set()
+        return gateway
+
+    monkeypatch.setattr(sessions, "_gateway_connect", connect)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(
+            sessions.perform_session_action, session_id, {"action": "message", "content": "one"}
+        )
+        assert first_send_started.wait(2)
+        second = pool.submit(
+            sessions.perform_session_action, session_id, {"action": "message", "content": "two"}
+        )
+        assert not second_connected.wait(0.1)
+        allow_first_send.set()
+        assert first.result(timeout=5)["ok"] is True
+        assert second.result(timeout=5)["ok"] is True
+
+    assert len(gateways) == 2
+    assert [gateway.sent[-1]["content"] for gateway in gateways] == ["one", "two"]
 
 
 def test_live_session_message_uses_gateway_background_not_transcript(tmp_path, monkeypatch):
@@ -1477,25 +1655,62 @@ def test_handoff_action_posts_label_and_returns_thread_url(tmp_path, monkeypatch
     assert requests[0][1] == 10
 
 
-def test_model_change_persists_atomically_only_when_not_processing(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("action", "expected_request", "completion"),
+    [
+        (
+            {"action": "set_model", "model": "new-model"},
+            {"type": "set_model", "id": 2, "model": "new-model"},
+            {"type": "model_changed", "id": 2, "model": "new-model"},
+        ),
+        (
+            {"action": "set_reasoning_effort", "effort": "xhigh"},
+            {"type": "set_reasoning_effort", "id": 2, "effort": "xhigh"},
+            {"type": "reasoning_effort_changed", "id": 2, "effort": "xhigh"},
+        ),
+        (
+            {"action": "rename", "content": "new title"},
+            {"type": "rename_session", "id": 2, "title": "new title"},
+            {"type": "done", "id": 2},
+        ),
+    ],
+)
+def test_session_mutations_leave_snapshot_and_journal_daemon_owned(
+    tmp_path, monkeypatch, action, expected_request, completion
+):
     from types import SimpleNamespace
 
     session_dir = tmp_path / "sessions"
     session_dir.mkdir()
     session_id = "session_change_1700000000000_ab"
-    write_session(session_dir, session_id, model="old-model", reasoning_effort="low")
+    write_session(
+        session_dir,
+        session_id,
+        title="old title",
+        model="old-model",
+        reasoning_effort="low",
+    )
+    journal_path = session_dir / f"{session_id}.journal.jsonl"
+    journal_path.write_text(
+        json.dumps({"append_messages": [{"id": "journal", "role": "user", "content": "preserve"}]})
+        + "\n",
+        encoding="utf-8",
+    )
+    snapshot_path = session_dir / f"{session_id}.json"
+    snapshot_before = snapshot_path.read_bytes()
+    journal_before = journal_path.read_bytes()
     monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
 
     class FakeGateway:
-        def __init__(self, is_processing, completion_event):
+        def __init__(self):
             self.sock = SimpleNamespace(settimeout=lambda value: None)
             self.sent = []
             self.events = iter(
                 [
                     {"type": "session", "session_id": session_id},
                     {"type": "done", "id": 1},
-                    {"type": "history", "id": 1, "activity": {"is_processing": is_processing}},
-                    completion_event,
+                    {"type": "history", "id": 1, "activity": {"is_processing": False}},
+                    completion,
                 ]
             )
 
@@ -1508,21 +1723,15 @@ def test_model_change_persists_atomically_only_when_not_processing(tmp_path, mon
         def close(self):
             pass
 
-    idle = FakeGateway(False, {"type": "model_changed", "id": 2, "model": "new-model"})
-    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: idle)
-    result = sessions.perform_session_action(session_id, {"action": "set_model", "model": "new-model"})
-    saved = json.loads((session_dir / f"{session_id}.json").read_text(encoding="utf-8"))
-    assert result["ok"] is True
-    assert idle.sent[-1] == {"type": "set_model", "id": 2, "model": "new-model"}
-    assert saved["model"] == "new-model"
+    gateway = FakeGateway()
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: gateway)
 
-    busy = FakeGateway(True, {"type": "done", "id": 2})
-    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: busy)
-    result = sessions.perform_session_action(session_id, {"action": "rename", "content": "busy title"})
-    saved = json.loads((session_dir / f"{session_id}.json").read_text(encoding="utf-8"))
+    result = sessions.perform_session_action(session_id, action)
+
     assert result["ok"] is True
-    assert busy.sent[-1] == {"type": "rename_session", "id": 2, "title": "busy title"}
-    assert saved.get("title") is None
+    assert gateway.sent[-1] == expected_request
+    assert snapshot_path.read_bytes() == snapshot_before
+    assert journal_path.read_bytes() == journal_before
 
 
 @pytest.mark.parametrize(

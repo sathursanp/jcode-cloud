@@ -429,10 +429,148 @@ def test_create_session_and_action_routes_return_service_results(monkeypatch):
         "action": "message",
         "delivery": "gateway_background",
         "detail": None,
+        "deduplicated": False,
+        "client_op_id": None,
     }
     assert dispatched[0]["images"] == [
         {"mime_type": "image/jpeg", "data_base64": "/9j/"}
     ]
+
+
+def test_session_action_client_op_id_deduplicates_and_conflicts(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_idempotent_1700000000000_ab"
+    (session_dir / f"{session_id}.json").write_text(
+        json.dumps({"id": session_id, "working_dir": "/tmp/project", "messages": []}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+
+    class FakeGateway:
+        def __init__(self):
+            self.sock = SimpleNamespace(settimeout=lambda value: None)
+            self.sent = []
+            self.events = iter(
+                [
+                    {"type": "session", "session_id": session_id},
+                    {"type": "done", "id": 1},
+                    {"type": "history", "id": 1, "activity": {"is_processing": False}},
+                    {"type": "done", "id": 2},
+                ]
+            )
+
+        def send_json(self, value):
+            self.sent.append(value)
+
+        def recv_json(self):
+            return next(self.events)
+
+        def close(self):
+            pass
+
+    gateways = []
+
+    def connect(*args, **kwargs):
+        gateway = FakeGateway()
+        gateways.append(gateway)
+        return gateway
+
+    monkeypatch.setattr(sessions, "_gateway_connect", connect)
+    client = TestClient(create_app())
+    path = f"/api/v2/sessions/{session_id}/messages"
+    first = client.post(path, json={"action": "message", "content": "hello", "client_op_id": "op-1"})
+    duplicate = client.post(path, json={"action": "message", "content": "hello", "client_op_id": "op-1"})
+    conflict = client.post(path, json={"action": "message", "content": "different", "client_op_id": "op-1"})
+
+    assert first.status_code == duplicate.status_code == 200
+    assert first.json()["client_op_id"] == duplicate.json()["client_op_id"] == "op-1"
+    assert first.json()["deduplicated"] is False
+    assert duplicate.json()["deduplicated"] is True
+    assert len(gateways) == 1
+    assert [request["type"] for request in gateways[0].sent].count("message") == 1
+    assert conflict.status_code == 409
+    assert conflict.json() == {"detail": "client_op_id already used with a different payload"}
+
+
+def test_session_action_request_validates_client_op_id():
+    assert SessionActionRequest(action="set_model", model="model", client_op_id="client:op-1")
+    with pytest.raises(ValueError):
+        SessionActionRequest(action="set_model", model="model", client_op_id="not valid")
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "127.0.0.1:8080",
+        "localhost",
+        "[::1]:8080",
+        "jcode-cloud:8080",
+        "100.69.126.47:8080",
+        "device.tailabc.ts.net:8080",
+        "testserver",
+    ],
+)
+def test_host_guard_allows_loopback_and_tailnet_hosts(host):
+    response = TestClient(create_app()).get("/api/v2/health", headers={"Host": host})
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://127.0.0.1:8080",
+        "http://jcode-cloud:8080",
+        "http://100.69.126.47:8080",
+        "https://device.tailabc.ts.net",
+    ],
+)
+def test_origin_guard_allows_loopback_and_tailnet_origins(origin, monkeypatch):
+    monkeypatch.setattr(
+        gateway_token,
+        "read_gateway_token",
+        lambda gateway_ws: {"token": "test-token", "gateway_ws": gateway_ws},
+    )
+    response = TestClient(create_app()).post("/api/v2/gateway-token", headers={"Origin": origin})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_origin_guard_allows_missing_origin_and_gateway_token_is_not_stored(monkeypatch):
+    monkeypatch.setattr(
+        gateway_token,
+        "read_gateway_token",
+        lambda gateway_ws: {"token": "test-token", "gateway_ws": gateway_ws},
+    )
+    response = TestClient(create_app()).post("/api/v2/gateway-token")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_request_guard_rejects_external_origin_and_host(monkeypatch):
+    monkeypatch.setattr(
+        gateway_token,
+        "read_gateway_token",
+        lambda **kwargs: pytest.fail("disallowed origin reached gateway token handler"),
+    )
+    client = TestClient(create_app())
+
+    origin = client.post("/api/v2/gateway-token", headers={"Origin": "https://evil.example.com"})
+    host = client.get("/api/v2/health", headers={"Host": "evil.example.com"})
+
+    assert origin.status_code == 403
+    assert origin.json() == {"detail": "Forbidden origin"}
+    assert host.status_code == 403
+    assert host.json() == {"detail": "Forbidden host"}
+
+
+def test_gateway_token_error_keeps_500_and_no_store(monkeypatch):
+    monkeypatch.setattr(gateway_token, "read_gateway_token", lambda **kwargs: {"error": "missing"})
+    response = TestClient(create_app()).post("/api/v2/gateway-token")
+    assert response.status_code == 500
+    assert response.headers["cache-control"] == "no-store"
 
 
 def test_sessions_route_passes_query_limit_and_revision(monkeypatch, tmp_path):

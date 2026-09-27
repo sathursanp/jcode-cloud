@@ -276,6 +276,9 @@ class SessionActionRequest(APIModel):
     model: str | None = None
     effort: str | None = None
     urgent: bool = False
+    client_op_id: str | None = Field(
+        default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$"
+    )
     images: list[SessionImageAttachment] = Field(default_factory=list, max_length=MAX_IMAGE_COUNT)
 
     @model_validator(mode="before")
@@ -314,6 +317,8 @@ class SessionActionResponse(APIModel):
     action: str
     delivery: str = ""
     detail: str | None = None
+    deduplicated: bool = False
+    client_op_id: str | None = None
 
 
 class SessionCounts(APIModel):

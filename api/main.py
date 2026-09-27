@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import time
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -51,9 +53,55 @@ except ImportError:  # pragma: no cover - supports `cd api` local imports
 API_VERSION = os.environ.get("JCODE_API_VERSION", "2.0")
 
 
+def _is_allowed_hostname(hostname: str | None) -> bool:
+    if not hostname:
+        return False
+    name = hostname.strip().strip("[]").rstrip(".").lower()
+    if name in {"127.0.0.1", "localhost", "::1", "jcode-cloud", "testserver"}:
+        return True
+    if name.endswith(".ts.net") and name[:-7]:
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return address.version == 4 and (
+        address in ipaddress.ip_network("100.64.0.0/10")
+        or address in ipaddress.ip_network("127.0.0.0/8")
+    )
+
+
+def _host_header_hostname(host: str) -> str:
+    value = host.strip()
+    if value.startswith("["):
+        closing = value.find("]")
+        if closing >= 0:
+            return value[1:closing]
+    if value.count(":") == 1:
+        return value.rsplit(":", 1)[0]
+    return value
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="jcode API", version=API_VERSION)
     app.state.started_at = time.monotonic()
+
+    @app.middleware("http")
+    async def tailnet_request_guard(request: Request, call_next):
+        host = request.headers.get("host")
+        if host is not None and not _is_allowed_hostname(_host_header_hostname(host)):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden host"})
+        if request.method in {"POST", "PUT", "DELETE", "PATCH"}:
+            origin = request.headers.get("origin")
+            if origin is not None:
+                try:
+                    origin_host = urlsplit(origin).hostname
+                except ValueError:
+                    origin_host = None
+                if not _is_allowed_hostname(origin_host):
+                    return JSONResponse(status_code=403, content={"detail": "Forbidden origin"})
+        return await call_next(request)
+
     router = APIRouter(prefix="/api/v2")
 
     @router.get("/health", response_model=HealthResponse)
@@ -138,6 +186,11 @@ def create_app() -> FastAPI:
         if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
             raise HTTPException(status_code=400, detail="Invalid session id")
         result = sessions.perform_session_action(session_id, body.model_dump())
+        if result.get("conflict") is True:
+            raise HTTPException(
+                status_code=409,
+                detail=result.get("detail") or "client_op_id conflict",
+            )
         if result.get("detail") == "Session not found":
             raise HTTPException(status_code=404, detail="Session not found")
         return {**result, "session_id": session_id, "action": body.action}
@@ -152,9 +205,11 @@ def create_app() -> FastAPI:
             scheme = "wss" if request.url.scheme == "https" else "ws"
             gateway_ws = f"{scheme}://{host}:7643/ws"
         payload = gateway_token.read_gateway_token(gateway_ws=gateway_ws)
-        if payload.get("error"):
-            return JSONResponse(status_code=500, content=payload)
-        return payload
+        return JSONResponse(
+            status_code=500 if payload.get("error") else 200,
+            content=payload,
+            headers={"Cache-Control": "no-store"},
+        )
 
     @router.get("/graphs/{name}")
     def get_graph(name: str):

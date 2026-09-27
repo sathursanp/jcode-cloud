@@ -9,10 +9,10 @@ import socket
 import sqlite3
 import struct
 import subprocess
-import tempfile
 import threading
 import tomllib
 import time
+from collections import OrderedDict
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -62,7 +62,16 @@ SESSION_TAIL_BYTES = 16384
 SESSION_JOURNAL_FIELDS = ("parent_id", "title", "custom_title", "updated_at")
 _models_cache: dict[str, Any] = {"expires": 0.0, "payload": None}
 _JSON_DECODER = json.JSONDecoder()
-_session_write_lock = threading.Lock()
+_transcript_cache_lock = threading.Lock()
+MAX_TRANSCRIPT_CACHE = 16
+_TRANSCRIPT_CACHE: OrderedDict[
+    tuple[str, str],
+    tuple[tuple[int, int, int, int], dict, list[dict], dict[str, int], dict[str, str]],
+] = OrderedDict()
+_dispatch_locks_guard = threading.Lock()
+_session_dispatch_locks: dict[str, threading.Lock] = {}
+MAX_OP_LEDGER = 512
+_op_ledger: OrderedDict[tuple[str, str], dict] = OrderedDict()
 
 TERMINAL_STATUSES = {
     "cancelled",
@@ -133,58 +142,85 @@ def _unix_seconds(value: Any) -> int | None:
         return None
 
 
+def _file_stat_sig(path: str) -> tuple[int, int]:
+    try:
+        stat = os.stat(path)
+        return stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return 0, 0
+
+
+def _session_stat_key(session_id: str, sessions_dir: str) -> tuple[int, int, int, int]:
+    return (
+        *_file_stat_sig(os.path.join(sessions_dir, f"{session_id}.json")),
+        *_file_stat_sig(os.path.join(sessions_dir, f"{session_id}.journal.jsonl")),
+    )
+
+
 def _load_session_file(session_id: str, sessions_dir: str | None = None) -> dict:
     if not session_id or os.path.basename(session_id) != session_id:
         return {}
     sessions_dir = sessions_dir or SESSIONS_DIR
-    try:
-        with open(os.path.join(sessions_dir, f"{session_id}.json"), "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-
-    journal_path = os.path.join(sessions_dir, f"{session_id}.journal.jsonl")
-    try:
-        with open(journal_path, "r", encoding="utf-8") as fh:
-            journal_lines = fh.readlines()
-    except OSError:
-        return data
-    messages = data.get("messages")
-    if not isinstance(messages, list):
-        messages = []
-        data["messages"] = messages
-    message_ids = {
-        str(message["id"])
-        for message in messages
-        if isinstance(message, dict) and message.get("id") is not None
-    }
-    for line in journal_lines:
+    for attempt in range(2):
+        before_sig = _session_stat_key(session_id, sessions_dir)
+        snapshot_path = os.path.join(sessions_dir, f"{session_id}.json")
         try:
-            record = json.loads(line)
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if not isinstance(record, dict):
-            continue
-        meta = record.get("meta")
-        if isinstance(meta, dict):
-            for field in SESSION_JOURNAL_FIELDS:
-                if meta.get(field) is not None:
-                    data[field] = meta[field]
-        appended = record.get("append_messages")
-        if not isinstance(appended, list):
-            continue
-        for message in appended:
-            if not isinstance(message, dict):
+            with open(snapshot_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            if attempt == 0 and before_sig != _session_stat_key(session_id, sessions_dir):
                 continue
-            message_id = message.get("id")
-            if message_id is not None and str(message_id) in message_ids:
+            return {}
+        if not isinstance(data, dict):
+            if attempt == 0 and before_sig != _session_stat_key(session_id, sessions_dir):
                 continue
-            messages.append(message)
-            if message_id is not None:
-                message_ids.add(str(message_id))
-    return data
+            return {}
+
+        journal_path = os.path.join(sessions_dir, f"{session_id}.journal.jsonl")
+        try:
+            with open(journal_path, "r", encoding="utf-8") as fh:
+                journal_lines = fh.readlines()
+        except OSError:
+            journal_lines = []
+        after_sig = _session_stat_key(session_id, sessions_dir)
+        if before_sig != after_sig and attempt == 0:
+            continue
+
+        messages = data.get("messages")
+        if not isinstance(messages, list):
+            messages = []
+            data["messages"] = messages
+        message_ids = {
+            str(message["id"])
+            for message in messages
+            if isinstance(message, dict) and message.get("id") is not None
+        }
+        for line in journal_lines:
+            try:
+                record = json.loads(line)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if not isinstance(record, dict):
+                continue
+            meta = record.get("meta")
+            if isinstance(meta, dict):
+                for field in SESSION_JOURNAL_FIELDS:
+                    if meta.get(field) is not None:
+                        data[field] = meta[field]
+            appended = record.get("append_messages")
+            if not isinstance(appended, list):
+                continue
+            for message in appended:
+                if not isinstance(message, dict):
+                    continue
+                message_id = message.get("id")
+                if message_id is not None and str(message_id) in message_ids:
+                    continue
+                messages.append(message)
+                if message_id is not None:
+                    message_ids.add(str(message_id))
+        return data
+    return {}
 
 
 def _session_status(value: Any) -> str:
@@ -708,6 +744,35 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
     return normalized, totals, spawned
 
 
+def _load_normalized_session(
+    session_id: str, sessions_dir: str | None = None
+) -> tuple[dict, list[dict], dict[str, int], dict[str, str]]:
+    sessions_dir = sessions_dir or SESSIONS_DIR
+    cache_key = (os.path.abspath(sessions_dir), session_id)
+    sig = _session_stat_key(session_id, sessions_dir)
+    if sig != (0, 0, 0, 0):
+        with _transcript_cache_lock:
+            cached = _TRANSCRIPT_CACHE.get(cache_key)
+            if cached is not None and cached[0] == sig:
+                _TRANSCRIPT_CACHE.move_to_end(cache_key)
+                _, data, messages, totals, spawned = cached
+                return dict(data), messages, dict(totals), dict(spawned)
+
+    loaded = _load_session_file(session_id, sessions_dir)
+    sig = _session_stat_key(session_id, sessions_dir)
+    messages, totals, spawned = _normalize_transcript(loaded.get("messages"))
+    data = {key: value for key, value in loaded.items() if key != "messages"}
+    last_active_at = derive_last_active(loaded)
+    if last_active_at is not None:
+        data["last_active_at"] = last_active_at
+    with _transcript_cache_lock:
+        _TRANSCRIPT_CACHE[cache_key] = (sig, data, messages, totals, spawned)
+        _TRANSCRIPT_CACHE.move_to_end(cache_key)
+        while len(_TRANSCRIPT_CACHE) > MAX_TRANSCRIPT_CACHE:
+            _TRANSCRIPT_CACHE.popitem(last=False)
+    return data, messages, totals, spawned
+
+
 def _load_todos(session_id: str, todos_dir: str | None = None) -> list[dict]:
     todos_dir = todos_dir or TODOS_DIR
     if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
@@ -986,10 +1051,9 @@ def get_session_detail(
         return None
     if not os.path.isfile(os.path.join(sessions_dir, f"{session_id}.json")):
         return None
-    data = _load_session_file(session_id, sessions_dir)
+    data, messages, totals, spawned = _load_normalized_session(session_id, sessions_dir)
     session = _session_summary(session_id, data)
     _scan_session_processes([session], proc_root=proc_root, active_pids_dir=ACTIVE_PIDS_DIR)
-    messages, totals, spawned = _normalize_transcript(data.get("messages"))
     todos = _load_todos(session_id, todos_dir)
     return {
         "session": session,
@@ -1032,21 +1096,15 @@ def get_session_meta(
     todos_dir: str | None = None,
     proc_root: str = "/proc",
 ) -> dict | None:
-    """Everything `get_session_detail` returns except the transcript.
-
-    Same builders, so every field keeps the detail endpoint's shape and meaning,
-    but the transcript is only parsed to read token usage and swarm spawn
-    markers; it is never normalized into messages here.
-    """
+    """Build fresh session metadata while reusing its normalized transcript cache."""
     sessions_dir = sessions_dir or SESSIONS_DIR
     if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
         return None
     if not os.path.isfile(os.path.join(sessions_dir, f"{session_id}.json")):
         return None
-    data = _load_session_file(session_id, sessions_dir)
+    data, _, totals, spawned = _load_normalized_session(session_id, sessions_dir)
     session = _session_summary(session_id, data)
     _scan_session_processes([session], proc_root=proc_root, active_pids_dir=ACTIVE_PIDS_DIR)
-    _, totals, spawned = _normalize_transcript(data.get("messages"))
     meta = {
         "session": session,
         "todos": _load_todos(session_id, todos_dir),
@@ -1147,10 +1205,9 @@ def get_session_messages(
         return None
     if before and after:
         raise InvalidCursorError("invalid_cursor")
-    data = _load_session_file(session_id, sessions_dir)
+    data, messages, totals, _ = _load_normalized_session(session_id, sessions_dir)
     session = _session_summary(session_id, data)
     _scan_session_processes([session], proc_root=proc_root, active_pids_dir=ACTIVE_PIDS_DIR)
-    messages, totals, _ = _normalize_transcript(data.get("messages"))
 
     try:
         requested = int(limit)
@@ -1706,6 +1763,10 @@ def create_session(working_dir: str = "/home/ubuntu", title: str | None = None) 
         client.send_json({"type": "rename_session", "id": 2, "title": session_title})
         _wait_gateway_done(client, 2)
         session_path = os.path.join(SESSIONS_DIR, f"{session_id}.json")
+        for _ in range(10):
+            if os.path.isfile(session_path):
+                break
+            time.sleep(0.025)
         if os.path.isdir(SESSIONS_DIR) and not os.path.isfile(session_path):
             initial = {
                 "id": session_id,
@@ -1724,40 +1785,6 @@ def create_session(working_dir: str = "/home/ubuntu", title: str | None = None) 
         return {"session_id": session_id, "working_dir": working_dir}
     finally:
         client.close()
-
-
-def _persist_session_field(session_id: str, field: str, value: Any) -> bool:
-    if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
-        return False
-    path = os.path.join(SESSIONS_DIR, f"{session_id}.json")
-    with _session_write_lock:
-        try:
-            with open(path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-            if not isinstance(data, dict):
-                return False
-            data[field] = value
-            if field == "title":
-                data["custom_title"] = value
-            directory = os.path.dirname(path)
-            fd, temporary = tempfile.mkstemp(prefix=f".{session_id}.", dir=directory, text=True)
-            try:
-                os.chmod(temporary, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(data, handle, ensure_ascii=False, separators=(",", ":"))
-                    handle.write("\n")
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(temporary, path)
-            except Exception:
-                try:
-                    os.unlink(temporary)
-                except OSError:
-                    pass
-                raise
-            return True
-        except (OSError, ValueError, TypeError):
-            return False
 
 
 def _history_is_processing(history: dict | None) -> bool | None:
@@ -1847,7 +1874,53 @@ def _send_handoff(session_id: str, content: str, data: dict) -> dict:
     return {"ok": True, "delivery": "handoff", "detail": str(url or "Handoff started")}
 
 
+def _get_session_dispatch_lock(session_id: str) -> threading.Lock:
+    with _dispatch_locks_guard:
+        return _session_dispatch_locks.setdefault(session_id, threading.Lock())
+
+
+def _action_payload_hash(action: dict) -> str:
+    payload = {key: value for key, value in action.items() if key != "client_op_id"}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def perform_session_action(session_id: str, action: dict) -> dict:
+    with _get_session_dispatch_lock(session_id):
+        client_op_id = action.get("client_op_id")
+        key = (session_id, client_op_id) if client_op_id is not None else None
+        payload_hash = _action_payload_hash(action) if key is not None else None
+        if key is not None:
+            with _dispatch_locks_guard:
+                entry = _op_ledger.get(key)
+                if entry is not None:
+                    _op_ledger.move_to_end(key)
+            if entry is not None:
+                if entry["payload_hash"] != payload_hash:
+                    return {
+                        "ok": False,
+                        "conflict": True,
+                        "detail": "client_op_id already used with a different payload",
+                    }
+                return {
+                    **entry["response"],
+                    "deduplicated": True,
+                    "client_op_id": client_op_id,
+                }
+
+        result = _perform_session_action_locked(session_id, action)
+        if result.get("ok") is True and key is not None:
+            response = {**result, "deduplicated": False, "client_op_id": client_op_id}
+            with _dispatch_locks_guard:
+                _op_ledger[key] = {"payload_hash": payload_hash, "response": response}
+                _op_ledger.move_to_end(key)
+                while len(_op_ledger) > MAX_OP_LEDGER:
+                    _op_ledger.popitem(last=False)
+            return response
+        return result
+
+
+def _perform_session_action_locked(session_id: str, action: dict) -> dict:
     if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
         return {"ok": False, "detail": "Invalid session id"}
     data = _load_session_file(session_id)
@@ -1887,14 +1960,6 @@ def perform_session_action(session_id: str, action: dict) -> dict:
     try:
         client = _gateway_connect(timeout=8)
         _gateway_subscribe(client, working_dir=working_dir, target_session_id=session_id)
-        field = {"set_model": "model", "set_reasoning_effort": "reasoning_effort", "rename": "title"}.get(kind)
-        if field:
-            try:
-                history = _gateway_history(client, timeout=5)
-            except Exception:
-                history = None
-        else:
-            history = None
         request = {"type": types[kind], "id": 2}
         if kind == "soft_interrupt":
             request.update(content=content, urgent=bool(action.get("urgent")))
@@ -1907,9 +1972,6 @@ def perform_session_action(session_id: str, action: dict) -> dict:
         elif kind == "rename":
             request["title"] = content
         _gateway_action_request(client, request)
-        value = {"set_model": action.get("model"), "set_reasoning_effort": action.get("effort"), "rename": content}.get(kind)
-        if field and value is not None and _history_is_processing(history) is False:
-            _persist_session_field(session_id, field, value)
         return {"ok": True, "delivery": "gateway"}
     except Exception as exc:
         return {"ok": False, "detail": str(exc)}
