@@ -363,7 +363,14 @@ def legacy_to_v2(legacy: dict) -> dict:
         day = point.get("date") or point.get("day")
         if not isinstance(day, str):
             continue
-        series.append({"day": day, "date": day, **_counts(point)})
+        day_providers = [
+            {"label": str(provider.get("label") or ""), **_counts(provider)}
+            for provider in point.get("by_provider", [])
+            if isinstance(provider, dict)
+        ]
+        series.append(
+            {"day": day, "date": day, **_counts(point), "by_provider": day_providers}
+        )
     by_provider = []
     for provider in legacy.get("by_provider", []) if isinstance(legacy, dict) else []:
         if not isinstance(provider, dict):
@@ -439,7 +446,37 @@ def _build_snapshot() -> dict:
     for offset in range(29, -1, -1):
         day = (today - timedelta(days=offset)).isoformat()
         values = effective.get(day, {})
-        series.append({"date": day, **_merge_tokens(*values.values())})
+        daily_provider_totals = {}
+        for provider, value in values.items():
+            label = _provider_label(provider)
+            target = daily_provider_totals.setdefault(
+                label, {"input": 0, "output": 0, "cache_read": 0, "turns": 0}
+            )
+            _add_raw_tokens(
+                target,
+                value["input"],
+                value["output"],
+                value["cache_read"],
+                value["turns"],
+            )
+        day_by_provider = [
+            {"label": label, **_normalize_tokens(value)}
+            for label, value in daily_provider_totals.items()
+        ]
+        day_by_provider.sort(
+            key=lambda value: (
+                value["label"] == "other/openai-compatible",
+                -value["total"],
+                value["label"],
+            )
+        )
+        series.append(
+            {
+                "date": day,
+                **_merge_tokens(*values.values()),
+                "by_provider": day_by_provider,
+            }
+        )
     totals = {
         "today": between(today, today),
         "week": between(today - timedelta(days=6), today),

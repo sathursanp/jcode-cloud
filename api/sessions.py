@@ -380,6 +380,20 @@ def _read_rows(db_path: str, sessions_dir: str) -> list[tuple]:
             conn.close()
 
     if rows:
+        row_ids = {row[0] for row in rows}
+        try:
+            names = sorted(
+                name
+                for name in os.listdir(sessions_dir)
+                if name.startswith("session_") and name.endswith(".json")
+            )
+        except OSError:
+            return rows
+        rows.extend(
+            (session_id, "", "", "", None, None, False)
+            for name in names
+            if (session_id := name[:-5]) not in row_ids
+        )
         return rows
     # A fresh install can have session files before the metadata DB is created.
     try:
@@ -516,6 +530,12 @@ def get_sessions(
         "revision": _summaries_revision(listed),
         "fetched_at": int(time.time()),
     }
+
+
+def _latest_attachable_session(sessions_dir: str | None = None) -> str | None:
+    result = get_sessions(limit=1, include_internal=False, sessions_dir=sessions_dir)
+    recent = result.get("sessions") or []
+    return recent[0].get("id") if recent else None
 
 
 def _block_text(value: Any) -> str:

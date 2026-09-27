@@ -63,13 +63,14 @@ class TokenCounts(APIModel):
     turns: int = 0
 
 
+class TokenProvider(TokenCounts):
+    label: str
+
+
 class TokenSeriesPoint(TokenCounts):
     day: str
     date: str | None = None
-
-
-class TokenProvider(TokenCounts):
-    label: str
+    by_provider: list[TokenProvider] = Field(default_factory=list)
 
 
 class TokenSources(APIModel):

@@ -47,10 +47,24 @@ export interface TokenTotals {
   cache_creation: number;
 }
 
+export interface TokenProvider {
+  label: string;
+  input: number;
+  output: number;
+  cache_read?: number;
+  uncached_input?: number;
+  total?: number;
+  turns?: number;
+}
+
 export interface TokenSeriesPoint {
   day: string;
   input: number;
   output: number;
+  cache_read?: number;
+  turns?: number;
+  uncached_input?: number;
+  by_provider?: TokenProvider[];
 }
 
 export interface TokensResponse {

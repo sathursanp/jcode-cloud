@@ -706,6 +706,33 @@ def test_session_list_prefers_database_rows_and_stays_fast(tmp_path, monkeypatch
     assert listed() == result
 
 
+def test_session_list_includes_disk_only_sessions_when_database_has_rows(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    database_id = "session_database_1700000000000_ab"
+    disk_only_id = "session_diskonly_1700000001000_cd"
+    write_snapshot(session_dir, database_id, title="Database session")
+    write_snapshot(session_dir, disk_only_id, title="Disk-only session")
+    db_path = tmp_path / "sessions.sqlite3"
+    write_session_table(
+        db_path,
+        [(database_id, "/tmp/project", "", "", None, None, False)],
+    )
+
+    result = sessions.get_sessions(
+        sessions_dir=str(session_dir),
+        db_path=str(db_path),
+        active_pids_dir=str(tmp_path / "active"),
+        internal_pids_dir=str(tmp_path / "internal"),
+        proc_root=str(tmp_path / "missing-proc"),
+        limit=10,
+    )
+
+    listed = {item["id"]: item for item in result["sessions"]}
+    assert set(listed) == {database_id, disk_only_id}
+    assert listed[disk_only_id]["title"] == "Disk-only session"
+
+
 def test_session_meta_matches_detail_fields_without_the_transcript(tmp_path, monkeypatch):
     session_dir = tmp_path / "sessions"
     todos_dir = tmp_path / "todos"

@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Aurora from "@/components/Aurora";
@@ -13,9 +14,25 @@ const navigation = [
 
 export function ControlRoomShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const isChat = pathname === "/chat" || pathname?.startsWith("/chat/");
+
+  useEffect(() => {
+    if (!isChat || !window.visualViewport) return;
+
+    const viewport = window.visualViewport;
+    const updateHeight = () => {
+      document.documentElement.style.setProperty("--chat-visual-height", `${viewport.height}px`);
+    };
+    updateHeight();
+    viewport.addEventListener("resize", updateHeight);
+    return () => {
+      viewport.removeEventListener("resize", updateHeight);
+      document.documentElement.style.removeProperty("--chat-visual-height");
+    };
+  }, [isChat]);
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${isChat ? " is-chat-route" : ""}`}>
       <div className="aurora-layer" aria-hidden="true">
         <Aurora colorStops={["#0a2f4d", "#1f8bf0", "#081d2d"]} amplitude={0.7} blend={0.65} speed={0.7} />
       </div>
@@ -29,6 +46,7 @@ export function ControlRoomShell({ children }: { children: React.ReactNode }) {
               <small>operator surface / v2</small>
             </span>
           </Link>
+          {isChat ? <Link className="mobile-chat-exit" href="/">← Dashboard</Link> : null}
           <nav className="desktop-nav" aria-label="Primary navigation">
             {navigation.map((item) => (
               <NavItem active={pathname === item.href} href={item.href} label={item.label} key={item.href} />
@@ -40,11 +58,13 @@ export function ControlRoomShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
         <main className="page-frame">{children}</main>
-        <nav className="mobile-tab-bar" aria-label="Mobile navigation">
-          {navigation.map((item) => (
-            <NavItem active={pathname === item.href} href={item.href} label={item.shortLabel} key={item.href} />
-          ))}
-        </nav>
+        {!isChat ? (
+          <nav className="mobile-tab-bar" aria-label="Mobile navigation">
+            {navigation.map((item) => (
+              <NavItem active={pathname === item.href} href={item.href} label={item.shortLabel} key={item.href} />
+            ))}
+          </nav>
+        ) : null}
         <footer className="site-footer">
           <span>tailscale-only control plane</span>
           <span>direct gateway telemetry</span>

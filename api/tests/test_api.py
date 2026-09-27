@@ -92,6 +92,55 @@ def test_gateway_graph_and_sessions_routes(monkeypatch, tmp_path):
     assert client.get("/api/v2/sessions?limit=1").status_code == 200
 
 
+@pytest.mark.parametrize("focused_status", ["missing", "Closed"])
+def test_gateway_token_falls_back_to_latest_session(monkeypatch, tmp_path, focused_status):
+    token_file = tmp_path / "token"
+    focused_file = tmp_path / "focused"
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    token_file.write_text("secret-token\n", encoding="utf-8")
+    focused_id = "session_closed_1700000001000_cd"
+    latest_id = "session_latest_1700000002000_ab"
+
+    def write_snapshot(session_id, status, updated_at):
+        snapshot = {
+            "id": session_id,
+            "parent_id": None,
+            "title": session_id,
+            "created_at": "2026-09-26T00:00:00Z",
+            "updated_at": updated_at,
+            "messages": [],
+            "provider_key": "openai",
+            "model": "test-model",
+            "reasoning_effort": "",
+            "working_dir": "/tmp/project",
+            "short_name": session_id,
+            "status": status,
+            "last_active_at": updated_at,
+            "is_debug": False,
+            "saved": False,
+        }
+        (session_dir / f"{session_id}.json").write_text(json.dumps(snapshot), encoding="utf-8")
+
+    if focused_status != "missing":
+        write_snapshot(focused_id, focused_status, "2026-09-26T00:00:00Z")
+        focused_file.write_text(focused_id, encoding="utf-8")
+    write_snapshot(latest_id, "Active", "2026-09-27T00:00:00Z")
+
+    monkeypatch.setattr(sessions, "SESSIONS_DB", str(tmp_path / "missing.sqlite3"))
+    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(tmp_path / "active"))
+    monkeypatch.setattr(sessions, "INTERNAL_PIDS_DIR", str(tmp_path / "internal"))
+    monkeypatch.setattr(sessions, "_scan_session_processes", lambda _items, **_kwargs: None)
+
+    result = gateway_token.read_gateway_token(
+        token_file=str(token_file),
+        focused_session_file=str(focused_file),
+        sessions_dir=str(session_dir),
+    )
+
+    assert result["session_id"] == latest_id
+
+
 def test_session_detail_validates_ids_and_reports_missing_files(monkeypatch, tmp_path):
     session_dir = tmp_path / "sessions"
     session_dir.mkdir()

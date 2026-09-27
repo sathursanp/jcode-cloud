@@ -3,15 +3,9 @@
 import { useEffect, useState } from "react";
 import CountUp from "@/components/CountUp";
 import { formatCompact, formatExact } from "@/lib/format";
+import type { TokenSeriesPoint } from "@/lib/api";
 import { Panel, PanelError, PanelSkeleton } from "./panel";
 import { useTokenUsage } from "./use-token-usage";
-
-type DailyTokenPoint = {
-  day: string;
-  input: number;
-  output: number;
-  cache_read?: number;
-};
 
 function TokenStat({ label, value, accent = false, percentage = false }: { label: string; value: number; accent?: boolean; percentage?: boolean }) {
   const displayValue = percentage ? value * 100 : Math.round(value);
@@ -42,13 +36,21 @@ export function TokenPanel() {
   const total = data ? data.totals.input + data.totals.output : 0;
   const cacheRate = data && data.totals.input > 0 ? data.totals.cache_read / data.totals.input : 0;
   const maxDay = data ? Math.max(...data.series.map((point) => point.input + point.output), 1) : 1;
+  const selectedPoint = data?.series.find((point) => point.day === selectedDay);
+  const selectedCacheRead = selectedPoint
+    ? Math.min(selectedPoint.input, Math.max(0, selectedPoint.cache_read ?? 0))
+    : 0;
+  const selectedCacheRate = selectedPoint?.input ? selectedCacheRead / selectedPoint.input : 0;
+  const selectedUncachedInput = selectedPoint
+    ? selectedPoint.uncached_input ?? Math.max(0, selectedPoint.input - selectedCacheRead)
+    : 0;
 
   useEffect(() => {
     if (!selectedDay) return;
 
     const dismissSelectedBar = (event: PointerEvent) => {
       const target = event.target;
-      if (!(target instanceof Element) || !target.closest(".token-series .series-bar-wrap")) {
+      if (!(target instanceof Element) || !target.closest(".token-series .series-bar-wrap, .selected-day-breakdown")) {
         setSelectedDay(null);
       }
     };
@@ -104,7 +106,7 @@ export function TokenPanel() {
               <span>last {data.series.length} days</span>
             </div>
             <div className="series-bars">
-              {data.series.map((point: DailyTokenPoint) => {
+              {data.series.map((point: TokenSeriesPoint) => {
                 const value = point.input + point.output;
                 const cacheRead = Math.min(point.input, Math.max(0, point.cache_read ?? 0));
                 const tooltipId = `token-tooltip-${point.day}`;
@@ -151,6 +153,41 @@ export function TokenPanel() {
               })}
             </div>
           </div>
+          {selectedPoint ? (
+            <section className="selected-day-breakdown" aria-label="Selected Day Breakdown" aria-live="polite">
+              <header className="selected-day-head">
+                <div>
+                  <h3>Selected Day Breakdown</h3>
+                  <p>{selectedPoint.day}</p>
+                </div>
+                <button type="button" onClick={() => setSelectedDay(null)} aria-label="Close selected day breakdown">×</button>
+              </header>
+              <dl className="selected-day-stats">
+                <div><dt>Total processed</dt><dd>{formatExact(selectedPoint.input + selectedPoint.output)}</dd></div>
+                <div><dt>Prompt input</dt><dd>{formatExact(selectedPoint.input)}</dd></div>
+                <div><dt>Generated output</dt><dd>{formatExact(selectedPoint.output)}</dd></div>
+                <div><dt>Cache read · {`${(selectedCacheRate * 100).toFixed(1)}%`} hit</dt><dd>{formatExact(selectedCacheRead)}</dd></div>
+                <div><dt>Uncached input</dt><dd>{formatExact(selectedUncachedInput)}</dd></div>
+                <div><dt>Turns</dt><dd>{formatExact(selectedPoint.turns ?? 0)}</dd></div>
+              </dl>
+              <div className="selected-day-providers">
+                <h4>Per-provider usage</h4>
+                {selectedPoint.by_provider?.length ? (
+                  <ul>
+                    {selectedPoint.by_provider.map((provider) => {
+                      const cacheRead = Math.min(provider.input, Math.max(0, provider.cache_read ?? 0));
+                      return (
+                        <li key={provider.label}>
+                          <div><strong>{provider.label}</strong><b>{formatExact(provider.total ?? provider.input + provider.output)} total</b></div>
+                          <p>{formatExact(provider.input)} in · {formatExact(provider.output)} out · {formatExact(cacheRead)} cached · {formatExact(provider.uncached_input ?? Math.max(0, provider.input - cacheRead))} uncached · {provider.turns ?? 0} turns</p>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : <p className="selected-day-empty">No provider usage recorded for this day.</p>}
+              </div>
+            </section>
+          ) : null}
         </>
       ) : null}
     </Panel>

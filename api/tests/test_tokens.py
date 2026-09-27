@@ -208,6 +208,122 @@ def test_live_token_fixture_maps_old_totals_and_series_without_loss():
     assert result["series"][0]["day"] == legacy["days"][0]["date"]
 
 
+def test_legacy_series_preserves_normalized_provider_breakdown():
+    result = tokens.legacy_to_v2(
+        {
+            "days": [
+                {
+                    "date": "2026-09-26",
+                    "input": 8,
+                    "output": 2,
+                    "cache_read": 3,
+                    "turns": 4,
+                    "by_provider": [
+                        {
+                            "label": "ChatGPT",
+                            "input": 8,
+                            "output": 2,
+                            "cache_read": 3,
+                            "turns": 4,
+                        }
+                    ],
+                },
+                {"date": "2026-09-27", "input": 0, "output": 0},
+            ]
+        }
+    )
+
+    assert result["series"][0]["by_provider"] == [
+        {
+            "label": "ChatGPT",
+            "input": 8,
+            "output": 2,
+            "cache_read": 3,
+            "cache_creation": 5,
+            "uncached_input": 5,
+            "total": 10,
+            "turns": 4,
+        }
+    ]
+    assert result["series"][1]["by_provider"] == []
+
+
+def test_tokens_endpoint_includes_normalized_daily_provider_breakdown(monkeypatch):
+    day = (datetime.now(tokens.USAGE_TZ).date() - timedelta(days=1)).isoformat()
+    rollup = {
+        "version": 1,
+        "days": {
+            day: {
+                "server": {
+                    "openai": {"input": 120, "cache_read": 70, "output": 33, "turns": 4},
+                    "openai-oauth": {"input": 80, "cache_read": 50, "output": 17, "turns": 2},
+                    "zai": {"input": 40, "cache_read": 15, "output": 20, "turns": 2},
+                    "openai-compatible:other": {
+                        "input": 10,
+                        "cache_read": 50,
+                        "output": 1,
+                        "turns": 1,
+                    },
+                }
+            }
+        },
+    }
+    monkeypatch.setattr(tokens, "_live_server_tokens", lambda: {})
+    monkeypatch.setattr(tokens, "_read_rollup", lambda: rollup)
+    monkeypatch.setattr(tokens, "_read_mac_tokens", lambda: (False, None, {}, {}))
+    monkeypatch.setattr(tokens, "_write_rollup", lambda _rollup: None)
+    monkeypatch.setattr(
+        tokens,
+        "_read_spend",
+        lambda: {"today_usd": 0.0, "month_usd": 0.0, "lifetime_usd": 0.0},
+    )
+
+    from fastapi.testclient import TestClient
+
+    response = TestClient(create_app()).get("/api/v2/tokens")
+    assert response.status_code == 200
+    series = response.json()["series"]
+    point = next(item for item in series if item["day"] == day)
+
+    assert all(isinstance(item["by_provider"], list) for item in series)
+    assert [provider["label"] for provider in point["by_provider"]] == [
+        "ChatGPT",
+        "Z.AI",
+        "other/openai-compatible",
+    ]
+    providers = {item["label"]: item for item in point["by_provider"]}
+    assert providers["ChatGPT"] == {
+        "label": "ChatGPT",
+        "input": 200,
+        "output": 50,
+        "cache_read": 120,
+        "cache_creation": 80,
+        "uncached_input": 80,
+        "total": 250,
+        "turns": 6,
+    }
+    assert providers["Z.AI"] == {
+        "label": "Z.AI",
+        "input": 40,
+        "output": 20,
+        "cache_read": 15,
+        "cache_creation": 25,
+        "uncached_input": 25,
+        "total": 60,
+        "turns": 2,
+    }
+    assert providers["other/openai-compatible"] == {
+        "label": "other/openai-compatible",
+        "input": 10,
+        "output": 1,
+        "cache_read": 10,
+        "cache_creation": 0,
+        "uncached_input": 0,
+        "total": 11,
+        "turns": 1,
+    }
+
+
 def test_live_session_fixture_retains_old_count_meanings():
     legacy = json.loads((FIXTURES / "sessions.json").read_text(encoding="utf-8"))
     assert legacy["counts"]["total"] > len(legacy["sessions"])

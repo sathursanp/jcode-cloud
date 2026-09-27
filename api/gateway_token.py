@@ -5,10 +5,10 @@ from typing import Any
 
 try:
     from .config import settings
-    from .sessions import _focused_attachable_session
+    from .sessions import _focused_attachable_session, _latest_attachable_session
 except ImportError:  # pragma: no cover - supports `cd api` local imports
     from config import settings
-    from sessions import _focused_attachable_session
+    from sessions import _focused_attachable_session, _latest_attachable_session
 
 
 TOKEN_FILE = settings.token_file
@@ -29,8 +29,11 @@ def read_gateway_token(
             token = fh.read().strip()
     except OSError as exc:
         return {"error": f"token unavailable: {exc}"}
+    session_id = _focused_attachable_session(focused_session_file, sessions_dir)
+    if session_id is None:
+        session_id = _latest_attachable_session(sessions_dir)
     return {
         "token": token,
-        "session_id": _focused_attachable_session(focused_session_file, sessions_dir),
+        "session_id": session_id,
         "gateway_ws": gateway_ws or GATEWAY_WS or "ws://127.0.0.1:7643/ws",
     }
