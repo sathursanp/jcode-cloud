@@ -15,6 +15,10 @@ struct ChatView: View {
         model.inspectingWorker == nil ? model.session.transcript : model.workerTranscript
     }
 
+    private var isProcessing: Bool {
+        model.inspectingWorker?.alive ?? model.session.isProcessing
+    }
+
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
@@ -48,6 +52,9 @@ struct ChatView: View {
             TranscriptView(
                 entries: entries,
                 isReasoning: model.inspectingWorker == nil && model.session.isReasoning,
+                isProcessing: isProcessing,
+                turnStartedAt: model.session.turnStartedAt,
+                lastTurnDurationSeconds: model.session.lastTurnDurationSeconds,
                 keyboardVisible: keyboardVisible,
                 onSuggestion: { model.draft = $0 }
             )
@@ -58,7 +65,7 @@ struct ChatView: View {
             Composer(
                 draft: $model.draft,
                 keyboardVisible: $keyboardVisible,
-                isProcessing: model.inspectingWorker?.alive ?? model.session.isProcessing,
+                isProcessing: isProcessing,
                 isConnected: model.isConnected,
                 onSend: { sendCount += 1; model.sendDraft() },
                 onInterrupt: model.interrupt
@@ -133,7 +140,12 @@ struct ChatView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Swarm workers and todos")
-            StatusPill(phase: model.session.phase)
+            StatusPill(
+                phase: model.session.phase,
+                isProcessing: isProcessing,
+                serverPhase: model.session.serverPhase,
+                turnStartedAt: model.session.turnStartedAt
+            )
             Button { showSettings = true } label: {
                 Image(systemName: "ellipsis")
                     .font(.subheadline.weight(.bold))

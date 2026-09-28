@@ -4,7 +4,10 @@ import SwiftUI
 /// Collapsible tool call card with live status.
 struct ToolCallCard: View {
     let call: TranscriptEntry.ToolCall
+    var compact = false
     @State private var expanded = false
+    @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -26,6 +29,11 @@ struct ToolCallCard: View {
                             .foregroundStyle(Theme.textTertiary)
                             .lineLimit(1)
                     }
+                    if compact, case .failed = call.status {
+                        Text("failed")
+                            .font(Theme.mono(10))
+                            .foregroundStyle(Theme.error)
+                    }
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.down")
                         .font(.caption2.weight(.semibold))
@@ -39,25 +47,23 @@ struct ToolCallCard: View {
             .accessibilityValue(statusLabel)
             .accessibilityHint(expanded ? "Collapses details" : "Expands input and output")
             if expanded {
-                if !call.input.isEmpty {
-                    codeBlock(call.input)
-                }
-                if !call.output.isEmpty {
-                    codeBlock(String(call.output.prefix(2000)))
-                }
-                if case let .failed(message) = call.status {
-                    Text(message)
-                        .font(Theme.mono(12))
-                        .foregroundStyle(Theme.error)
+                if compact {
+                    compactDetails
+                } else {
+                    if !call.input.isEmpty { codeBlock(call.input) }
+                    if !call.output.isEmpty { codeBlock(String(call.output.prefix(2000))) }
+                    if case let .failed(message) = call.status {
+                        Text(message).font(Theme.mono(12)).foregroundStyle(Theme.error)
+                    }
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
+        .padding(.horizontal, compact ? 8 : 12)
+        .padding(.vertical, compact ? 6 : 10)
+        .background(compact ? Theme.surface.opacity(0.7) : Theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: compact ? Theme.Radius.small : Theme.Radius.medium, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
+            RoundedRectangle(cornerRadius: compact ? Theme.Radius.small : Theme.Radius.medium, style: .continuous)
                 .stroke(accent, lineWidth: 1)
         )
     }
@@ -83,6 +89,10 @@ struct ToolCallCard: View {
     /// One-line human summary of the tool input for the collapsed header,
     /// so most calls never need expanding (cheaper than a tap + read).
     private var inputSummary: String? {
+        if compact, !call.intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return call.intent.split(separator: "\n", omittingEmptySubsequences: true)
+                .first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let input = call.input
         guard !input.isEmpty else { return nil }
         // Common shape: {"command": "..."} / {"file_path": "..."}; fall back
@@ -99,29 +109,57 @@ struct ToolCallCard: View {
         return flat.isEmpty ? nil : flat
     }
 
-    private var statusText: String {
-        switch call.status {
-        case .streamingInput, .running: "Running"
-        case .succeeded: "Succeeded"
-        case .failed: "Failed"
-        }
-    }
-
     @ViewBuilder
     private var statusIcon: some View {
         switch call.status {
         case .streamingInput, .running:
-            ProgressView()
-                .controlSize(.mini)
-                .tint(Theme.mint)
+            if compact {
+                Circle()
+                    .fill(Theme.mint)
+                    .frame(width: 6, height: 6)
+                    .shadow(color: Theme.mint.opacity(0.55), radius: 4)
+                    .opacity(reduceMotion ? 0.8 : pulse ? 1 : 0.45)
+                    .onAppear { pulse = true }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.65).repeatForever(autoreverses: true), value: pulse)
+            } else {
+                ProgressView().controlSize(.mini).tint(Theme.mint)
+            }
         case .succeeded:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(Theme.mint)
+            if compact {
+                Circle().fill(Theme.mint).frame(width: 6, height: 6)
+            } else {
+                Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(Theme.mint)
+            }
         case .failed:
-            Image(systemName: "xmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(Theme.error)
+            if compact {
+                Circle().fill(Theme.error).frame(width: 6, height: 6)
+            } else {
+                Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(Theme.error)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var compactDetails: some View {
+        if !call.input.isEmpty { detailBlock("Input", call.input) }
+        if !call.output.isEmpty { detailBlock("Output", String(call.output.prefix(2_000))) }
+        if case let .failed(message) = call.status {
+            detailBlock("Error", message, tint: Theme.error)
+        }
+        if call.input.isEmpty && call.output.isEmpty {
+            Text("No tool output yet.")
+                .font(Theme.mono(10))
+                .foregroundStyle(Theme.textTertiary)
+        }
+    }
+
+    private func detailBlock(_ title: String, _ value: String, tint: Color = Theme.textSecondary) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title.uppercased())
+                .font(Theme.mono(9, weight: .semibold))
+                .foregroundStyle(Theme.textTertiary)
+            codeBlock(value)
+                .foregroundStyle(tint)
         }
     }
 

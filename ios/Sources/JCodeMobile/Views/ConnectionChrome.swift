@@ -3,6 +3,9 @@ import SwiftUI
 
 struct StatusPill: View {
     let phase: ConnectionPhase
+    var isProcessing = false
+    var serverPhase: String? = nil
+    var turnStartedAt: Date? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
 
@@ -24,6 +27,14 @@ struct StatusPill: View {
                 .font(Theme.mono(11, weight: .medium))
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
+            if isProcessing, let turnStartedAt {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(TranscriptTurnGrouper.formatElapsed(as: context.date.timeIntervalSince(turnStartedAt)))
+                        .font(Theme.mono(10))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textTertiary)
+                }
+            }
         }
         .padding(.leading, 8)
         .padding(.trailing, 12)
@@ -40,14 +51,18 @@ struct StatusPill: View {
 
     private var isLive: Bool { if case .connected = phase { true } else { false } }
     private var color: Color {
-        switch phase {
+        return switch phase {
         case .connected: Theme.accent
         case .connecting, .reconnecting: Theme.warning
         case .disconnected, .failed: Theme.error
         }
     }
     private var label: String {
-        switch phase {
+        if isProcessing {
+            let phase = serverPhase?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return phase.isEmpty ? "Working" : "Working · \(phase)"
+        }
+        return switch phase {
         case .connected: "live"
         case .connecting: "connecting"
         case .reconnecting(let attempt): "retry \(attempt)"
