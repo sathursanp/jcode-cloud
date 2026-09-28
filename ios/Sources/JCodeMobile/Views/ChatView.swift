@@ -16,7 +16,9 @@ struct ChatView: View {
     }
 
     private var isProcessing: Bool {
-        model.inspectingWorker?.alive ?? model.session.isProcessing
+        let processing = model.inspectingWorker?.alive ?? model.session.isProcessing
+        let streaming = entries.last?.isStreaming ?? false
+        return processing || streaming
     }
 
     var body: some View {
