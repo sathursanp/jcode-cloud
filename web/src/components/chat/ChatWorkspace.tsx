@@ -1029,15 +1029,15 @@ function TurnBlock({ turn, isLastTurn, isProcessing, completedDurationSeconds, o
     {hasActivityLine ? <article className="assistant-turn">
       <button type="button" className={`turn-activity-toggle ${isWorking ? "running" : durationSeconds !== undefined ? "worked" : "muted"}`} onClick={() => setActivityOpen((open) => !open)} aria-expanded={expanded}>
         <span className={`turn-activity-chevron ${expanded ? "open" : ""}`} aria-hidden="true">▸</span>
-        {isWorking ? <WorkingBubbles label="Working…" /> : durationSeconds !== undefined ? <span>Worked for {formatDuration(durationSeconds)}</span> : <span>Turn activity</span>}
+        {isWorking ? <WorkingBubbles /> : durationSeconds !== undefined ? <span>Worked for {formatDuration(durationSeconds)}</span> : <span>Turn activity</span>}
       </button>
-      {!isWorking && answer ? <ChatMarkdown content={answer} /> : null}
       {expanded ? <div className="turn-activity">
         {turn.machineMessages.map((item) => <MachineContextPill key={item.id} item={item} />)}
         {intermediateAssistantMessages.map((message) => <MachineContextPill key={`${message.id}-note`} item={{ id: `${message.id}-note`, label: "assistant note", detail: message.content }} />)}
         {turn.assistantMessages.map((message) => message.reasoning ? <ThoughtPill key={`${message.id}-thought`} reasoning={message.reasoning} streaming={Boolean(message.isStreaming)} /> : null)}
         {turn.assistantMessages.flatMap((message) => (message.tool_calls ?? []).map((call) => <ToolCallPill key={`${message.id}-${call.id}`} call={call} onOpenWorker={onOpenWorker} />))}
       </div> : null}
+      {!isWorking && answer ? <ChatMarkdown content={answer} /> : null}
     </article> : null}
   </div>;
 }
