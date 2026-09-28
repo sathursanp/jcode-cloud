@@ -228,7 +228,7 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     #expect(requestJSON?["client_op_id"] as? String == "op-123")
 }
 
-@Test func replaceTranscriptFiltersMachineMessagesAndUpdatesSessionMetadata() throws {
+@Test func replaceTranscriptKeepsMachineMessagesAndUpdatesSessionMetadata() throws {
     let response = try decode(
         CloudSessionMessagesResponse.self,
         #"{"session":{"id":"session_abc","title":"Hydrated","short_name":"abc","provider":"zai","model":"glm-5.3-flash","reasoning_effort":"high"},"messages":[{"id":"u1","role":"user","content":"prompt","is_machine":false},{"id":"m1","role":"user","content":"internal note","is_machine":true},{"id":"a1","role":"assistant","content":"answer","tool_calls":[{"id":"t1","name":"bash","input":"pwd","output":"/repo","status":"running"}]}],"page":{},"revision":"rev","token_totals":{"input":80,"output":12},"fetched_at":1}"#
@@ -240,9 +240,11 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         session: response.session,
         tokenTotals: response.tokenTotals
     )
-    #expect(state.transcript.count == 2)
-    #expect(state.transcript.map(\.text) == ["prompt", "answer"])
-    #expect(state.transcript[1].toolCalls.first?.status == .running)
+    #expect(state.transcript.count == 3)
+    #expect(state.transcript.map(\.text) == ["prompt", "internal note", "answer"])
+    #expect(state.transcript[1].isMachine)
+    #expect(TranscriptTurnGrouper.group(state.transcript)[0].machineItems.count == 1)
+    #expect(state.transcript[2].toolCalls.first?.status == .running)
     #expect(state.sessionID == "session_abc")
     #expect(state.sessionTitle == "Hydrated")
     #expect(state.modelName == "glm-5.3-flash")
@@ -267,27 +269,31 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     #expect(first.isProcessing)
 }
 
-@Test func replaceTranscriptReducesExpandedPlanningPromptsToUserIntent() throws {
+@Test func replaceTranscriptPreservesAndGroupsExpandedPlanningPrompts() throws {
     let response = try decode(
         CloudSessionMessagesResponse.self,
-        #"{"session":{"id":"session_prompts"},"messages":[{"id":"plan","role":"user","content":"You are entering planning mode.\n\nGoal: write a focused plan\n\nYour job is to produce a clear, concrete plan.","is_machine":false},{"id":"continue","role":"user","content":"You are continuing this session.\n\nContinue where you left off.\n\nAdditional instructions: check the current behavior","is_machine":false},{"id":"answer","role":"assistant","content":"answer"}],"page":{}}"#
+        #"{"session":{"id":"session_prompts"},"messages":[{"id":"plan","role":"user","content":"You are entering planning mode.\n\nGoal: write a focused plan\n\nYour job is to produce a clear, concrete plan inside ```plan.","is_machine":false},{"id":"continue","role":"user","content":"You are continuing this session.\n\nContinue where you left off.\n\nAdditional instructions: check the current behavior","is_machine":false},{"id":"answer","role":"assistant","content":"answer"}],"page":{}}"#
     )
     let state = SessionReducer.replaceTranscript(in: SessionState(), with: response.messages)
-    #expect(state.transcript.map(\.text) == [
-        "Goal: write a focused plan", "Additional instructions: check the current behavior", "answer"
+    #expect(state.transcript.count == 3)
+    let turns = TranscriptTurnGrouper.group(state.transcript)
+    #expect(turns.map { $0.userEntry?.text } == [
+        "/plan write a focused plan", "/continue check the current behavior"
     ])
+    #expect(turns[1].assistantEntries.first?.entry.text == "answer")
 }
 
-@Test func historyReducesExpandedPlanningPromptsToUserIntent() throws {
-    let history = #"{"type":"history","id":1,"session_id":"session_prompts","messages":[{"role":"user","content":"You are entering planning mode.\n\nGoal: write a focused plan\n\nYour job is to produce a clear, concrete plan."},{"role":"user","content":"You are continuing this session.\n\nContinue where you left off.\n\nAdditional instructions: check the current behavior"}]}"#
+@Test func historyPreservesExpandedPlanningPromptsForCommandLabels() throws {
+    let history = #"{"type":"history","id":1,"session_id":"session_prompts","messages":[{"role":"user","content":"You are entering planning mode.\n\nGoal: write a focused plan\n\nYour job is to produce a clear, concrete plan inside ```plan."},{"role":"user","content":"You are continuing this session.\n\nContinue where you left off.\n\nAdditional instructions: check the current behavior"}]}"#
     let event = try ServerEvent.decode(line: history)
     let state = SessionReducer.reduce(SessionState(), .event(event))
-    #expect(state.transcript.map { $0.text } == [
-        "Goal: write a focused plan", "Additional instructions: check the current behavior"
+    #expect(state.transcript.count == 2)
+    #expect(TranscriptTurnGrouper.group(state.transcript).map { $0.userEntry?.text } == [
+        "/plan write a focused plan", "/continue check the current behavior"
     ])
 }
 
-@Test func historyPreservesRicherRESTTranscriptAndFiltersMachineUserMessages() throws {
+@Test func historyPreservesRicherRESTTranscriptAndFoldsMachineUserMessages() throws {
     let rest = try decode(
         CloudSessionMessagesResponse.self,
         #"{"session":{"id":"session_abc","title":"REST title","provider":"zai","model":"glm-5.3-flash"},"messages":[{"id":"user-1","role":"user","content":"real prompt"},{"id":"assistant-1","role":"assistant","content":"answer","reasoning":"private reasoning","tool_calls":[{"id":"tool-1","name":"bash","input":"pwd","output":"/repo","status":"succeeded"}]},{"id":"user-2","role":"user","content":"follow-up"},{"id":"assistant-2","role":"assistant","content":"follow-up answer"}],"page":{},"token_totals":{"input":30,"output":4}}"#
@@ -341,7 +347,13 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
             ]
         )))
     )
-    #expect(unhydrated.transcript.map(\.text) == ["visible question"])
+    #expect(unhydrated.transcript.map(\.text) == [
+        "visible question", "🐝 **Swarm await finished** (1/1)", "Broadcast from another session"
+    ])
+    let turns = TranscriptTurnGrouper.group(unhydrated.transcript)
+    #expect(turns.count == 1)
+    #expect(turns[0].userEntry?.text == "visible question")
+    #expect(turns[0].machineItems.count == 2)
 }
 
 @Test func gatewayAndOlderCredentialsKeepCloudDefaults() throws {

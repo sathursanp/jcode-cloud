@@ -21,16 +21,18 @@ public struct TranscriptEntry: Equatable, Sendable, Identifiable {
         public var input: String
         public var output: String
         public var status: Status
+        public var intent: String
 
         public init(
             id: String, name: String, input: String = "", output: String = "",
-            status: Status = .streamingInput
+            status: Status = .streamingInput, intent: String = ""
         ) {
             self.id = id
             self.name = name
             self.input = input
             self.output = output
             self.status = status
+            self.intent = intent
         }
     }
 
@@ -44,6 +46,10 @@ public struct TranscriptEntry: Equatable, Sendable, Identifiable {
     /// True while this entry is a soft-interrupt waiting for the server to
     /// inject it at a safe point. Cleared by `soft_interrupt_injected`.
     public var isQueued: Bool
+    /// Server timestamp for historical messages; live messages may omit it.
+    public var timestamp: Date?
+    /// Machine/context messages remain in the model and fold into turn activity.
+    public var isMachine: Bool
 
     public init(
         id: UUID = UUID(),
@@ -52,7 +58,9 @@ public struct TranscriptEntry: Equatable, Sendable, Identifiable {
         reasoning: String = "",
         toolCalls: [ToolCall] = [],
         isStreaming: Bool = false,
-        isQueued: Bool = false
+        isQueued: Bool = false,
+        timestamp: Date? = nil,
+        isMachine: Bool = false
     ) {
         self.id = id
         self.role = role
@@ -61,6 +69,8 @@ public struct TranscriptEntry: Equatable, Sendable, Identifiable {
         self.toolCalls = toolCalls
         self.isStreaming = isStreaming
         self.isQueued = isQueued
+        self.timestamp = timestamp
+        self.isMachine = isMachine
     }
 }
 
@@ -97,6 +107,8 @@ public struct SessionState: Equatable, Sendable {
     /// Populated from `session_renamed` broadcasts and history payloads.
     public var sessionTitles: [String: String]
     public var isProcessing: Bool
+    public var turnStartedAt: Date?
+    public var lastTurnDurationSeconds: Int?
     public var isReasoning: Bool
     public var modelName: String?
     public var providerName: String?
@@ -129,6 +141,8 @@ public struct SessionState: Equatable, Sendable {
         allSessions = []
         sessionTitles = [:]
         isProcessing = false
+        turnStartedAt = nil
+        lastTurnDurationSeconds = nil
         isReasoning = false
         modelName = nil
         providerName = nil
@@ -179,14 +193,20 @@ public enum SessionReducer {
         tokenTotals: CloudSessionTokenTotals? = nil
     ) -> SessionState {
         var state = state
-        let visibleMessages = messages.compactMap { message -> (CloudTranscriptMessage, String)? in
-            guard !message.isMachine,
-                let content = visibleTranscriptContent(role: message.role, content: message.content)
-            else { return nil }
-            return (message, content)
+        let wasProcessing = state.isProcessing
+        let sameProcessingSession = session.map { $0.id == state.sessionID && state.isProcessing } ?? true
+        if !sameProcessingSession {
+            state.turnStartedAt = nil
+            state.lastTurnDurationSeconds = nil
         }
-        state.transcript = visibleMessages.map { item in
-            let (message, content) = item
+        state.transcript = messages.map { message in
+            let content = message.content
+            let isMachine = TranscriptMachineClassifier.isMachineMessage(
+                role: message.role,
+                content: content,
+                displayRole: message.displayRole,
+                explicitlyMachine: message.isMachine
+            )
             let role: TranscriptEntry.Role
             switch message.role.lowercased() {
             case "user": role = .user
@@ -210,7 +230,8 @@ public enum SessionReducer {
                     name: call.name,
                     input: call.input,
                     output: call.output,
-                    status: status
+                    status: status,
+                    intent: call.intent
                 )
             }
             return TranscriptEntry(
@@ -218,7 +239,9 @@ public enum SessionReducer {
                 role: role,
                 text: content,
                 reasoning: message.reasoning,
-                toolCalls: toolCalls
+                toolCalls: toolCalls,
+                timestamp: message.timestamp.map(timestampDate),
+                isMachine: isMachine
             )
         }
         if let session {
@@ -231,13 +254,20 @@ public enum SessionReducer {
             let runningStatuses = ["running", "streaming", "thinking", "processing"]
             state.isProcessing = runningStatuses.contains(session.status.lowercased())
         }
-        if visibleMessages.contains(where: { item in
-            item.0.toolCalls.contains {
-                ["running", "executing", "streaming", "streaming_input", "input"]
-                    .contains($0.status.lowercased())
-            }
+        if state.transcript.contains(where: { entry in
+            entry.toolCalls.contains(where: {
+                switch $0.status {
+                case .running, .streamingInput: true
+                case .succeeded, .failed: false
+                }
+            })
         }) {
             state.isProcessing = true
+        }
+        if state.isProcessing {
+            startTurnIfNeeded(&state)
+        } else if wasProcessing {
+            finishTurn(&state)
         }
         if let tokenTotals {
             state.tokenInput = UInt64(max(0, tokenTotals.input))
@@ -261,6 +291,8 @@ public enum SessionReducer {
         case .userSentMessage(let text):
             state.transcript.append(TranscriptEntry(role: .user, text: text))
             state.isProcessing = true
+            state.turnStartedAt = Date()
+            state.lastTurnDurationSeconds = nil
             state.errorBanner = nil
         case .userQueuedInterrupt(let text):
             state.transcript.append(TranscriptEntry(role: .user, text: text, isQueued: true))
@@ -276,6 +308,8 @@ public enum SessionReducer {
             state.transcript = []
             state.isProcessing = false
             state.isReasoning = false
+            state.turnStartedAt = nil
+            state.lastTurnDurationSeconds = nil
             state.errorBanner = nil
         case .reset:
             state = SessionState()
@@ -295,10 +329,10 @@ public enum SessionReducer {
             state.errorBanner = nil
         case .failed(let reason):
             state.errorBanner = reason
-            state.isProcessing = false
+            finishTurn(&state)
             state.isReasoning = false
         case .disconnected, .reconnecting:
-            state.isProcessing = false
+            finishTurn(&state)
             state.isReasoning = false
             state.serverPhase = nil
             finishStreaming(&state)
@@ -380,14 +414,14 @@ public enum SessionReducer {
             state.statusDetail = "Retrying (\(attempt)/\(max))"
 
         case .done:
-            state.isProcessing = false
+            finishTurn(&state)
             state.isReasoning = false
             state.serverPhase = nil
             finishStreaming(&state)
             drainPendingInterrupts(&state)
 
         case .interrupted:
-            state.isProcessing = false
+            finishTurn(&state)
             state.isReasoning = false
             state.serverPhase = nil
             finishStreaming(&state)
@@ -395,7 +429,7 @@ public enum SessionReducer {
             state.notices.append(Notice(message: "Interrupted"))
 
         case .error(_, let message, let retryAfterSecs):
-            state.isProcessing = false
+            finishTurn(&state)
             state.isReasoning = false
             state.serverPhase = nil
             finishStreaming(&state)
@@ -414,7 +448,11 @@ public enum SessionReducer {
 
         case .state(_, let sessionID, _, let isProcessing):
             state.sessionID = sessionID
-            state.isProcessing = isProcessing
+            if isProcessing {
+                startTurnIfNeeded(&state)
+            } else {
+                finishTurn(&state)
+            }
 
         case .sessionID(let sessionID):
             state.sessionID = sessionID
@@ -469,7 +507,7 @@ public enum SessionReducer {
             state.notices.append(Notice(message: "Server is updating, reconnecting shortly"))
 
         case .sessionCloseRequested(let reason):
-            state.isProcessing = false
+            finishTurn(&state)
             state.isReasoning = false
             finishStreaming(&state)
             state.errorBanner = reason.isEmpty ? "Server closed this session" : reason
@@ -484,6 +522,11 @@ public enum SessionReducer {
         _ state: SessionState, _ payload: ServerEvent.HistoryPayload
     ) -> SessionState {
         var state = state
+        let sameProcessingSession = state.sessionID == payload.sessionID && state.isProcessing
+        if !sameProcessingSession {
+            state.turnStartedAt = nil
+            state.lastTurnDurationSeconds = nil
+        }
         let preserveRESTTranscript = state.sessionID == payload.sessionID
             && !state.transcript.isEmpty
             && payload.messages.count <= state.transcript.count
@@ -509,10 +552,13 @@ public enum SessionReducer {
         // History replaces the transcript wholesale: it is the server's
         // authoritative view, used on connect and reconnect.
         if !preserveRESTTranscript {
-            state.transcript = payload.messages.compactMap { message in
-                guard let content = visibleTranscriptContent(
-                    role: message.role, content: message.content
-                ) else { return nil }
+            state.transcript = payload.messages.enumerated().compactMap { index, message in
+                let isMachine = TranscriptMachineClassifier.isMachineMessage(
+                    role: message.role,
+                    content: message.content,
+                    displayRole: message.displayRole,
+                    explicitlyMachine: message.isMachine
+                )
                 let role: TranscriptEntry.Role
                 switch message.role {
                 case "user": role = .user
@@ -536,39 +582,17 @@ public enum SessionReducer {
                         .init(id: name, name: name, status: .succeeded)
                     }
                 }
-                if content.isEmpty && toolCalls.isEmpty { return nil }
-                return TranscriptEntry(role: role, text: content, toolCalls: toolCalls)
+                if message.content.isEmpty && toolCalls.isEmpty && !isMachine { return nil }
+                return TranscriptEntry(
+                    id: stableUUID(for: "\(payload.sessionID):\(index):\(message.role):\(message.content)"),
+                    role: role,
+                    text: message.content,
+                    toolCalls: toolCalls,
+                    isMachine: isMachine
+                )
             }
         }
         return state
-    }
-
-    private static func visibleTranscriptContent(role: String, content: String) -> String? {
-        guard role.lowercased() == "user" else { return content }
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = trimmed.lowercased()
-        if normalized.hasPrefix("you are entering planning mode.") {
-            return trimmed.split(separator: "\n").map(String.init)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first { $0.lowercased().hasPrefix("goal:") } ?? "Plan request"
-        }
-        if normalized.hasPrefix("you are continuing this session.") {
-            if let range = trimmed.range(of: "Additional instructions:", options: .caseInsensitive) {
-                return String(trimmed[range.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            return "Continue session"
-        }
-        let prefixes = [
-            "[auto]", "[automated ", "[recovered", "<system-reminder>",
-            "🐝 **swarm await finished**", "**background task", "⚠ file activity:",
-            "dm from ", "broadcast from "
-        ]
-        if prefixes.contains(where: normalized.hasPrefix)
-            || (normalized.hasPrefix("you have ") && normalized.contains(" incomplete todo"))
-        {
-            return nil
-        }
-        return content
     }
 
     private static func stableUUID(for value: String) -> UUID {
@@ -586,6 +610,26 @@ public enum SessionReducer {
             bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
             bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
         ))
+    }
+
+    private static func timestampDate(_ timestamp: Int) -> Date {
+        Date(timeIntervalSince1970: Double(timestamp) / (timestamp < 1_000_000_000_000 ? 1 : 1_000))
+    }
+
+    private static func startTurnIfNeeded(_ state: inout SessionState) {
+        if state.turnStartedAt == nil {
+            state.turnStartedAt = Date()
+            state.lastTurnDurationSeconds = nil
+        }
+        state.isProcessing = true
+    }
+
+    private static func finishTurn(_ state: inout SessionState) {
+        if let startedAt = state.turnStartedAt {
+            state.lastTurnDurationSeconds = Int(Date().timeIntervalSince(startedAt).rounded(.down))
+        }
+        state.turnStartedAt = nil
+        state.isProcessing = false
     }
 
     // MARK: - Helpers

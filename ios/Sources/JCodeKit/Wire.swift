@@ -114,14 +114,19 @@ public struct HistoryMessage: Equatable, Sendable {
     public var content: String
     public var toolCalls: [String]
     public var toolData: ToolCallRecord?
+    public var displayRole: String?
+    public var isMachine: Bool
 
     public init(
-        role: String, content: String, toolCalls: [String] = [], toolData: ToolCallRecord? = nil
+        role: String, content: String, toolCalls: [String] = [], toolData: ToolCallRecord? = nil,
+        displayRole: String? = nil, isMachine: Bool = false
     ) {
         self.role = role
         self.content = content
         self.toolCalls = toolCalls
         self.toolData = toolData
+        self.displayRole = displayRole
+        self.isMachine = isMachine
     }
 }
 
@@ -350,7 +355,9 @@ public enum ServerEvent: Equatable, Sendable {
                 role: msg.string("role"),
                 content: msg.string("content"),
                 toolCalls: msg.stringArray("tool_calls"),
-                toolData: toolData
+                toolData: toolData,
+                displayRole: msg.optionalString("display_role"),
+                isMachine: msg.bool("is_machine")
             )
         }
         var totals: HistoryPayload.TokenTotals?
