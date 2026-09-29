@@ -9,7 +9,15 @@ struct ChatView: View {
     @State private var showModelPicker = false
     @State private var showSwarm = false
     @State private var sendCount = 0
-    @State private var keyboardVisible = false
+    @State private var keyboardFrameMinY: CGFloat?
+    @State private var keyboardDuration = 0.25
+    @State private var viewBottomY: CGFloat = 0
+
+    private var keyboardVisible: Bool { keyboardFrameMinY != nil }
+    private var keyboardOverlap: CGFloat {
+        guard let keyboardFrameMinY else { return 0 }
+        return max(0, viewBottomY - keyboardFrameMinY)
+    }
 
     private var entries: [TranscriptEntry] {
         model.inspectingWorker == nil ? model.session.transcript : model.workerTranscript
@@ -66,12 +74,26 @@ struct ChatView: View {
             }
             Composer(
                 draft: $model.draft,
-                keyboardVisible: $keyboardVisible,
                 isProcessing: isProcessing,
                 isConnected: model.isConnected,
                 onSend: { sendCount += 1; model.sendDraft() },
                 onInterrupt: model.interrupt
             )
+        }
+        .padding(.bottom, keyboardOverlap)
+        .background {
+            GeometryReader { proxy in
+                Color.clear.onChange(of: proxy.frame(in: .global).maxY, initial: true) { _, bottomY in
+                    viewBottomY = bottomY
+                }
+            }
+        }
+        .animation(.easeInOut(duration: keyboardDuration), value: keyboardOverlap)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
+            updateKeyboardFrame($0)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) {
+            hideKeyboard($0)
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showModelPicker) { ModelEffortPickerSheet().presentationDetents([.medium, .large]) }
@@ -85,6 +107,22 @@ struct ChatView: View {
         case .reconnecting, .disconnected, .failed: true
         case .connected, .connecting: false
         }
+    }
+
+    private func updateKeyboardFrame(_ notification: Notification) {
+        guard let userInfo = notification.userInfo,
+              let frame = userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        keyboardDuration = userInfo[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }
+        keyboardFrameMinY = window?.convert(frame, from: nil).minY ?? frame.minY
+    }
+
+    private func hideKeyboard(_ notification: Notification) {
+        keyboardDuration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
+        keyboardFrameMinY = nil
     }
 
     private var header: some View {

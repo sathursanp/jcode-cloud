@@ -7,44 +7,47 @@ struct RootView: View {
     @State private var deepLinkError: String?
 
     var body: some View {
-        ZStack {
-            Theme.background.ignoresSafeArea()
-            if model.activeServer == nil {
-                PairingView()
-            } else {
-                appShell
+        GeometryReader { proxy in
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                if model.activeServer == nil {
+                    PairingView()
+                } else {
+                    appShell
+                }
             }
-        }
-        .task {
-            await model.bootstrapFromBackend()
-        }
-        .onOpenURL { url in
-            if let cloudGateway = cloudGateway(from: url) {
+            .environment(\.compactEdgePads, CompactEdgePads(safeArea: proxy.safeAreaInsets))
+            .task {
+                await model.bootstrapFromBackend()
+            }
+            .onOpenURL { url in
+                if let cloudGateway = cloudGateway(from: url) {
+                    Task {
+                        do {
+                            try await model.connectTailscaleAuto(
+                                host: cloudGateway.host,
+                                cloudPort: cloudGateway.cloudPort,
+                                gatewayPort: cloudGateway.port
+                            )
+                        } catch { deepLinkError = error.localizedDescription }
+                    }
+                    return
+                }
+                guard let payload = PairURI.parse(url.absoluteString) else { return }
                 Task {
                     do {
-                        try await model.connectTailscaleAuto(
-                            host: cloudGateway.host,
-                            cloudPort: cloudGateway.cloudPort,
-                            gatewayPort: cloudGateway.port
-                        )
-                    } catch { deepLinkError = error.localizedDescription }
+                        try await model.pair(gateway: payload.gateway, code: payload.code, deviceName: UIDevice.current.name)
+                    } catch { deepLinkError = "Pairing failed: \(error.localizedDescription)" }
                 }
-                return
             }
-            guard let payload = PairURI.parse(url.absoluteString) else { return }
-            Task {
-                do {
-                    try await model.pair(gateway: payload.gateway, code: payload.code, deviceName: UIDevice.current.name)
-                } catch { deepLinkError = "Pairing failed: \(error.localizedDescription)" }
+            .alert("Connection", isPresented: .init(
+                get: { deepLinkError != nil },
+                set: { if !$0 { deepLinkError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(deepLinkError ?? "")
             }
-        }
-        .alert("Connection", isPresented: .init(
-            get: { deepLinkError != nil },
-            set: { if !$0 { deepLinkError = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(deepLinkError ?? "")
         }
     }
 

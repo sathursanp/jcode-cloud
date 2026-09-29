@@ -1,11 +1,9 @@
 import SwiftUI
-import UIKit
 
 struct Composer: View {
     @Environment(\.compactEdgePads) private var edgePads
     @FocusState private var isFocused: Bool
     @Binding var draft: String
-    @Binding var keyboardVisible: Bool
     let isProcessing: Bool
     let isConnected: Bool
     let onSend: () -> Void
@@ -39,16 +37,10 @@ struct Composer: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
-        .padding(.bottom, keyboardVisible ? 4 : edgePads.bottom)
+        .padding(.bottom, edgePads.bottom)
         .background(alignment: .top) {
             ZStack(alignment: .top) { Theme.background; Hairline() }
                 .ignoresSafeArea(edges: .bottom)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            keyboardVisible = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardVisible = false
         }
     }
 
@@ -79,6 +71,7 @@ struct Composer: View {
                 .foregroundStyle(Theme.textPrimary)
                 .tint(Theme.accent)
                 .focused($isFocused)
+                .accessibilityIdentifier("composer_field")
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 .background(Theme.surface)

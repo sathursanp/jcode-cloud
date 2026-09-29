@@ -1,5 +1,6 @@
 import JCodeKit
 import SwiftUI
+import UIKit
 
 /// Scrolling transcript with pinned-to-bottom auto-follow.
 struct TranscriptView: View {
@@ -23,11 +24,14 @@ struct TranscriptView: View {
     }
 
     var body: some View {
-        if entries.isEmpty && !isReasoning {
-            EmptyTranscript(onSuggestion: onSuggestion)
-        } else {
-            GeometryReader { viewport in
-                scroller(viewportHeight: viewport.size.height)
+        Group {
+            if entries.isEmpty && !isReasoning {
+                EmptyTranscript(onSuggestion: onSuggestion)
+                    .background(Color.clear.contentShape(Rectangle()).onTapGesture(perform: dismissKeyboard))
+            } else {
+                GeometryReader { viewport in
+                    scroller(viewportHeight: viewport.size.height)
+                }
             }
         }
     }
@@ -54,6 +58,12 @@ struct TranscriptView: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
+                .frame(minHeight: viewportHeight, alignment: .topLeading)
+                .background {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: dismissKeyboard)
+                }
                 .background(
                     GeometryReader { content in
                         Color.clear.preference(
@@ -65,6 +75,7 @@ struct TranscriptView: View {
             }
             .coordinateSpace(name: "transcript")
             .scrollDismissesKeyboard(.interactively)
+            .accessibilityIdentifier("transcript_scroll")
             .onPreferenceChange(BottomDistanceKey.self) { distance in
                 MainActor.assumeIsolated {
                     let pinned = distance < Self.pinThreshold
@@ -97,6 +108,11 @@ struct TranscriptView: View {
                 }
             }
         }
+    }
+
+    private func dismissKeyboard() {
+        guard keyboardVisible else { return }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private var thinkingRow: some View {
