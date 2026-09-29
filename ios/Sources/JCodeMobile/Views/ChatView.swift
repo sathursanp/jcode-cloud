@@ -11,13 +11,10 @@ struct ChatView: View {
     @State private var sendCount = 0
     @State private var keyboardFrameMinY: CGFloat?
     @State private var keyboardDuration = 0.25
-    @State private var viewBottomY: CGFloat = 0
+    @State private var composerBottomY: CGFloat = 0
+    @State private var keyboardOverlap: CGFloat = 0
 
     private var keyboardVisible: Bool { keyboardFrameMinY != nil }
-    private var keyboardOverlap: CGFloat {
-        guard let keyboardFrameMinY else { return 0 }
-        return max(0, viewBottomY - keyboardFrameMinY)
-    }
 
     private var entries: [TranscriptEntry] {
         model.inspectingWorker == nil ? model.session.transcript : model.workerTranscript
@@ -79,14 +76,18 @@ struct ChatView: View {
                 onSend: { sendCount += 1; model.sendDraft() },
                 onInterrupt: model.interrupt
             )
-        }
-        .padding(.bottom, keyboardOverlap)
-        .background {
-            GeometryReader { proxy in
-                Color.clear.onChange(of: proxy.frame(in: .global).maxY, initial: true) { _, bottomY in
-                    viewBottomY = bottomY
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.onChange(of: proxy.frame(in: .global), initial: true) { oldFrame, frame in
+                        guard keyboardOverlap == 0 || oldFrame.height != frame.height else { return }
+                        composerBottomY = frame.maxY + keyboardOverlap
+                        guard let keyboardFrameMinY else { return }
+                        let overlap = composerBottomY - keyboardFrameMinY
+                        keyboardOverlap = overlap > 0 ? overlap + 5 : 0
+                    }
                 }
             }
+            .offset(y: -keyboardOverlap)
         }
         .animation(.easeInOut(duration: keyboardDuration), value: keyboardOverlap)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
@@ -117,12 +118,16 @@ struct ChatView: View {
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
             .first { $0.isKeyWindow }
-        keyboardFrameMinY = window?.convert(frame, from: nil).minY ?? frame.minY
+        let frameMinY = window?.convert(frame, from: nil).minY ?? frame.minY
+        keyboardFrameMinY = frameMinY
+        let overlap = composerBottomY - frameMinY
+        keyboardOverlap = overlap > 0 ? overlap + 5 : 0
     }
 
     private func hideKeyboard(_ notification: Notification) {
         keyboardDuration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
         keyboardFrameMinY = nil
+        keyboardOverlap = 0
     }
 
     private var header: some View {
