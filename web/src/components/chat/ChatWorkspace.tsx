@@ -530,7 +530,7 @@ export function ChatWorkspace() {
           {session.parent_id ? <div className="chat-parent-banner"><button type="button" onClick={() => selectSession(session.parent_id!)}>← Back to lead session</button><span>Worker transcript · {name}</span></div> : null}
           <header className="chat-header">
             <div className="chat-heading-block">
-              <p className="chat-eyebrow">{name} <span>·</span> conversation</p>
+              <p className="chat-eyebrow">live thread <span>·</span> {name}</p>
               {renameOpen ? <form className="chat-rename-form" onSubmit={(event) => { event.preventDefault(); void performAction({ action: "rename", content: renameDraft.trim() }); }}>
                 <input value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)} aria-label="Session title" autoFocus />
                 <button type="submit" disabled={!renameDraft.trim() || actionBusy === "rename"}>Save</button><button type="button" onClick={() => setRenameOpen(false)}>Cancel</button>
