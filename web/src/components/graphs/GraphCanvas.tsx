@@ -2,8 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import ForceGraph2D, { type ForceGraphMethods, type NodeObject } from "react-force-graph-2d";
+import type { ForceGraphMethods, NodeObject } from "react-force-graph-2d";
 import { nodeCommunity, type GraphNode, type GraphResponse } from "@/lib/api";
+
+type ForceGraphComponent = typeof import("react-force-graph-2d").default;
 
 const palette = ["#3ba9f0", "#6ec7ff", "#f7c873", "#ff7f72", "#b89aff", "#71e0e0"];
 
@@ -17,6 +19,7 @@ export function GraphCanvas({ data, query, communities }: { data: GraphResponse;
   const hostRef = useRef<HTMLDivElement>(null);
   const graphRef = useRef<ForceGraphMethods<GraphNode> | undefined>(undefined);
   const [size, setSize] = useState({ width: 900, height: 540 });
+  const [ForceGraph2D, setForceGraph2D] = useState<ForceGraphComponent | null>(null);
   const colorMap = useMemo(() => {
     const map = new Map<string, string>();
     (communities ?? graphCommunities(data)).forEach((community) => map.set(community.name, community.color));
@@ -30,6 +33,14 @@ export function GraphCanvas({ data, query, communities }: { data: GraphResponse;
     nodes: data.nodes.map((node) => ({ ...node })),
     links: data.links.map((link) => ({ ...link })),
   }), [data]);
+
+  useEffect(() => {
+    let mounted = true;
+    void import("react-force-graph-2d").then(({ default: ForceGraph }) => {
+      if (mounted) setForceGraph2D(() => ForceGraph);
+    });
+    return () => { mounted = false; };
+  }, []);
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -63,7 +74,7 @@ export function GraphCanvas({ data, query, communities }: { data: GraphResponse;
     );
     fg.d3Force("gravity", gravity);
     fg.d3ReheatSimulation();
-  }, [graphData]);
+  }, [graphData, ForceGraph2D]);
 
   const normalizedQuery = query.trim().toLowerCase();
   const handleCanvasKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -100,7 +111,7 @@ export function GraphCanvas({ data, query, communities }: { data: GraphResponse;
       onKeyDown={handleCanvasKeyDown}
     >
       <span className="sr-only" id="graph-canvas-help">Use arrow keys to pan, plus or minus to zoom, and zero to fit the graph. You can also drag nodes and scroll to zoom.</span>
-      <ForceGraph2D<GraphNode>
+      {ForceGraph2D ? <ForceGraph2D<GraphNode>
         ref={graphRef}
         width={size.width}
         height={size.height}
@@ -125,7 +136,7 @@ export function GraphCanvas({ data, query, communities }: { data: GraphResponse;
             graphRef.current?.zoom(4, 150);
           }
         }}
-      />
+      /> : null}
     </div>
   );
 }
