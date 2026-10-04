@@ -13,11 +13,12 @@ import {
 } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import {
-  defaultHighlightStyle,
+  HighlightStyle,
   syntaxHighlighting,
 } from "@codemirror/language";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
 import { useEffect, useRef } from "react";
 
 export interface EditorProps {
@@ -31,72 +32,97 @@ export interface EditorProps {
 type Page = EditorProps["pages"][number];
 type PagesRef = { current: EditorProps["pages"] };
 
-const editorTheme = EditorView.theme(
-  {
-    "&": {
-      width: "100%",
-      overflow: "hidden",
-      border: "1px solid rgba(131, 163, 184, 0.24)",
-      borderRadius: "13px",
-      backgroundColor: "#060b12",
-      color: "#e7eef2",
-      fontSize: "13px",
-    },
-    "&.cm-focused": {
-      outline: "2px solid rgba(110, 199, 255, 0.58)",
-      outlineOffset: "-2px",
-    },
-    ".cm-scroller": {
-      minHeight: "280px",
-      maxHeight: "min(68vh, 720px)",
-      overflow: "auto",
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-      lineHeight: "1.65",
-    },
-    ".cm-content": {
-      minHeight: "280px",
-      padding: "18px",
-      caretColor: "#6ec7ff",
-    },
-    ".cm-line": {
-      padding: "0",
-    },
-    ".cm-gutters": {
-      borderRight: "1px solid rgba(131, 163, 184, 0.16)",
-      backgroundColor: "#0a1319",
-      color: "#5b6f77",
-    },
-    ".cm-activeLine": {
-      backgroundColor: "rgba(26, 58, 111, 0.22)",
-    },
-    ".cm-activeLineGutter": {
-      backgroundColor: "rgba(26, 58, 111, 0.22)",
-      color: "#3ba9f0",
-    },
-    ".cm-selectionBackground, ::selection": {
-      backgroundColor: "rgba(59, 169, 240, 0.3)",
-    },
-    ".cm-cursor, .cm-dropCursor": {
-      borderLeftColor: "#6ec7ff",
-    },
-    ".cm-tooltip": {
-      border: "1px solid rgba(131, 163, 184, 0.34)",
-      backgroundColor: "#0d171b",
-      color: "#e7eef2",
-    },
-    ".cm-tooltip-autocomplete ul li[aria-selected]": {
-      backgroundColor: "rgba(59, 169, 240, 0.2)",
-      color: "#e7eef2",
-    },
-    ".cm-completionLabel": {
-      color: "#e7eef2",
-    },
-    ".cm-completionDetail": {
-      color: "#8a9ea7",
-    },
+const editorSyntax = HighlightStyle.define([
+  { tag: tags.heading, color: "var(--brain-syntax-cyan)", fontWeight: "600" },
+  { tag: tags.keyword, color: "var(--brain-syntax-keyword)" },
+  { tag: tags.string, color: "var(--brain-syntax-string)" },
+  { tag: tags.atom, color: "var(--brain-syntax-atom)" },
+  { tag: tags.number, color: "var(--brain-syntax-number)" },
+  { tag: tags.punctuation, color: "var(--brain-syntax-punctuation)" },
+  { tag: tags.operator, color: "var(--brain-syntax-blue)" },
+  { tag: tags.link, color: "var(--brain-syntax-blue)" },
+  { tag: tags.url, color: "var(--brain-syntax-cyan)" },
+  { tag: tags.monospace, color: "var(--brain-syntax-cyan)" },
+  { tag: tags.comment, color: "var(--brain-syntax-punctuation)", fontStyle: "italic" },
+  { tag: tags.strong, fontWeight: "600" },
+  { tag: tags.emphasis, fontStyle: "italic" },
+]);
+
+const editorTheme = EditorView.theme({
+  "&": {
+    width: "100%",
+    overflow: "hidden",
+    border: "1px solid var(--line)",
+    borderRadius: "12px",
+    backgroundColor: "var(--panel-solid)",
+    color: "var(--text)",
+    fontSize: "13px",
   },
-  { dark: true },
-);
+  "&.cm-focused": {
+    outline: "2px solid var(--mint)",
+    outlineOffset: "-2px",
+  },
+  ".cm-scroller": {
+    minHeight: "280px",
+    maxHeight: "min(68vh, 720px)",
+    overflow: "auto",
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+    lineHeight: "1.65",
+  },
+  ".cm-content": {
+    minHeight: "280px",
+    padding: "18px",
+    caretColor: "var(--mint)",
+  },
+  ".cm-line": {
+    padding: "0",
+  },
+  ".cm-gutters": {
+    borderRight: "1px solid var(--line)",
+    backgroundColor: "var(--panel-solid)",
+    color: "var(--faint)",
+  },
+  ".cm-activeLine": {
+    backgroundColor: "var(--ink-soft)",
+  },
+  ".cm-activeLineGutter": {
+    backgroundColor: "var(--ink-soft)",
+    color: "var(--muted)",
+  },
+  ".cm-selectionBackground, ::selection": {
+    backgroundColor: "var(--brain-editor-selection)",
+  },
+  ".cm-cursor, .cm-dropCursor": {
+    borderLeftColor: "var(--mint)",
+  },
+  ".cm-matchingBracket": {
+    outline: "1px solid var(--mint)",
+    outlineOffset: "1px",
+    borderRadius: "2px",
+  },
+  ".cm-nonmatchingBracket": {
+    outline: "1px solid var(--red)",
+    outlineOffset: "1px",
+    borderRadius: "2px",
+  },
+  ".cm-tooltip": {
+    border: "1px solid var(--line-strong)",
+    borderRadius: "9px",
+    backgroundColor: "var(--panel-elevated)",
+    boxShadow: "var(--shadow-3)",
+    color: "var(--text)",
+  },
+  ".cm-tooltip-autocomplete ul li[aria-selected]": {
+    backgroundColor: "color-mix(in srgb, var(--mint) 14%, var(--panel-elevated))",
+    color: "var(--text)",
+  },
+  ".cm-completionLabel": {
+    color: "var(--text)",
+  },
+  ".cm-completionDetail": {
+    color: "var(--muted)",
+  },
+});
 
 function pageCompletionSource(
   context: CompletionContext,
@@ -161,7 +187,7 @@ export function Editor({ value, onChange, pages, onSave, disabled = false }: Edi
           ]),
           history(),
           markdown(),
-          syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+          syntaxHighlighting(editorSyntax, { fallback: true }),
           keymap.of([
             { key: "Mod-s", run: (view) => { if (view.state.readOnly) return true; onSaveRef.current(); return true; } },
             indentWithTab,

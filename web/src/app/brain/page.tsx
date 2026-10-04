@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Reader } from "@/components/brain/Reader";
+import "@/components/brain/brain.css";
 import {
   ApiError,
   api,
@@ -382,8 +383,8 @@ export default function BrainPage() {
     <div className="brain-page">
       <section className="page-hero brain-hero" aria-labelledby="brain-title">
         <p className="hero-kicker">brain / native pages</p>
-        <h1 id="brain-title">A living index of the work.</h1>
-        <p className="hero-copy">Browse the notes behind the system, follow the links between them, and keep the context close.</p>
+        <h1 id="brain-title">The notes behind the system.</h1>
+        <p className="hero-copy">Browse system notes, follow their links, and keep context in view.</p>
       </section>
 
       <section className="brain-search" aria-label="Search Brain pages">
@@ -400,7 +401,7 @@ export default function BrainPage() {
           <div className="brain-search-results" aria-live="polite">
             {searchLoading ? <p className="brain-muted">Searching…</p> : null}
             {searchError ? <p className="brain-error">{searchError}</p> : null}
-            {!searchLoading && !searchError && !searchResults.length ? <p className="brain-muted">No matching pages.</p> : null}
+            {!searchLoading && !searchError && !searchResults.length ? <p className="brain-muted">No pages match this search.</p> : null}
             {searchResults.map((result) => (
               <button className="brain-search-result" key={result.path} type="button" disabled={saving} onClick={() => navigateToPage(result.path)}>
                 <strong>{result.path}</strong>
@@ -422,7 +423,7 @@ export default function BrainPage() {
           </div>
           {pagesLoading ? <p className="brain-muted">Loading pages…</p> : null}
           {pagesError ? <p className="brain-error">{pagesError}</p> : null}
-          {!pagesLoading && !pagesError && !groups.length ? <p className="brain-muted">No pages found.</p> : null}
+          {!pagesLoading && !pagesError && !groups.length ? <p className="brain-muted">No pages are available yet.</p> : null}
           <div className="brain-tree">
             {groups.map((group) => {
               const collapsed = collapsedFolders[group.folder];
