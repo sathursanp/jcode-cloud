@@ -203,8 +203,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .provider-card.provider-zai:not(.is-depleted) .provider-orb { background: var(--cyan); box-shadow: var(--glow-accent); }
 .provider-card.is-depleted .provider-orb { background: var(--warn); box-shadow: 0 0 10px var(--glow-accent); }
 .usage-bars { display: grid; gap: 15px; padding-top: 23px; }
-.usage-bar-label { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 10px; }
-.usage-bar-label strong { color: var(--mint); font-weight: 600; white-space: nowrap; }
+.usage-bar-label { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; color: var(--muted); font-size: 10px; min-width: 0; }
+.usage-bar-label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-bar-label strong { color: var(--mint); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .usage-bar-label strong.caution { color: var(--amber); }
 .usage-bar-label strong.critical { color: var(--red); }
 .usage-track { height: 7px; margin-top: 6px; overflow: hidden; border: 1px solid var(--line); border-radius: 99px; background: var(--surface-well); }
