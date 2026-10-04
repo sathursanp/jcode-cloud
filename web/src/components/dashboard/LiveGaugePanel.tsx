@@ -23,7 +23,7 @@ export function LiveGaugePanel({ gateway }: { gateway: GatewayState }) {
         <span className="live-session" title={gateway.sessionId ?? undefined}>{gateway.sessionId ? shortSessionName(gateway.sessionId) : "no session attached"}</span>
       </div>
       <div className="gauge-layout">
-        <div className="gauge-ring" style={{ background: `conic-gradient(var(--mint) ${progress}%, rgba(255,255,255,.06) 0)` }} aria-label={`${gateway.live.turns} live turns`}>
+        <div className="gauge-ring" style={{ background: `conic-gradient(var(--mint) ${progress}%, var(--gauge-track) 0)` }} aria-label={`${gateway.live.turns} live turns`}>
           <div className="gauge-core">
             <strong>{gateway.live.turns}</strong>
             <span>turns</span>

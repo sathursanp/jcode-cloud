@@ -36,7 +36,6 @@ export function UsagePanel() {
               <SpotlightCard
                 key={provider.id}
                 className={`provider-card provider-${provider.id}${depleted ? " is-depleted" : ""}`}
-                spotlightColor="rgba(59, 169, 240, 0.2)"
               >
                 <div className="provider-card-head">
                   <div>

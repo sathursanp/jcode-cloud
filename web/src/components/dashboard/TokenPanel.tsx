@@ -18,7 +18,7 @@ function TokenStat({ label, value, accent = false, percentage = false }: { label
           to={displayValue}
           decimalPlaces={percentage ? 1 : undefined}
           separator={percentage ? "" : ","}
-          duration={1.4}
+          duration={0.9}
         />
         {percentage ? "%" : null}
       </p>
@@ -88,7 +88,7 @@ export function TokenPanel() {
             <div>
               <p className="panel-eyebrow">lifetime processed</p>
               <p className="token-hero-value">
-                <CountUp to={Math.round(total)} separator="," duration={1.8} />
+                <CountUp to={Math.round(total)} separator="," duration={0.9} />
               </p>
               <p className="token-hero-note">input plus output · cache is included in prompt input</p>
             </div>

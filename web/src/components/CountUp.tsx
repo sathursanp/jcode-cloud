@@ -22,7 +22,7 @@ export default function CountUp({
   from = 0,
   direction = 'up',
   delay = 0,
-  duration = 2,
+  duration = 0.9,
   className = '',
   startWhen = true,
   separator = '',

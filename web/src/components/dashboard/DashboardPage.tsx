@@ -15,9 +15,9 @@ export function DashboardPage() {
     <div className="dashboard-page">
       <section className="dashboard-hero" aria-labelledby="dashboard-title">
         <div>
-          <p className="hero-kicker">jcode / control room</p>
-          <h1 id="dashboard-title">Signal over noise.</h1>
-          <p className="hero-copy">A live readout of provider headroom, session liveness, and the turn currently on deck.</p>
+          <p className="hero-kicker">jcode / cloud</p>
+          <h1 className="hero-title" id="dashboard-title">The control room for every agent you run.</h1>
+          <p className="hero-copy">Monitor provider headroom, live sessions, and active turns in one view.</p>
         </div>
         <div className="hero-status">
           <span className={`connection-dot ${gateway.connection}`} />
