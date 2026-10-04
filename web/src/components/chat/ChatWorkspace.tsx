@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import NextImage from "next/image";
 import { api, type ModelOption, type SessionActionRequest, type SessionSummary, type SwarmWorkerSummary, type TranscriptMessage, type TranscriptToolCall } from "@/lib/api";
 import { formatCompact, formatRelativeTime, shortSessionName } from "@/lib/format";
+import "./chat.css";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { SwarmInspector } from "./SwarmInspector";
 import { useSessionChat } from "./use-session-chat";
