@@ -50,7 +50,7 @@ export function ControlRoomShell({ children }: { children: React.ReactNode }) {
   return (
     <div className={`app-shell${isChat ? " is-chat-route" : ""}`}>
       <div className="aurora-layer" aria-hidden="true">
-        <Aurora colorStops={["#0a2f4d", "#1f8bf0", "#081d2d"]} amplitude={0.7} blend={0.65} speed={0.7} />
+        <Aurora />
       </div>
       <div className="grid-overlay" aria-hidden="true" />
       <div className="app-content">
