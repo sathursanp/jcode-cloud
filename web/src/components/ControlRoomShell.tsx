@@ -102,8 +102,8 @@ export function ControlRoomShell({ children }: { children: React.ReactNode }) {
           </nav>
         ) : null}
         <footer className="site-footer">
-          <span>tailscale-only control plane</span>
-          <span>direct gateway telemetry</span>
+          <span>control plane / tailscale-only</span>
+          <span>gateway telemetry / direct</span>
         </footer>
       </div>
     </div>
