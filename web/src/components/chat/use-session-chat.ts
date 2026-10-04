@@ -263,8 +263,8 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
       setState((current) => {
         if (!current.detail) return current;
         const messages = [...current.detail.messages];
-        let target = [...messages].reverse().findIndex((message) => message.role === "assistant" && message.isStreaming);
-        let index = target < 0 ? -1 : messages.length - 1 - target;
+        const target = [...messages].reverse().findIndex((message) => message.role === "assistant" && message.isStreaming);
+        const index = target < 0 ? -1 : messages.length - 1 - target;
         if (index < 0) {
           messages.push({ id: `local-assistant-${Date.now()}`, role: "assistant", content: "", timestamp: Date.now(), isStreaming: true, tool_calls: [call] });
         } else {
