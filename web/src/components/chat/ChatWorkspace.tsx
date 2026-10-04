@@ -884,7 +884,7 @@ export function ChatWorkspace() {
 
       <aside className={`chat-sidebar ${sidebarCollapsed ? "collapsed" : ""} ${mobilePanel === "sessions" ? "mobile-visible" : ""}`} aria-label="Sessions">
         <header className="chat-sidebar-head">
-          <div><p className="chat-eyebrow">sessions</p><h1>Workspace <span>{sessions.length}</span></h1></div>
+          <div><p className="chat-eyebrow">session index</p><h1>Sessions <span>{sessions.length}</span></h1></div>
           <div className="chat-sidebar-head-actions">
             <button className="chat-new-button" type="button" onClick={() => void createSession()} disabled={creating} aria-label="New session" title="New session">{creating ? "…" : sidebarCollapsed ? "+" : "+ New"}</button>
             <button className="chat-sidebar-toggle" type="button" onClick={() => setSidebarCollapsed((collapsed) => !collapsed)} aria-expanded={!sidebarCollapsed} aria-label={sidebarCollapsed ? "Expand sessions" : "Collapse sessions"} title={sidebarCollapsed ? "Expand sessions" : "Collapse sessions"}>{sidebarCollapsed ? "›" : "‹"}</button>
@@ -901,7 +901,7 @@ export function ChatWorkspace() {
               <span className="chat-session-dir" title={item.working_dir}>{item.working_dir}</span>
             </span>
           </button>)}
-          {!sessionsLoading && filteredSessions.length === 0 ? <p className="chat-sidebar-empty">{search ? "No matching sessions." : "No sessions yet."}</p> : null}
+          {!sessionsLoading && filteredSessions.length === 0 ? <p className="chat-sidebar-empty">{search ? "No sessions match this search." : "No sessions yet. Create one to begin."}</p> : null}
           {sessionsLoading && sessions.length === 0 ? <p className="chat-sidebar-empty">Loading sessions…</p> : null}
         </div>
         <footer className="chat-sidebar-foot"><span className="connection-dot connected" />{sessions.filter((item) => item.alive).length} live · {sessions.length} shown</footer>
@@ -935,7 +935,7 @@ export function ChatWorkspace() {
                 {chat.loadingOlder ? "loading older…" : "load older messages"}
               </button>
             </div> : null}
-            {transcriptTurns.length ? transcriptTurns.map((turn, index) => <TurnBlock key={turn.id} turn={turn} isLastTurn={index === transcriptTurns.length - 1} isProcessing={chat.isProcessing} completedDurationSeconds={!chat.isProcessing && turn.assistantMessages.some((message) => message.id === lastAssistantMessage?.id) ? completedTurn?.seconds : undefined} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id), session?.id || undefined)} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue the conversation</h3><p>Send a prompt to this persistent session. Turns keep running on the server if you leave.</p></div>}
+            {transcriptTurns.length ? transcriptTurns.map((turn, index) => <TurnBlock key={turn.id} turn={turn} isLastTurn={index === transcriptTurns.length - 1} isProcessing={chat.isProcessing} completedDurationSeconds={!chat.isProcessing && turn.assistantMessages.some((message) => message.id === lastAssistantMessage?.id) ? completedTurn?.seconds : undefined} onCancelQueued={chat.cancelQueued} onOpenWorker={(id) => selectSession(id, shortSessionName(id), session?.id || undefined)} />) : <div className="chat-empty-state"><span className="chat-empty-mark">▸</span><h3>Continue this session.</h3><p>Send a prompt to continue. This session keeps running on the server while you’re away.</p></div>}
           </div>
           <div className={`chat-composer-wrap ${dragActive ? "drag-active" : ""}`} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragActive(true); } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false); }} onDrop={(event) => { event.preventDefault(); setDragActive(false); void addFiles(Array.from(event.dataTransfer.files)); }}>
             {dragActive ? <div className="chat-drop-overlay" aria-hidden="true">Drop images, videos, or text files</div> : null}
@@ -998,7 +998,7 @@ export function ChatWorkspace() {
             </div>
             <p className="composer-hint">Enter to send <span>·</span> Shift+Enter for a new line <span>·</span> / for commands <span>·</span> videos send up to 3 sampled frames</p>
           </div>
-        </> : <div className="chat-no-session"><div><p className="chat-eyebrow">sessions</p><h2>{sessionsLoading ? "Loading workspace…" : "No session selected"}</h2><p>{sessionsError || "Create a session to start a persistent conversation."}</p><button className="chat-send-button" type="button" onClick={() => void createSession()} disabled={creating}>{creating ? "Creating…" : "+ New session"}</button></div></div>}
+        </> : <div className="chat-no-session"><div><p className="chat-eyebrow">sessions</p><h2>{sessionsLoading ? "Loading workspace…" : "Choose a session."}</h2><p>{sessionsError || "Create a session to begin."}</p><button className="chat-send-button" type="button" onClick={() => void createSession()} disabled={creating}>{creating ? "Creating…" : "+ New session"}</button></div></div>}
       </section>
 
       <div className={`chat-inspector-wrap ${inspectorOpen ? "open" : ""} ${mobilePanel === "inspector" ? "mobile-visible" : ""}`}>
