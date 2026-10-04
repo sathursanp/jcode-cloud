@@ -1,0 +1,5 @@
+{
+  "token": "mock-gateway-token",
+  "session_id": "session_squid_1789224347610",
+  "gateway_ws": "ws://127.0.0.1:7643/ws"
+}

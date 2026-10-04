@@ -1,0 +1,20 @@
+{
+  "nodes": [
+    { "id": "tokens", "label": "tokens", "file": "api/tokens.py", "degree": 6, "community": "ledger" },
+    { "id": "events", "label": "events", "file": "gateway/events.py", "degree": 5, "community": "runtime" },
+    { "id": "sqlite", "label": "sqlite", "file": "jcode/ledger.py", "degree": 4, "community": "ledger" },
+    { "id": "metrics", "label": "metrics", "file": "telemetry/metrics.py", "degree": 3, "community": "telemetry" },
+    { "id": "activity", "label": "activity", "file": "web/activity.tsx", "degree": 4, "community": "web" }
+  ],
+  "links": [
+    { "source": "events", "target": "tokens" },
+    { "source": "tokens", "target": "sqlite" },
+    { "source": "tokens", "target": "metrics" },
+    { "source": "events", "target": "activity" },
+    { "source": "metrics", "target": "activity" }
+  ],
+  "total_nodes": 21,
+  "total_links": 44,
+  "trimmed": false,
+  "built_at_commit": "v2-mock-20260912"
+}
