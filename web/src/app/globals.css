@@ -405,6 +405,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .brain-empty { display: grid; gap: 6px; padding: 50px 0; }
 .stub-page { max-width: 650px; padding: 10vh 0 16vh; }
 .stub-page p:not(.hero-kicker) { max-width: 520px; margin: 20px 0 0; color: var(--muted); font-size: 15px; }
+.reveal { opacity: 0; transform: translateY(16px); transition: opacity var(--dur-slow) var(--ease-out), transform var(--dur-slow) var(--ease-out); }
+.reveal.is-visible { opacity: 1; transform: translateY(0); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
 /* better-ui: interruptible state transitions and tactile button presses */
@@ -478,6 +480,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .hero-title { animation: none; background-size: 100% 100%; background-position: center; background-image: linear-gradient(105deg, var(--text) 0%, var(--text) 52%, var(--mint) 72%, var(--cyan) 84%, var(--text) 100%); }
   .dashboard-grid > .control-panel, .dashboard-stack > .control-panel { animation: none; opacity: 1; transform: none; }
   .skeleton-line { animation: none; background-position: 0 0; }
+  .reveal { opacity: 1; transform: none; transition: none; }
 }
 
 @media (min-width: 961px) {
