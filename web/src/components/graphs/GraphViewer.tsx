@@ -7,6 +7,7 @@ import { nodeCommunity } from "@/lib/api";
 import { Panel, PanelError, PanelSkeleton } from "@/components/dashboard/panel";
 import { graphCommunities, type GraphCommunity } from "./GraphCanvas";
 import { useGraphData } from "./use-graph-data";
+import "./graphs.css";
 
 const GraphCanvas = dynamic(() => import("./GraphCanvas").then((module) => module.GraphCanvas), { ssr: false });
 const graphNames: GraphName[] = ["jcode", "jcode-cloud", "telemetry", "clipton", "clearbooks"];
@@ -127,8 +128,8 @@ export function GraphViewer() {
     <div className="graphs-page">
       <section className="page-hero" aria-labelledby="graphs-title">
         <p className="hero-kicker">graphify / topology</p>
-        <h1 id="graphs-title">See the system breathe.</h1>
-        <p className="hero-copy">Explore the highest-degree subgraph emitted by the code intelligence pipeline.</p>
+        <h1 id="graphs-title">Explore the structure behind the code.</h1>
+        <p className="hero-copy">Navigate code relationships in the generated graph.</p>
       </section>
       <Panel title="Graph explorer" eyebrow="interactive canvas" description="drag nodes · scroll to zoom · click to focus" className="graph-panel">
         <div className="graph-toolbar">
@@ -156,22 +157,31 @@ export function GraphViewer() {
         {isLoading && !data ? <PanelSkeleton rows={6} /> : null}
         {data ? (
           <>
-            <GraphCanvas data={visibleData ?? normalizedData ?? data} query={query} communities={communities} />
-            <div className="graph-legend" aria-label="Graph communities">
-              {communities.map((community) => (
-                <button
-                  key={community.name}
-                  type="button"
-                  aria-pressed={communityFilter === community.name}
-                  aria-label={`Focus ${community.name} community`}
-                  className={communityFilter === community.name ? "active" : undefined}
-                  style={{ "--legend-color": community.color } as React.CSSProperties}
-                  onClick={() => selectCommunity(community.name)}
-                >
-                  <i aria-hidden="true" /> {community.name} · {community.count}
-                </button>
-              ))}
-            </div>
+            {visibleData?.nodes.length === 0 ? (
+              <div className="graph-empty" role="status">
+                <strong>No nodes to display.</strong>
+                <span>Choose another graph or community.</span>
+              </div>
+            ) : (
+              <GraphCanvas data={visibleData ?? normalizedData ?? data} query={query} communities={communities} />
+            )}
+            {communities.length ? (
+              <div className="graph-legend" aria-label="Graph communities">
+                {communities.map((community) => (
+                  <button
+                    key={community.name}
+                    type="button"
+                    aria-pressed={communityFilter === community.name}
+                    aria-label={`Focus ${community.name} community`}
+                    className={communityFilter === community.name ? "active" : undefined}
+                    style={{ "--legend-color": community.color } as React.CSSProperties}
+                    onClick={() => selectCommunity(community.name)}
+                  >
+                    <i aria-hidden="true" /> {community.name} · {community.count}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             <p className="graph-note">{visibleData?.trimmed ? "Showing the highest-degree subgraph." : "Full graph shown."}{data.built_at_commit ? ` Built at ${data.built_at_commit}.` : ""}</p>
           </>
         ) : null}

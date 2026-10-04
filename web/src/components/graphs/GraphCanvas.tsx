@@ -105,7 +105,7 @@ export function GraphCanvas({ data, query, communities }: { data: GraphResponse;
         width={size.width}
         height={size.height}
         graphData={graphData}
-        backgroundColor="#080f13"
+        backgroundColor="transparent"
         nodeId="id"
         nodeLabel={(node) => `${node.label || node.id}\n${node.file || ""}`}
         nodeVal={(node) => 1 + Math.sqrt(Number(node.degree) || 0)}
