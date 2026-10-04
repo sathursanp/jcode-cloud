@@ -3,16 +3,14 @@
 import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { Panel } from "@/components/shell/Panel";
+import { PillButton } from "@/components/shell/PillButton";
+import { QuietButton } from "@/components/shell/QuietButton";
+import { Reveal } from "@/components/shell/Reveal";
+import { PanelHeader } from "@/components/shell/panel-header";
 import { Reader } from "@/components/brain/Reader";
 import "@/components/brain/brain.css";
-import {
-  ApiError,
-  api,
-  type BrainBacklink,
-  type BrainPage as BrainPageData,
-  type BrainPageSummary,
-  type BrainSearchResult,
-} from "@/lib/api";
+import { ApiError, api, type BrainBacklink, type BrainPage as BrainPageData, type BrainPageSummary, type BrainSearchResult } from "@/lib/api";
 
 interface EditorProps {
   value: string;
@@ -67,22 +65,11 @@ export default function BrainPage() {
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
+    return () => { mountedRef.current = false; };
   }, []);
-
-  useEffect(() => {
-    selectedPathRef.current = selectedPath;
-  }, [selectedPath]);
-
-  useEffect(() => {
-    pageRef.current = page;
-  }, [page]);
-
-  useEffect(() => {
-    draftRef.current = draft;
-  }, [draft]);
+  useEffect(() => { selectedPathRef.current = selectedPath; }, [selectedPath]);
+  useEffect(() => { pageRef.current = page; }, [page]);
+  useEffect(() => { draftRef.current = draft; }, [draft]);
 
   useEffect(() => {
     const currentUrl = browserUrl();
@@ -93,18 +80,15 @@ export default function BrainPage() {
       selectedPathRef.current = initialPath;
       setSelectedPath(initialPath);
     }
-
     const updateFromHistory = (event: PopStateEvent) => {
       const nextUrl = browserUrl();
       const previousUrl = currentUrlRef.current || nextUrl;
       const next = new URL(nextUrl, window.location.origin);
-
       if (routeLeaveApprovedRef.current === nextUrl) {
         routeLeaveApprovedRef.current = null;
         currentUrlRef.current = nextUrl;
         return;
       }
-
       if (next.pathname !== "/brain") {
         if (savingRef.current) {
           setSaveError(SAVE_IN_PROGRESS_MESSAGE);
@@ -120,7 +104,6 @@ export default function BrainPage() {
         currentUrlRef.current = nextUrl;
         return;
       }
-
       const nextPath = next.searchParams.get("path") || DEFAULT_PATH;
       if (nextPath === selectedPathRef.current) {
         currentUrlRef.current = nextUrl;
@@ -141,7 +124,6 @@ export default function BrainPage() {
       selectedPathRef.current = nextPath;
       setSelectedPath(nextPath);
     };
-
     window.addEventListener("popstate", updateFromHistory, true);
     return () => window.removeEventListener("popstate", updateFromHistory, true);
   }, []);
@@ -151,7 +133,6 @@ export default function BrainPage() {
       if (event.defaultPrevented) return;
       const anchor = sameTabInternalLink(event);
       if (!anchor) return;
-
       if (savingRef.current) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -167,7 +148,6 @@ export default function BrainPage() {
       event.preventDefault();
       event.stopImmediatePropagation();
     };
-
     document.addEventListener("click", guardSameTabNavigation, true);
     return () => document.removeEventListener("click", guardSameTabNavigation, true);
   }, []);
@@ -182,7 +162,6 @@ export default function BrainPage() {
       event.preventDefault();
       event.returnValue = "";
     };
-
     window.addEventListener("beforeunload", beforeUnload);
     return () => window.removeEventListener("beforeunload", beforeUnload);
   }, []);
@@ -192,20 +171,10 @@ export default function BrainPage() {
     setPagesLoading(true);
     setPagesError("");
     api.brainPages()
-      .then((result) => {
-        if (!active) return;
-        setPages(sortPages(result));
-      })
-      .catch((error: unknown) => {
-        if (active) setPagesError(errorMessage(error, "Could not load Brain pages."));
-      })
-      .finally(() => {
-        if (active) setPagesLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
+      .then((result) => { if (active) setPages(sortPages(result)); })
+      .catch((error: unknown) => { if (active) setPagesError(errorMessage(error, "Could not load Brain pages.")); })
+      .finally(() => { if (active) setPagesLoading(false); });
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -221,7 +190,6 @@ export default function BrainPage() {
     setMode("preview");
     setSaveState("idle");
     setSaveError("");
-
     api.brainPage(selectedPath)
       .then((result) => {
         if (!active) return;
@@ -230,24 +198,12 @@ export default function BrainPage() {
         setDraft(result.content);
         draftRef.current = result.content;
       })
-      .catch((error: unknown) => {
-        if (active) setPageError(errorMessage(error, `Could not load ${selectedPath}.`));
-      })
-      .finally(() => {
-        if (active) setPageLoading(false);
-      });
-
+      .catch((error: unknown) => { if (active) setPageError(errorMessage(error, `Could not load ${selectedPath}.`)); })
+      .finally(() => { if (active) setPageLoading(false); });
     api.brainBacklinks(selectedPath)
-      .then((result) => {
-        if (active) setBacklinks(result);
-      })
-      .catch((error: unknown) => {
-        if (active) setBacklinksError(errorMessage(error, "Could not load backlinks."));
-      });
-
-    return () => {
-      active = false;
-    };
+      .then((result) => { if (active) setBacklinks(result); })
+      .catch((error: unknown) => { if (active) setBacklinksError(errorMessage(error, "Could not load backlinks.")); });
+    return () => { active = false; };
   }, [selectedPath]);
 
   useEffect(() => {
@@ -258,33 +214,21 @@ export default function BrainPage() {
       setSearchLoading(false);
       return;
     }
-
     let active = true;
     const timeout = window.setTimeout(() => {
       setSearchLoading(true);
       setSearchError("");
       api.brainSearch(normalizedQuery)
-        .then((result) => {
-          if (active) setSearchResults(result);
-        })
-        .catch((error: unknown) => {
-          if (active) setSearchError(errorMessage(error, "Search is unavailable."));
-        })
-        .finally(() => {
-          if (active) setSearchLoading(false);
-        });
+        .then((result) => { if (active) setSearchResults(result); })
+        .catch((error: unknown) => { if (active) setSearchError(errorMessage(error, "Search is unavailable.")); })
+        .finally(() => { if (active) setSearchLoading(false); });
     }, 220);
-
-    return () => {
-      active = false;
-      window.clearTimeout(timeout);
-    };
+    return () => { active = false; window.clearTimeout(timeout); };
   }, [query]);
 
   const groups = useMemo(() => groupPages(pages), [pages]);
   const editorPages = useMemo(() => pages.map(({ path }) => ({ path })), [pages]);
   const dirty = Boolean(page && draft !== page.content);
-
   const navigateToPage = (path: string) => {
     if (path === selectedPathRef.current) return;
     if (savingRef.current) {
@@ -298,7 +242,6 @@ export default function BrainPage() {
     setSelectedPath(path);
     router.push(nextUrl, { scroll: false });
   };
-
   const startEditing = () => {
     const currentPage = pageRef.current;
     if (!currentPage) return;
@@ -309,30 +252,25 @@ export default function BrainPage() {
     }
     setMode("edit");
   };
-
   const cancelEditing = () => {
     if (savingRef.current) return;
     if (hasUnsavedDraft(pageRef.current, draftRef.current) && !window.confirm("Discard your unsaved changes?")) return;
-    const currentPage = pageRef.current;
-    const nextDraft = currentPage?.content ?? "";
+    const nextDraft = pageRef.current?.content ?? "";
     setDraft(nextDraft);
     draftRef.current = nextDraft;
     setSaveError("");
     setSaveState("idle");
     setMode("preview");
   };
-
   const handleDraftChange = (value: string) => {
     draftRef.current = value;
     setDraft(value);
     setSaveError("");
     setSaveState(value === pageRef.current?.content ? "idle" : "dirty");
   };
-
   const savePage = async () => {
     const currentPage = pageRef.current;
     if (!currentPage || savingRef.current) return;
-
     const pathAtSave = selectedPathRef.current;
     const contentAtSave = draftRef.current;
     const requestId = saveRequestRef.current + 1;
@@ -341,12 +279,9 @@ export default function BrainPage() {
     setSaving(true);
     setSaveState("saving");
     setSaveError("");
-
     try {
-      const result = await api.brainPutPage(pathAtSave, contentAtSave, currentPage.revision);
+      const savedPage = await api.brainPutPage(pathAtSave, contentAtSave, currentPage.revision);
       if (!mountedRef.current || requestId !== saveRequestRef.current || selectedPathRef.current !== pathAtSave) return;
-
-      const savedPage = result;
       pageRef.current = savedPage;
       setPage(savedPage);
       setDraft(savedPage.content);
@@ -354,19 +289,15 @@ export default function BrainPage() {
       setMode("preview");
       setSaveState("saved");
       setSaveError("");
-      void api.brainPages()
-        .then((nextPages) => {
-          if (mountedRef.current) setPages(sortPages(nextPages));
-        })
-        .catch(() => undefined);
+      void api.brainPages().then((nextPages) => {
+        if (mountedRef.current) setPages(sortPages(nextPages));
+      }).catch(() => undefined);
     } catch (error: unknown) {
       if (!mountedRef.current || requestId !== saveRequestRef.current || selectedPathRef.current !== pathAtSave) return;
       const conflict = error instanceof ApiError && error.status === 409;
-      setSaveError(
-        conflict
-          ? `${error.message || CONFLICT_MESSAGE} Your draft is still here. Copy it before reloading.`
-          : errorMessage(error, "Could not save this page."),
-      );
+      setSaveError(conflict
+        ? `${error.message || CONFLICT_MESSAGE} Your draft is still here. Copy it before reloading.`
+        : errorMessage(error, "Could not save this page."));
       setSaveState("error");
       setMode("edit");
     } finally {
@@ -381,154 +312,100 @@ export default function BrainPage() {
 
   return (
     <div className="brain-page">
-      <section className="page-hero brain-hero" aria-labelledby="brain-title">
-        <p className="hero-kicker">brain / native pages</p>
-        <h1 id="brain-title">The notes behind the system.</h1>
-        <p className="hero-copy">Browse system notes, follow their links, and keep context in view.</p>
-      </section>
-
-      <section className="brain-search" aria-label="Search Brain pages">
-        <label className="brain-search-label" htmlFor="brain-search-input">Search pages</label>
-        <input
-          id="brain-search-input"
-          className="brain-search-input"
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Find a page or phrase…"
-        />
-        {query.trim() ? (
-          <div className="brain-search-results" aria-live="polite">
-            {searchLoading ? <p className="brain-muted">Searching…</p> : null}
-            {searchError ? <p className="brain-error">{searchError}</p> : null}
-            {!searchLoading && !searchError && !searchResults.length ? <p className="brain-muted">No pages match this search.</p> : null}
-            {searchResults.map((result) => (
-              <button className="brain-search-result" key={result.path} type="button" disabled={saving} onClick={() => navigateToPage(result.path)}>
-                <strong>{result.path}</strong>
-                <span>{result.snippet}</span>
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </section>
-
-      <div className="brain-layout">
-        <aside className="brain-panel brain-tree-panel" aria-label="Brain page tree">
-          <div className="brain-panel-heading">
-            <div>
-              <p className="panel-eyebrow">index</p>
-              <h2 className="panel-title">Pages</h2>
-            </div>
-            <span className="brain-count">{pages.length}</span>
-          </div>
-          {pagesLoading ? <p className="brain-muted">Loading pages…</p> : null}
-          {pagesError ? <p className="brain-error">{pagesError}</p> : null}
-          {!pagesLoading && !pagesError && !groups.length ? <p className="brain-muted">No pages are available yet.</p> : null}
-          <div className="brain-tree">
-            {groups.map((group) => {
-              const collapsed = collapsedFolders[group.folder];
-              return (
-                <section className="brain-folder" key={group.folder}>
-                  <button
-                    className="brain-folder-toggle"
-                    type="button"
-                    aria-expanded={!collapsed}
-                    onClick={() => setCollapsedFolders((current) => ({ ...current, [group.folder]: !current[group.folder] }))}
-                  >
-                    <span aria-hidden="true">{collapsed ? "＋" : "−"}</span>
-                    <span>{group.folder}</span>
-                    <small>{group.pages.length}</small>
-                  </button>
-                  {!collapsed ? (
-                    <div className="brain-folder-pages">
-                      {group.pages.map((item) => (
-                        <button
-                          className={`brain-page-link ${selectedPath === item.path ? "active" : ""}`}
-                          key={item.path}
-                          type="button"
-                          aria-current={selectedPath === item.path ? "page" : undefined}
-                          disabled={saving}
-                          onClick={() => navigateToPage(item.path)}
-                        >
-                          <strong>{item.title || pageTitle(item.path)}</strong>
-                          <span>{item.path}</span>
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                </section>
-              );
-            })}
-          </div>
-        </aside>
-
-        <main className="brain-panel brain-reader-panel">
-          {pageLoading ? <p className="brain-muted">Loading {selectedPath}…</p> : null}
-          {pageError ? (
-            <div className="brain-empty">
-              <p className="brain-error">{pageError}</p>
-              <p className="brain-muted">Choose another page from the tree or search above.</p>
+      <PanelHeader title="Brain" eyebrow="Knowledge" description="Browse system notes, follow links, and keep context in view." />
+      <Reveal className="brain-search-reveal">
+        <Panel className="brain-search" aria-label="Search Brain pages">
+          <label className="brain-search-label" htmlFor="brain-search-input">Search pages</label>
+          <input id="brain-search-input" className="brain-search-input" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a page or phrase…" />
+          {query.trim() ? (
+            <div className="brain-search-results" aria-live="polite">
+              {searchLoading ? <p className="brain-muted">Searching…</p> : null}
+              {searchError ? <p className="brain-error">{searchError}</p> : null}
+              {!searchLoading && !searchError && !searchResults.length ? <p className="brain-muted">No pages match this search.</p> : null}
+              {searchResults.map((result) => (
+                <button className="brain-search-result" key={result.path} type="button" disabled={saving} onClick={() => navigateToPage(result.path)}>
+                  <strong>{result.path}</strong><span>{result.snippet}</span>
+                </button>
+              ))}
             </div>
           ) : null}
-          {page ? (
-            <>
+        </Panel>
+      </Reveal>
+
+      <div className="brain-layout">
+        <Reveal className="brain-layout__reveal" delay={80}>
+          <Panel className="brain-tree-panel" aria-label="Brain page tree">
+            <div className="brain-panel-heading"><div><p className="brain-eyebrow">Index</p><h2>Pages</h2></div><span className="brain-count">{pages.length}</span></div>
+            {pagesLoading ? <p className="brain-muted">Loading pages…</p> : null}
+            {pagesError ? <p className="brain-error">{pagesError}</p> : null}
+            {!pagesLoading && !pagesError && !groups.length ? <p className="brain-muted">No pages are available yet.</p> : null}
+            <div className="brain-tree">
+              {groups.map((group) => {
+                const collapsed = collapsedFolders[group.folder];
+                return (
+                  <section className="brain-folder" key={group.folder}>
+                    <button className="brain-folder-toggle" type="button" aria-expanded={!collapsed} onClick={() => setCollapsedFolders((current) => ({ ...current, [group.folder]: !current[group.folder] }))}>
+                      <span aria-hidden="true">{collapsed ? "＋" : "−"}</span><span>{group.folder}</span><small>{group.pages.length}</small>
+                    </button>
+                    {!collapsed ? <div className="brain-folder-pages">{group.pages.map((item) => (
+                      <button className={`brain-page-link ${selectedPath === item.path ? "active" : ""}`} key={item.path} type="button" aria-current={selectedPath === item.path ? "page" : undefined} disabled={saving} onClick={() => navigateToPage(item.path)}>
+                        <strong>{item.title || pageTitle(item.path)}</strong><span>{item.path}</span>
+                      </button>
+                    ))}</div> : null}
+                  </section>
+                );
+              })}
+            </div>
+          </Panel>
+        </Reveal>
+
+        <Reveal className="brain-layout__reveal" delay={160}>
+          <Panel className="brain-reader-panel">
+            {pageLoading ? <p className="brain-muted">Loading {selectedPath}…</p> : null}
+            {pageError ? <div className="brain-empty"><p className="brain-error">{pageError}</p><p className="brain-muted">Choose another page from the tree or search above.</p></div> : null}
+            {page ? <>
               <header className="brain-reader-header">
-                <div>
-                  <p className="panel-eyebrow">{page.path}</p>
-                  <h2 className="brain-reader-title">{page.title || pageTitle(page.path)}</h2>
-                  {page.tags.length ? (
-                    <div className="brain-page-tags" aria-label="Page tags">
-                      {page.tags.map((tag) => <span className="brain-tag-chip" key={tag}>#{tag.replace(/^#/, "")}</span>)}
-                    </div>
-                  ) : null}
+                <div className="brain-reader-copy">
+                  <p className="brain-eyebrow">{page.path}</p>
+                  <h2>{page.title || pageTitle(page.path)}</h2>
+                  {page.tags.length ? <div className="brain-page-tags" aria-label="Page tags">{page.tags.map((tag) => <span className="brain-tag-chip" key={tag}>#{tag.replace(/^#/, "")}</span>)}</div> : null}
                 </div>
                 <div className="brain-reader-controls">
                   <div className="brain-mode-toggle" role="group" aria-label="Page view">
-                    <button className={`brain-mode-button ${mode === "preview" ? "active" : ""}`} type="button" aria-pressed={mode === "preview"} disabled={saving} onClick={() => setMode("preview")}>Preview</button>
-                    <button className={`brain-mode-button ${mode === "edit" ? "active" : ""}`} type="button" aria-pressed={mode === "edit"} disabled={saving} onClick={startEditing}>Edit</button>
+                    <button className={mode === "preview" ? "active" : ""} type="button" aria-pressed={mode === "preview"} disabled={saving} onClick={() => setMode("preview")}>Preview</button>
+                    <button className={mode === "edit" ? "active" : ""} type="button" aria-pressed={mode === "edit"} disabled={saving} onClick={startEditing}>Edit</button>
                   </div>
                   {statusLabel ? <span className={`brain-save-status brain-save-status-${saveState}`} aria-live="polite">{statusLabel}</span> : null}
                 </div>
               </header>
-              {mode === "edit" ? (
-                <div className="brain-editor-wrap">
-                  <Editor value={draft} onChange={handleDraftChange} pages={editorPages} onSave={savePage} disabled={saving} />
-                  {saveError ? <p className="brain-error" role="alert">{saveError}</p> : null}
-                  <div className="brain-editor-actions">
-                    <button className="quiet-button" type="button" onClick={cancelEditing} disabled={saving}>Cancel</button>
-                    <button className="brain-primary-button" type="button" onClick={() => void savePage()} disabled={saving || !dirty}>{saving ? "Saving…" : "Save"}</button>
-                  </div>
+              {mode === "edit" ? <div className="brain-editor-wrap">
+                <Editor value={draft} onChange={handleDraftChange} pages={editorPages} onSave={() => void savePage()} disabled={saving} />
+                {saveError ? <p className="brain-error" role="alert">{saveError}</p> : null}
+                <div className="brain-editor-actions">
+                  <QuietButton type="button" onClick={cancelEditing} disabled={saving}>Cancel</QuietButton>
+                  <PillButton type="button" onClick={() => void savePage()} disabled={saving || !dirty}>{saving ? "Saving…" : "Save changes"}</PillButton>
                 </div>
-              ) : (
-                <>
-                  {dirty && saveError ? <p className="brain-error brain-draft-warning" role="alert">{saveError}</p> : null}
-                  {dirty && !saveError ? <p className="brain-muted brain-draft-warning">Unsaved draft preview. Return to Edit to save or Cancel to discard.</p> : null}
-                  <Reader content={dirty ? draft : page.content} path={page.path} />
-                </>
-              )}
-            </>
-          ) : null}
-        </main>
+              </div> : <>
+                {dirty && saveError ? <p className="brain-error brain-draft-warning" role="alert">{saveError}</p> : null}
+                {dirty && !saveError ? <p className="brain-muted brain-draft-warning">Unsaved draft preview. Return to Edit to save or Cancel to discard.</p> : null}
+                <Reader content={dirty ? draft : page.content} path={page.path} />
+              </>}
+            </> : null}
+          </Panel>
+        </Reveal>
 
-        <aside className="brain-panel brain-backlinks-panel" aria-label="Backlinks">
-          <div className="brain-panel-heading">
-            <div>
-              <p className="panel-eyebrow">connections</p>
-              <h2 className="panel-title">Backlinks</h2>
-            </div>
-            <span className="brain-count">{backlinks.length}</span>
-          </div>
-          {backlinksError ? <p className="brain-error">{backlinksError}</p> : null}
-          {!backlinksError && !backlinks.length ? <p className="brain-muted">No pages link here yet.</p> : null}
-          <div className="brain-backlinks">
-            {backlinks.map((backlink) => (
+        <Reveal className="brain-layout__reveal" delay={240}>
+          <Panel className="brain-backlinks-panel" aria-label="Backlinks">
+            <div className="brain-panel-heading"><div><p className="brain-eyebrow">Connections</p><h2>Backlinks</h2></div><span className="brain-count">{backlinks.length}</span></div>
+            {backlinksError ? <p className="brain-error">{backlinksError}</p> : null}
+            {!backlinksError && !backlinks.length ? <p className="brain-muted">No pages link here yet.</p> : null}
+            <div className="brain-backlinks">{backlinks.map((backlink) => (
               <button className="brain-backlink" key={backlink.path} type="button" disabled={saving} onClick={() => navigateToPage(backlink.path)}>
-                <strong>{backlink.path}</strong>
-                <span>{backlink.snippet}</span>
+                <strong>{backlink.path}</strong><span>{backlink.snippet}</span>
               </button>
-            ))}
-          </div>
-        </aside>
+            ))}</div>
+          </Panel>
+        </Reveal>
       </div>
     </div>
   );
@@ -543,9 +420,7 @@ function groupPages(pages: BrainPageSummary[]): { folder: string; pages: BrainPa
   pages.forEach((page) => {
     const parts = page.path.split("/");
     const folder = parts.length > 1 ? parts.slice(0, -1).join("/") : "root";
-    const current = grouped.get(folder) ?? [];
-    current.push(page);
-    grouped.set(folder, current);
+    grouped.set(folder, [...(grouped.get(folder) ?? []), page]);
   });
   return [...grouped.entries()].map(([folder, groupedPages]) => ({ folder, pages: groupedPages }));
 }
@@ -568,7 +443,6 @@ function sameTabInternalLink(event: MouseEvent): HTMLAnchorElement | null {
   if (!(target instanceof Element)) return null;
   const anchor = target.closest("a[href]");
   if (!(anchor instanceof HTMLAnchorElement) || (anchor.target && anchor.target !== "_self") || anchor.hasAttribute("download")) return null;
-
   const destination = new URL(anchor.href, window.location.href);
   const current = new URL(window.location.href);
   if (destination.origin !== current.origin) return null;

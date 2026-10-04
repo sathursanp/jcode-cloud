@@ -20,9 +20,6 @@ export function useGraphData(name: GraphName) {
     }
   }, [name]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
-
+  useEffect(() => { void load(); }, [load]);
   return { data, error, isLoading, reload: load };
 }

@@ -1,21 +1,9 @@
 "use client";
 
-import {
-  autocompletion,
-  type CompletionContext,
-  type CompletionResult,
-} from "@codemirror/autocomplete";
-import {
-  defaultKeymap,
-  history,
-  historyKeymap,
-  indentWithTab,
-} from "@codemirror/commands";
+import { autocompletion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
-import {
-  HighlightStyle,
-  syntaxHighlighting,
-} from "@codemirror/language";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
@@ -33,17 +21,17 @@ type Page = EditorProps["pages"][number];
 type PagesRef = { current: EditorProps["pages"] };
 
 const editorSyntax = HighlightStyle.define([
-  { tag: tags.heading, color: "var(--brain-syntax-cyan)", fontWeight: "600" },
-  { tag: tags.keyword, color: "var(--brain-syntax-keyword)" },
-  { tag: tags.string, color: "var(--brain-syntax-string)" },
-  { tag: tags.atom, color: "var(--brain-syntax-atom)" },
-  { tag: tags.number, color: "var(--brain-syntax-number)" },
-  { tag: tags.punctuation, color: "var(--brain-syntax-punctuation)" },
-  { tag: tags.operator, color: "var(--brain-syntax-blue)" },
-  { tag: tags.link, color: "var(--brain-syntax-blue)" },
-  { tag: tags.url, color: "var(--brain-syntax-cyan)" },
-  { tag: tags.monospace, color: "var(--brain-syntax-cyan)" },
-  { tag: tags.comment, color: "var(--brain-syntax-punctuation)", fontStyle: "italic" },
+  { tag: tags.heading, color: "var(--ink)", fontWeight: "600" },
+  { tag: tags.keyword, color: "var(--accent)" },
+  { tag: tags.string, color: "var(--grad-coral)" },
+  { tag: tags.atom, color: "var(--grad-violet)" },
+  { tag: tags.number, color: "var(--grad-violet)" },
+  { tag: tags.punctuation, color: "var(--ink-muted)" },
+  { tag: tags.operator, color: "var(--accent)" },
+  { tag: tags.link, color: "var(--accent)" },
+  { tag: tags.url, color: "var(--accent)" },
+  { tag: tags.monospace, color: "var(--grad-violet)" },
+  { tag: tags.comment, color: "var(--ink-muted)", fontStyle: "italic" },
   { tag: tags.strong, fontWeight: "600" },
   { tag: tags.emphasis, fontStyle: "italic" },
 ]);
@@ -52,16 +40,13 @@ const editorTheme = EditorView.theme({
   "&": {
     width: "100%",
     overflow: "hidden",
-    border: "1px solid var(--line)",
-    borderRadius: "12px",
-    backgroundColor: "var(--panel-solid)",
-    color: "var(--text)",
+    border: "1px solid var(--hairline)",
+    borderRadius: "var(--radius-md)",
+    backgroundColor: "var(--surface-2)",
+    color: "var(--ink)",
     fontSize: "13px",
   },
-  "&.cm-focused": {
-    outline: "2px solid var(--mint)",
-    outlineOffset: "-2px",
-  },
+  "&.cm-focused": { outline: "2px solid var(--accent)", outlineOffset: "2px" },
   ".cm-scroller": {
     minHeight: "280px",
     maxHeight: "min(68vh, 720px)",
@@ -69,65 +54,37 @@ const editorTheme = EditorView.theme({
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     lineHeight: "1.65",
   },
-  ".cm-content": {
-    minHeight: "280px",
-    padding: "18px",
-    caretColor: "var(--mint)",
-  },
-  ".cm-line": {
-    padding: "0",
-  },
+  ".cm-content": { minHeight: "280px", padding: "18px", caretColor: "var(--accent)" },
+  ".cm-line": { padding: "0" },
   ".cm-gutters": {
-    borderRight: "1px solid var(--line)",
-    backgroundColor: "var(--panel-solid)",
-    color: "var(--faint)",
+    borderRight: "1px solid var(--hairline)",
+    backgroundColor: "var(--surface-2)",
+    color: "var(--ink-faint)",
   },
-  ".cm-activeLine": {
-    backgroundColor: "var(--ink-soft)",
-  },
-  ".cm-activeLineGutter": {
-    backgroundColor: "var(--ink-soft)",
-    color: "var(--muted)",
-  },
+  ".cm-activeLine": { backgroundColor: "var(--hairline-soft)" },
+  ".cm-activeLineGutter": { backgroundColor: "var(--hairline-soft)", color: "var(--ink-muted)" },
   ".cm-selectionBackground, ::selection": {
-    backgroundColor: "var(--brain-editor-selection)",
+    backgroundColor: "color-mix(in srgb, var(--accent) 25%, transparent)",
   },
-  ".cm-cursor, .cm-dropCursor": {
-    borderLeftColor: "var(--mint)",
-  },
-  ".cm-matchingBracket": {
-    outline: "1px solid var(--mint)",
-    outlineOffset: "1px",
-    borderRadius: "2px",
-  },
-  ".cm-nonmatchingBracket": {
-    outline: "1px solid var(--red)",
-    outlineOffset: "1px",
-    borderRadius: "2px",
-  },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
+  ".cm-matchingBracket": { outline: "1px solid var(--accent)", outlineOffset: "1px", borderRadius: "2px" },
+  ".cm-nonmatchingBracket": { outline: "1px solid var(--danger)", outlineOffset: "1px", borderRadius: "2px" },
   ".cm-tooltip": {
-    border: "1px solid var(--line-strong)",
+    border: "1px solid var(--hairline)",
     borderRadius: "9px",
-    backgroundColor: "var(--panel-elevated)",
-    boxShadow: "var(--shadow-3)",
-    color: "var(--text)",
+    backgroundColor: "var(--surface-1)",
+    boxShadow: "var(--shadow-float)",
+    color: "var(--ink)",
   },
   ".cm-tooltip-autocomplete ul li[aria-selected]": {
-    backgroundColor: "color-mix(in srgb, var(--mint) 14%, var(--panel-elevated))",
-    color: "var(--text)",
+    backgroundColor: "color-mix(in srgb, var(--accent) 14%, var(--surface-1))",
+    color: "var(--ink)",
   },
-  ".cm-completionLabel": {
-    color: "var(--text)",
-  },
-  ".cm-completionDetail": {
-    color: "var(--muted)",
-  },
+  ".cm-completionLabel": { color: "var(--ink)" },
+  ".cm-completionDetail": { color: "var(--ink-muted)" },
 });
 
-function pageCompletionSource(
-  context: CompletionContext,
-  pagesRef: PagesRef,
-): CompletionResult | null {
+function pageCompletionSource(context: CompletionContext, pagesRef: PagesRef): CompletionResult | null {
   const match = context.matchBefore(/\[\[[^\]\n]*/);
   if (!match || (match.from === match.to && !context.explicit)) return null;
 
@@ -137,11 +94,10 @@ function pageCompletionSource(
       label: page.path,
       type: "text",
       apply(view: EditorView, completion: { label: string }, from: number, to: number) {
-        const afterMatch = view.state.doc.sliceString(to, to + 2);
-        const closingBrackets = afterMatch.startsWith("]]") ? 2 : afterMatch.startsWith("]") ? 1 : 0;
+        const following = view.state.doc.sliceString(to, to + 2);
+        const closingBrackets = following.startsWith("]]" ) ? 2 : following.startsWith("]") ? 1 : 0;
         const inserted = `${completion.label}]]`;
         const cursor = from + inserted.length;
-
         view.dispatch({
           changes: { from, to: to + closingBrackets, insert: inserted },
           selection: { anchor: cursor },
@@ -189,7 +145,7 @@ export function Editor({ value, onChange, pages, onSave, disabled = false }: Edi
           markdown(),
           syntaxHighlighting(editorSyntax, { fallback: true }),
           keymap.of([
-            { key: "Mod-s", run: (view) => { if (view.state.readOnly) return true; onSaveRef.current(); return true; } },
+            { key: "Mod-s", run: (editor) => { if (editor.state.readOnly) return true; onSaveRef.current(); return true; } },
             indentWithTab,
             ...defaultKeymap,
             ...historyKeymap,
@@ -199,9 +155,7 @@ export function Editor({ value, onChange, pages, onSave, disabled = false }: Edi
             override: [(context) => pageCompletionSource(context, pagesRef)],
           }),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged && !suppressChangeRef.current) {
-              onChangeRef.current(update.state.doc.toString());
-            }
+            if (update.docChanged && !suppressChangeRef.current) onChangeRef.current(update.state.doc.toString());
           }),
         ],
       }),
@@ -211,30 +165,22 @@ export function Editor({ value, onChange, pages, onSave, disabled = false }: Edi
     view.dom.setAttribute("aria-disabled", String(disabledRef.current));
     viewRef.current = view;
     editableCompartmentRef.current = editableCompartment;
-
     return () => {
       view.destroy();
       if (viewRef.current === view) viewRef.current = null;
-      if (editableCompartmentRef.current === editableCompartment) {
-        editableCompartmentRef.current = null;
-      }
+      if (editableCompartmentRef.current === editableCompartment) editableCompartmentRef.current = null;
     };
   }, []);
 
   useEffect(() => {
     const view = viewRef.current;
     if (!view || view.state.doc.toString() === value) return;
-
     const { anchor, head } = view.state.selection.main;
-    const nextLength = value.length;
     suppressChangeRef.current = true;
     try {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: value },
-        selection: {
-          anchor: Math.min(anchor, nextLength),
-          head: Math.min(head, nextLength),
-        },
+        selection: { anchor: Math.min(anchor, value.length), head: Math.min(head, value.length) },
       });
     } finally {
       suppressChangeRef.current = false;
@@ -243,16 +189,13 @@ export function Editor({ value, onChange, pages, onSave, disabled = false }: Edi
 
   useEffect(() => {
     const view = viewRef.current;
-    const editableCompartment = editableCompartmentRef.current;
-    if (!view || !editableCompartment) return;
-
+    const compartment = editableCompartmentRef.current;
+    if (!view || !compartment) return;
     view.dom.setAttribute("aria-disabled", String(disabled));
-    view.dispatch({
-      effects: editableCompartment.reconfigure([
-        EditorState.readOnly.of(disabled),
-        EditorView.editable.of(!disabled),
-      ]),
-    });
+    view.dispatch({ effects: compartment.reconfigure([
+      EditorState.readOnly.of(disabled),
+      EditorView.editable.of(!disabled),
+    ]) });
   }, [disabled]);
 
   return <div ref={containerRef} />;
