@@ -154,6 +154,37 @@ export function ChatWorkspace() {
   const priorProcessingRef = useRef(false);
 
   useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (menuRef.current?.contains(event.target as Node)) return;
+      if (menuRef.current) menuRef.current.open = false;
+      setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (menuRef.current) menuRef.current.open = false;
+      setMenuOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!renameOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setRenameOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [renameOpen]);
+
+  useEffect(() => {
     const initial = new URLSearchParams(window.location.search).get("session");
     setSessionId(initial);
     const onPopState = () => {
@@ -378,6 +409,10 @@ export function ChatWorkspace() {
     setActionBusy(request.action);
     try {
       const response = await chat.runAction(request);
+      if (response && response.ok === false) {
+        setNotice(response.detail || "Action failed.");
+        return;
+      }
       if (request.action === "handoff") setNotice(response?.detail || chat.notice || "Handoff sent.");
       if (request.action === "rename") setRenameOpen(false);
       if (request.action === "clear") setNotice("Transcript cleared.");
@@ -532,12 +567,12 @@ export function ChatWorkspace() {
             <div className="chat-heading-block">
               <p className="chat-eyebrow">live thread <span>·</span> {name}</p>
               {renameOpen ? <form className="chat-rename-form" onSubmit={(event) => { event.preventDefault(); void performAction({ action: "rename", content: renameDraft.trim() }); }}>
-                <input value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)} aria-label="Session title" autoFocus />
+                <input value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setRenameOpen(false); }} aria-label="Session title" autoFocus />
                 <button type="submit" disabled={!renameDraft.trim() || actionBusy === "rename"}>Save</button><button type="button" onClick={() => setRenameOpen(false)}>Cancel</button>
               </form> : <div className="chat-title-row"><h2 title={title}>{title}</h2><details className="session-menu" ref={menuRef} open={menuOpen} onToggle={(event) => setMenuOpen(event.currentTarget.open)}>
-                <summary aria-label="Session actions" title="Session actions">•••</summary>
+                <summary aria-label="Session actions" aria-haspopup="menu" aria-expanded={menuOpen} title="Session actions" onClick={(event) => event.stopPropagation()}>•••</summary>
                 <div className="session-menu-items" role="menu">
-                  <button type="button" role="menuitem" onClick={() => { closeMenu(); setRenameDraft(session.title || ""); setRenameOpen(true); }}>Rename session</button>
+                  <button type="button" role="menuitem" disabled={chat.isProcessing || Boolean(actionBusy)} title="Unavailable while the session is working" onClick={() => { closeMenu(); setRenameDraft(session.title || ""); setRenameOpen(true); }}>Rename session</button>
                   <button type="button" role="menuitem" disabled={Boolean(actionBusy)} onClick={() => { closeMenu(); void performAction({ action: "compact" }); }}>Compact context</button>
                   <button type="button" role="menuitem" disabled={Boolean(actionBusy)} onClick={() => { closeMenu(); if (window.confirm("Clear this session transcript? This cannot be undone.")) void performAction({ action: "clear" }); }}>Clear transcript</button>
                   <button type="button" role="menuitem" disabled={Boolean(actionBusy)} onClick={() => { closeMenu(); void performAction({ action: "handoff" }); }}>Hand off to Discord</button>

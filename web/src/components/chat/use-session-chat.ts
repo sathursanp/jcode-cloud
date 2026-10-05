@@ -157,6 +157,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
   const metaRef = useRef<{ todos: SessionTodoItem[]; swarm_workers: SwarmWorkerSummary[] } | null>(null);
   const olderCursorRef = useRef<string | null>(null);
   const loadSequenceRef = useRef(0);
+  const optimisticPendingRef = useRef(0);
   stateRef.current = state;
   sessionIdRef.current = sessionId;
 
@@ -172,7 +173,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
         const detail = detailFromWindow(window, current.detail, messages, metaRef.current);
         const activeTool = messages.some((message) => message.tool_calls?.some((call) => call.status === "running" || call.status === "streaming"));
         const serverBusy = /processing|running|thinking|streaming/i.test(window.session.status) || messages.some((message) => message.isStreaming) || activeTool;
-        return { ...current, detail, error: "", hasOlder: window.page.next_older !== null, isProcessing: current.isProcessing || serverBusy };
+        return { ...current, detail, error: "", hasOlder: window.page.next_older !== null, isProcessing: optimisticPendingRef.current ? current.isProcessing || serverBusy : serverBusy };
       });
     } catch (reason) {
       if (sessionIdRef.current === sessionId) setState((current) => ({ ...current, error: reason instanceof Error ? reason.message : "Unable to load transcript" }));
@@ -440,6 +441,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
     }));
     try {
       const body = isMessage && !request.client_op_id ? { ...request, client_op_id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}` } : request;
+      optimisticPendingRef.current += 1;
       const response = await api.sessionAction(sessionId, body);
       setState((current) => {
         if (!current.detail) return current;
@@ -461,6 +463,8 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
         ...(optimistic ? { isProcessing: previousBusy, phase: previousBusy ? current.phase : "idle", detail: current.detail ? { ...current.detail, messages: current.detail.messages.filter((message) => message.id !== optimistic.id) } : current.detail } : {}),
       }));
       throw reason;
+    } finally {
+      optimisticPendingRef.current = Math.max(0, optimisticPendingRef.current - 1);
     }
   }, [sessionId]);
 
