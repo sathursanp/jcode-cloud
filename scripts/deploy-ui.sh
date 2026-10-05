@@ -75,7 +75,7 @@ if [[ "$no_restart" == true ]]; then
   exit 0
 fi
 
-sudo -n systemctl restart jcode-api.service jcode-ui-v2.service
+sudo -n systemctl restart jcode-api-beta.service jcode-cloud.service
 
 api_health=http://127.0.0.1:8081/api/v2/health
 ui_health=http://127.0.0.1:8080/api/v2/health

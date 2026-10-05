@@ -19,7 +19,7 @@ class APIModel(BaseModel):
 
 
 class HealthResponse(APIModel):
-    status: str
+    status: Literal["live"]
     version: str
     uptime_secs: float
 

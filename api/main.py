@@ -107,7 +107,7 @@ def create_app() -> FastAPI:
     @router.get("/health", response_model=HealthResponse)
     def health(request: Request):
         return {
-            "status": "ok",
+            "status": "live",
             "version": API_VERSION,
             "uptime_secs": max(0.0, time.monotonic() - request.app.state.started_at),
         }

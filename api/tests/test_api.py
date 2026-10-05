@@ -20,7 +20,7 @@ def test_health_is_typed_json():
     health = client.get("/api/v2/health")
     assert health.status_code == 200
     assert set((body := health.json())) >= {"status", "version", "uptime_secs"}
-    assert body["status"] == "ok"
+    assert body["status"] == "live"
 
 
 
