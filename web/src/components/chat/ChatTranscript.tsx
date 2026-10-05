@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { TranscriptMessage } from "@/lib/api";
 import { GradientTile } from "@/components/shell/GradientTile";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -81,6 +81,22 @@ function timestampLabel(value: TranscriptMessage["timestamp"]) {
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function timestampMilliseconds(value: TranscriptMessage["timestamp"]): number | undefined {
+  if (value === null || value === undefined) return undefined;
+  const timestamp = typeof value === "number" ? (value < 1e12 ? value * 1000 : value) : Date.parse(value);
+  return Number.isFinite(timestamp) ? timestamp : undefined;
+}
+
+function turnTimestampDuration(turn: Turn): number | undefined {
+  const started = timestampMilliseconds(turn.startUserMessage?.timestamp ?? turn.userMessage?.timestamp);
+  const ended = turn.assistantMessages
+    .map((message) => timestampMilliseconds(message.timestamp))
+    .filter((timestamp): timestamp is number => timestamp !== undefined)
+    .at(-1);
+  if (started === undefined || ended === undefined || ended < started) return undefined;
+  return Math.floor((ended - started) / 1000);
+}
+
 function duration(seconds: number) {
   const total = Math.max(0, Math.floor(seconds));
   if (total < 60) return `${total}s`;
@@ -88,44 +104,94 @@ function duration(seconds: number) {
   return `${Math.floor(total / 3600)}:${String(Math.floor((total % 3600) / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 }
 
-function MachineContext({ items }: { items: MachineItem[] }) {
-  if (!items.length) return null;
-  return <details className="chat-machine-context">
-    <summary><span className="context-mark" aria-hidden="true">⌁</span> Machine context <span className="context-count">{items.length}</span></summary>
-    <div className="context-items">{items.map((item) => <details key={item.id} className="context-item">
-      <summary><strong>{item.label}</strong><span>{item.detail.trim().split("\n").find((line) => line.trim())?.slice(0, 120)}</span></summary>
-      <pre>{item.detail}</pre>
-    </details>)}</div>
-  </details>;
+function MachineContextPill({ item }: { item: MachineItem }) {
+  const [open, setOpen] = useState(false);
+  const preview = item.detail.trim().split("\n").find((line) => line.trim())?.slice(0, 120) ?? "";
+  return <div className={`activity-pill${open ? " is-open" : ""}`}>
+    <button type="button" className="activity-pill-head" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+      <span className="activity-pill-dot is-context" aria-hidden="true" />
+      <strong>{item.label}</strong><span className="activity-pill-summary">{preview}</span>
+    </button>
+    {open ? <pre className="activity-pill-body">{item.detail}</pre> : null}
+  </div>;
 }
 
-function ToolCalls({ calls, onOpenWorker }: { calls: NonNullable<TranscriptMessage["tool_calls"]>; onOpenWorker?: (id: string) => void }) {
-  if (!calls.length) return null;
-  return <div className="chat-tool-list">{calls.map((call) => <details className="chat-tool-call" key={call.id}>
-    <summary><i className={`tool-state tool-state--${call.status}`} /> <strong>{call.name}</strong><span>{call.intent || call.status}</span><small>{call.status}</small></summary>
-    {call.input ? <pre><b>Input</b>{"\n"}{call.input}</pre> : null}
-    {call.output ? <pre><b>Output</b>{"\n"}{call.output}</pre> : null}
-    {call.error ? <pre className="tool-error"><b>Error</b>{"\n"}{call.error}</pre> : null}
-    {call.spawned_session_id && onOpenWorker ? <button type="button" className="worker-transcript-link" onClick={() => onOpenWorker(call.spawned_session_id!)}>Open worker transcript ↗</button> : null}
-  </details>)}</div>;
+function AssistantNotePill({ message }: { message: TranscriptMessage }) {
+  const [open, setOpen] = useState(false);
+  const preview = message.content.trim().split("\n").find((line) => line.trim())?.slice(0, 120) ?? "";
+  return <div className={`activity-pill${open ? " is-open" : ""}`}>
+    <button type="button" className="activity-pill-head" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+      <span className="activity-pill-dot is-note" aria-hidden="true" />
+      <strong>Assistant note</strong><span className="activity-pill-summary">{preview}</span>
+    </button>
+    {open ? <pre className="activity-pill-body">{message.content}</pre> : null}
+  </div>;
 }
 
-function TurnBlock({ turn, isProcessing, elapsed, completedSeconds, onOpenWorker }: { turn: Turn; isProcessing: boolean; elapsed: string; completedSeconds?: number; onOpenWorker?: (id: string) => void }) {
-  const lastAssistant = turn.assistantMessages.length - 1;
+function ThoughtPill({ reasoning, streaming }: { reasoning: string; streaming: boolean }) {
+  const [open, setOpen] = useState(false);
+  const preview = reasoning.split(/\s+/).slice(0, 12).join(" ");
+  const lines = reasoning.split("\n").length;
+  return <div className={`activity-pill${open ? " is-open" : ""}`}>
+    <button type="button" className="activity-pill-head" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+      <span className={`activity-pill-dot${streaming ? " is-active" : ""}`} aria-hidden="true" />
+      <strong>{streaming ? "Thinking…" : "Thought"}</strong><span className="activity-pill-summary">{preview}{lines > 1 ? ` · ${lines} lines` : ""}</span>
+    </button>
+    {open ? <pre className="activity-pill-body">{reasoning}</pre> : null}
+  </div>;
+}
+
+type ActivityToolCall = NonNullable<TranscriptMessage["tool_calls"]>[number];
+
+function ToolCallPill({ call, onOpenWorker }: { call: ActivityToolCall; onOpenWorker?: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  return <div className={`activity-pill activity-pill-tool${open ? " is-open" : ""}`}>
+    <button type="button" className="activity-pill-head" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+      <span className={`activity-pill-dot is-${call.status}`} role="img" aria-label={`Tool ${call.status}`} />
+      <strong>{call.name}</strong><span className="activity-pill-summary">{call.intent || call.input?.split("\n")[0] || call.status}</span>
+    </button>
+    {open ? <div className="activity-pill-body">
+      {call.input ? <><strong>Input</strong><pre>{call.input}</pre></> : null}
+      {call.output ? <><strong>Output</strong><pre>{call.output}</pre></> : null}
+      {call.error ? <><strong>Error</strong><pre>{call.error}</pre></> : null}
+      {!call.input && !call.output && !call.error ? <pre>No tool output yet.</pre> : null}
+      {call.spawned_session_id && onOpenWorker ? <button type="button" className="worker-transcript-link" onClick={() => onOpenWorker(call.spawned_session_id!)}>Open worker transcript ↗</button> : null}
+    </div> : null}
+  </div>;
+}
+
+function TurnBlock({ turn, isLastTurn, isProcessing, elapsed, completedSeconds, onOpenWorker }: { turn: Turn; isLastTurn: boolean; isProcessing: boolean; elapsed: string; completedSeconds?: number; onOpenWorker?: (id: string) => void }) {
+  const [activityOpen, setActivityOpen] = useState(false);
+  const isWorking = turn.assistantMessages.some((message) => message.isStreaming) || (isProcessing && isLastTurn);
+  const nonEmptyAssistantMessages = turn.assistantMessages.filter((message) => message.content.trim());
+  const answerMessage = [...nonEmptyAssistantMessages].reverse().find((message) => !message.afterSilentGate) ?? nonEmptyAssistantMessages.at(-1);
+  const intermediateAssistantMessages = nonEmptyAssistantMessages.filter((message) => message !== answerMessage && (!isWorking || !message.isStreaming));
+  const reasoningMessages = turn.assistantMessages.filter((message) => message.reasoning?.trim());
+  const hasActivityContent = Boolean(turn.machineMessages.length || intermediateAssistantMessages.length || reasoningMessages.length || turn.assistantMessages.some((message) => message.tool_calls?.length));
+  const durationSeconds = !isWorking ? completedSeconds ?? turnTimestampDuration(turn) : undefined;
+  const hasDuration = durationSeconds !== undefined && durationSeconds >= 5;
+  const timestampMessage = answerMessage ?? turn.assistantMessages.at(-1);
+  const answer = answerMessage?.content.trim() ?? "";
   return <article className="chat-turn" id={`turn-${turn.id}`}>
-    <MachineContext items={turn.machineMessages} />
     {turn.userMessage ? <div className="chat-user-row"><div className="chat-user-bubble"><ChatMarkdown content={turn.userMessage.content} />{turn.userMessage.isQueued ? <span className="queued-chip">Queued next</span> : null}</div><time>{timestampLabel(turn.userMessage.timestamp)}</time></div> : null}
-    {turn.assistantMessages.map((message, index) => <div className={`chat-assistant-row${message.afterSilentGate ? " chat-assistant-row--gated" : ""}`} key={message.id}>
+    <div className={`chat-assistant-row${answerMessage?.afterSilentGate ? " chat-assistant-row--gated" : ""}`}>
       <div className="assistant-mark" aria-hidden="true">J</div>
       <div className="chat-assistant-content">
-        {message.reasoning ? <details className="reasoning-fold"><summary>Reasoning</summary><div><ChatMarkdown content={message.reasoning} /></div></details> : null}
-        {message.content ? <ChatMarkdown content={message.content} /> : null}
-        <ToolCalls calls={message.tool_calls ?? []} onOpenWorker={onOpenWorker} />
-        {message.isStreaming && isProcessing ? <div className="working-inline" role="status"><span className="working-dots"><i /><i /><i /></span><span>Working</span><time>{elapsed}</time></div> : null}
-        {index === lastAssistant && completedSeconds !== undefined && !isProcessing ? <span className="worked-chip">Worked for {duration(completedSeconds)}</span> : null}
+        <button type="button" className={`turn-activity-toggle ${isWorking ? "is-working" : hasDuration ? "is-worked" : "is-muted"}`} onClick={() => setActivityOpen((open) => !open)} aria-expanded={activityOpen}>
+          <span className={`turn-activity-chevron${activityOpen ? " is-open" : ""}`} aria-hidden="true">▸</span>
+          {isWorking ? <span className="turn-working" role="status"><span>Working</span><span className="working-dots" aria-hidden="true"><i /><i /><i /></span><time>{elapsed}</time></span> : hasDuration ? <span>Worked for {duration(durationSeconds)}</span> : <span>Turn activity</span>}
+        </button>
+        {activityOpen ? <div className="turn-activity">
+          {turn.machineMessages.map((item) => <MachineContextPill key={item.id} item={item} />)}
+          {intermediateAssistantMessages.map((message) => <AssistantNotePill key={`${message.id}-note`} message={message} />)}
+          {reasoningMessages.map((message) => <ThoughtPill key={`${message.id}-thought`} reasoning={message.reasoning!} streaming={Boolean(message.isStreaming)} />)}
+          {turn.assistantMessages.flatMap((message) => (message.tool_calls ?? []).map((call) => <ToolCallPill key={`${message.id}-${call.id}`} call={call} onOpenWorker={onOpenWorker} />))}
+          {!hasActivityContent ? <p className="turn-activity-empty">No additional activity.</p> : null}
+        </div> : null}
+        {!isWorking && answer ? <ChatMarkdown content={answer} /> : null}
       </div>
-      <time>{timestampLabel(message.timestamp)}</time>
-    </div>)}
+      {timestampMessage ? <time>{timestampLabel(timestampMessage.timestamp)}</time> : null}
+    </div>
   </article>;
 }
 
@@ -146,6 +212,6 @@ export function ChatTranscript({ messages, isProcessing, elapsed, completedSecon
   const lastAssistant = [...messages].reverse().find((message) => message.role === "assistant");
   return <div className="chat-transcript">
     {hasOlder || loadingOlder ? <div className="older-messages"><button type="button" className="quiet-button" onClick={onLoadOlder} disabled={loadingOlder}>{loadingOlder ? "Loading…" : "Load older messages"}</button></div> : null}
-    {turns.map((turn, index) => <TurnBlock key={turn.id} turn={turn} isProcessing={isProcessing} elapsed={elapsed} completedSeconds={!isProcessing && turn.assistantMessages.some((message) => message.id === lastAssistant?.id) ? completedSeconds : undefined} onOpenWorker={onOpenWorker} />)}
+    {turns.map((turn, index) => <TurnBlock key={turn.id} turn={turn} isLastTurn={index === turns.length - 1} isProcessing={isProcessing} elapsed={elapsed} completedSeconds={!isProcessing && turn.assistantMessages.some((message) => message.id === lastAssistant?.id) ? completedSeconds : undefined} onOpenWorker={onOpenWorker} />)}
   </div>;
 }
