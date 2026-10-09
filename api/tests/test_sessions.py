@@ -2074,3 +2074,96 @@ def test_session_messages_keeps_tool_call_with_its_result_in_one_page(tmp_path):
     assert call["input"] == '{"command":"echo hi"}'
     assert call["output"] == "hi"
     assert call["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("reverse_routes", [False, True])
+def test_model_picker_normalizes_claude_aliases_without_provider_profile(
+    monkeypatch, tmp_path, reverse_routes
+):
+    from types import SimpleNamespace
+
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '''[provider]
+model_picker_providers = ["claude"]
+default_model = "openai-oauth:gpt-6-luna"
+
+[agents]
+swarm_effort = "max"
+''',
+        encoding="utf-8",
+    )
+    models = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+    route_order = (
+        (("Anthropic", "anthropic-api", False), ("Claude", "claude-oauth", True))
+        if reverse_routes
+        else (("Claude", "claude-oauth", True), ("Anthropic", "anthropic-api", False))
+    )
+    routes = [
+        {"provider": provider, "model": model, "method": method, "available": available}
+        for model in models
+        for provider, method, available in route_order
+    ]
+    monkeypatch.setattr(sessions, "CONFIG_PATH", str(config))
+    monkeypatch.setattr(sessions, "settings", SimpleNamespace(jcode_bin="jcode", runtime_dir="/tmp"))
+    monkeypatch.setattr(sessions, "_models_cache", {"expires": 0.0, "payload": None})
+    monkeypatch.setattr(
+        sessions.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0, stdout=json.dumps({"routes": routes}), stderr=""
+        ),
+    )
+
+    result = sessions.get_models()
+
+    assert sessions._provider_key("Anthropic", {}) == "claude"
+    assert sessions._provider_key("claude", {}) == "claude"
+    claude = [option for option in result["models"] if option["provider"] == "claude"]
+    assert {option["model"] for option in claude} == set(models)
+    assert len(claude) == len(models)
+    assert all(option["available"] for option in claude)
+    assert all(option["provider_label"] == "Claude" for option in claude)
+    assert {option["context_window"] for option in claude} == {1_000_000}
+    assert result["selected_model"] == "openai-oauth:gpt-6-luna"
+    assert result["default_effort"] == "max"
+
+
+@pytest.mark.parametrize("reverse_routes", [False, True])
+def test_selected_claude_model_availability_is_or_across_alias_routes(
+    monkeypatch, tmp_path, reverse_routes
+):
+    from types import SimpleNamespace
+
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '''[provider]
+model_picker_providers = ["claude"]
+default_model = "claude:claude-opus-5-5"
+''',
+        encoding="utf-8",
+    )
+    routes = [
+        {"provider": provider, "model": "claude-opus-5-5", "available": available}
+        for provider, available in (
+            (("Anthropic", False), ("Claude", True))
+            if reverse_routes
+            else (("Claude", True), ("Anthropic", False))
+        )
+    ]
+    monkeypatch.setattr(sessions, "CONFIG_PATH", str(config))
+    monkeypatch.setattr(sessions, "settings", SimpleNamespace(jcode_bin="jcode", runtime_dir="/tmp"))
+    monkeypatch.setattr(sessions, "_models_cache", {"expires": 0.0, "payload": None})
+    monkeypatch.setattr(
+        sessions.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0, stdout=json.dumps({"routes": routes}), stderr=""
+        ),
+    )
+
+    result = sessions.get_models()
+    selected = next(option for option in result["models"] if option["id"] == result["selected_model"])
+
+    assert selected["provider"] == "claude"
+    assert selected["available"] is True

@@ -32,9 +32,13 @@ def test_usage_and_tokens_have_structural_parity_with_captured_fixtures(monkeypa
     client = TestClient(create_app())
 
     usage_body = client.get("/api/v2/usage").json()
-    assert {item["id"] for item in usage_body["providers"]} == {"chatgpt", "zai", "deepseek"}
+    assert {item["id"] for item in usage_body["providers"]} == {"chatgpt", "zai", "deepseek", "claude"}
     old_by_name = {item["provider_name"]: item for item in old_usage["providers"]}
     for provider in usage_body["providers"]:
+        if provider["id"] == "claude":
+            assert provider["missing"] is True
+            assert provider["windows"] == []
+            continue
         old = next(value for name, value in old_by_name.items() if provider["name"].lower().replace(".", "") in name.lower().replace(".", ""))
         assert provider["provider_name"] == old["provider_name"]
         assert provider["extra_info"] == old["extra_info"]

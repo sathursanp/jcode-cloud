@@ -60,6 +60,11 @@ SESSION_TAIL_BLOCK = b'"provider_key":'
 SESSION_TAIL_BYTES = 16384
 # Snapshot fields a journal's meta records override, last non-null wins.
 SESSION_JOURNAL_FIELDS = ("parent_id", "title", "custom_title", "updated_at")
+MODEL_CONTEXT_WINDOWS = {
+    "claude:claude-opus-5-5": 1_000_000,
+    "claude:claude-sonnet-5-5": 1_000_000,
+    "claude:claude-haiku-5-5": 1_000_000,
+}
 _models_cache: dict[str, Any] = {"expires": 0.0, "payload": None}
 _JSON_DECODER = json.JSONDecoder()
 _transcript_cache_lock = threading.Lock()
@@ -1275,6 +1280,8 @@ def get_session_messages(
 def _provider_key(value: str, providers: dict) -> str:
     name = value.strip().lower()
     normalized = re.sub(r"[^a-z0-9]", "", name)
+    if normalized in {"claude", "anthropic"}:
+        return "claude"
     for key, data in providers.items():
         if normalized == re.sub(r"[^a-z0-9]", "", str(key).lower()):
             return str(key)
@@ -1301,7 +1308,8 @@ def _provider_label(provider: str) -> str:
         "antigravity": "Antigravity",
         "deepseek": "DeepSeek",
         "zai": "Z.AI",
-        "anthropic": "Anthropic",
+        "claude": "Claude",
+        "anthropic": "Claude",
     }
     return labels.get(provider.lower(), provider.replace("-", " ").replace("_", " ").title())
 
@@ -1371,6 +1379,8 @@ def _model_option(
     available: bool = True,
     context_window: Any = None,
 ) -> dict:
+    if type(context_window) is not int or context_window <= 0:
+        context_window = MODEL_CONTEXT_WINDOWS.get(f"{provider}:{model}")
     option = {
         "id": f"{provider}:{model}",
         "model": model,
@@ -1459,7 +1469,9 @@ def get_models() -> dict:
             route.get("available", True),
             configured_context_windows.get(f"{key}:{model}"),
         )
-        route_availability[option["id"]] = option["available"]
+        route_availability[option["id"]] = (
+            route_availability.get(option["id"], False) or option["available"]
+        )
         if option["available"] or option["id"] == selected:
             unfiltered_options.append(option)
             if not allowed or _picker_matches(key, display, allowed):
@@ -1471,7 +1483,11 @@ def get_models() -> dict:
 
     options: dict[str, dict] = {}
     for option in route_options:
-        options[option["id"]] = option
+        previous = options.get(option["id"])
+        options[option["id"]] = {
+            **option,
+            "available": option["available"] or bool(previous and previous["available"]),
+        }
     for provider, data in providers.items():
         if not isinstance(data, dict):
             continue

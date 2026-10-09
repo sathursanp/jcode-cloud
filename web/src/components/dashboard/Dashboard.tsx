@@ -9,7 +9,7 @@ import { QuietButton } from "@/components/shell/QuietButton";
 import { Reveal } from "@/components/shell/Reveal";
 import { SkeletonLine } from "@/components/shell/SkeletonLine";
 import type { ProviderUsage, SessionSummary, TokenSeriesPoint, TokenProvider, UsageResponse } from "@/lib/api";
-import { clampPercent, formatCompact, formatExact, formatRelativeTime, formatResetTime, shortSessionName } from "./dashboard-utils";
+import { clampPercent, formatCompact, formatExact, formatRelativeTime, formatResetTime, providerStatus, shortSessionName } from "./dashboard-utils";
 import styles from "./dashboard.module.css";
 import { useDashboardData } from "./use-dashboard-data";
 import { useDashboardGateway, type DashboardGatewayState } from "./use-dashboard-gateway";
@@ -148,20 +148,22 @@ function ProviderCard({ provider }: { provider: ProviderUsage }) {
     ? /exhausted|invalid/i.test(String(keyStatus ?? "")) || (Number.isFinite(balance) && balance <= 0)
     : provider.windows.some((window) => clampPercent(window.percent_left) <= 0);
   const low = provider.windows.some((window) => clampPercent(window.percent_left) <= 10);
+  const status = providerStatus({ missing: provider.missing, error: provider.error, depleted, low });
 
   return (
-    <article className={styles.providerCard} data-depleted={depleted}>
+    <article className={styles.providerCard} data-depleted={status === "depleted"}>
       <div className={styles.providerHeading}>
         <div>
           <h3>{provider.name}</h3>
           <p>{provider.source || provider.kind}</p>
         </div>
-        <span className={styles.providerState} data-depleted={depleted}>
-          <span className={styles.statusDot} data-status={depleted ? "depleted" : "connected"} aria-hidden="true" />
-          {depleted ? "depleted" : low ? "low" : "available"}
+        <span className={styles.providerState} data-depleted={status === "depleted"} data-status={status}>
+          <span className={styles.statusDot} data-status={status} aria-hidden="true" />
+          {status}
         </span>
       </div>
 
+      {status === "error" && provider.error && <ErrorMessage>{`provider usage error: ${provider.error}`}</ErrorMessage>}
       {provider.windows.length ? (
         <div className={styles.usageWindows}>
           {provider.windows.map((window) => {

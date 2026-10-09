@@ -10,6 +10,24 @@ export function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
 }
 
+export function providerStatus({
+  missing,
+  error,
+  depleted,
+  low,
+}: {
+  missing?: boolean;
+  error?: string | null;
+  depleted: boolean;
+  low: boolean;
+}): "error" | "missing" | "depleted" | "low" | "available" {
+  if (error) return "error";
+  if (missing) return "missing";
+  if (depleted) return "depleted";
+  if (low) return "low";
+  return "available";
+}
+
 export function formatRelativeTime(value: string | number | null): string {
   if (value === null || value === undefined || value === "") return "unknown";
   if (typeof value === "string" && /^(?:just now|.+\sago)$/i.test(value.trim())) return value;

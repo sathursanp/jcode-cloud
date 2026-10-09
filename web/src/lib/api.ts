@@ -27,11 +27,14 @@ export interface ProviderUsage {
   windows: ProviderWindow[];
   extra_info?: [string, unknown][];
   last_used: Timestamp;
+  missing?: boolean;
+  error?: string | null;
 }
 
 export interface UsageResponse {
   providers: ProviderUsage[];
   fetched_at: string;
+  error?: string | null;
 }
 
 export interface HealthResponse {

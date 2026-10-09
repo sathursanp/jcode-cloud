@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import subprocess
 import threading
 import time
@@ -32,6 +33,7 @@ EXPECTED = (
     ("chatgpt", "ChatGPT", "subscription", ("chatgpt",)),
     ("zai", "Z.AI", "coding_plan", ("z.a", "zai", "zhipu")),
     ("deepseek", "DeepSeek", "api", ("deepseek",)),
+    ("claude", "Claude", "subscription", ("claude", "anthropic")),
 )
 
 _usage_lock = threading.Lock()
@@ -46,6 +48,31 @@ def _match(reported: Any, fragments: tuple[str, ...]) -> dict | None:
         if any(fragment in name for fragment in fragments):
             return provider
     return None
+
+
+def _match_claude(providers: list) -> dict | None:
+    candidates = []
+    for provider in providers if isinstance(providers, list) else []:
+        if not isinstance(provider, dict):
+            continue
+        name = str(provider.get("provider_name") or "")
+        billing_name = re.sub(r"\([^)]*@[^)]*\)", "", name).lower()
+        auth_method = " ".join(
+            (str(provider.get("method") or ""), str(provider.get("auth_method") or ""))
+        ).lower()
+        if not any(alias in billing_name for alias in ("claude", "anthropic")):
+            continue
+        if re.search(r"\bapi\b", billing_name) or re.search(r"\bapi\b", auth_method):
+            continue
+        candidates.append(provider)
+    return next(
+        (provider for provider in candidates if "claude" in str(provider.get("provider_name") or "").lower()),
+        candidates[0] if candidates else None,
+    )
+
+
+def _match_expected(provider_id: str, providers: list, fragments: tuple[str, ...]) -> dict | None:
+    return _match_claude(providers) if provider_id == "claude" else _match(providers, fragments)
 
 
 def _without_local_spend(provider: dict) -> dict:
@@ -219,7 +246,10 @@ def merge_provider_reports(
             live = dict(zai_report)
             live["missing"] = False
             live["source"] = "live"
-            for old in (_match(reported, fragments), _match(mac_reported, fragments)):
+            for old in (
+                _match_expected(provider_id, reported, fragments),
+                _match_expected(provider_id, mac_reported, fragments),
+            ):
                 if not old:
                     continue
                 last_used = [
@@ -237,12 +267,12 @@ def merge_provider_reports(
             providers.append(live)
             continue
 
-        match = _match(reported, fragments)
+        match = _match_expected(provider_id, reported, fragments)
         if match:
             provider = _without_local_spend(match)
             providers.append(provider)
             continue
-        mac_match = _match(mac_reported, fragments)
+        mac_match = _match_expected(provider_id, mac_reported, fragments)
         if mac_match:
             provider = _without_local_spend(mac_match)
             provider["missing"] = False
@@ -256,7 +286,7 @@ def merge_provider_reports(
                 "extra_info": [["Status", "no data reported by jcode usage"]],
                 "missing": True,
                 "source": "none",
-                "error": None,
+                "error": reported_data.get("error"),
             }
         )
     result = {"providers": providers, "fetched_at": int(time.time())}
@@ -330,7 +360,7 @@ def _usage_windows(provider: dict) -> list[dict]:
 def usage_from_legacy(legacy: dict) -> dict:
     providers = []
     for provider_id, label, kind, fragments in EXPECTED:
-        old = _match(legacy.get("providers", []), fragments)
+        old = _match_expected(provider_id, legacy.get("providers", []), fragments)
         old = old or {
             "provider_name": label,
             "limits": [],

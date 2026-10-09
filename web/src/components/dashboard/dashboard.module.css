@@ -182,9 +182,16 @@
 }
 
 .statusDot[data-status="offline"],
-.statusDot[data-status="depleted"] {
+.statusDot[data-status="depleted"],
+.statusDot[data-status="error"],
+.statusDot[data-status="low"] {
   background: var(--warn);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 14%, transparent);
+}
+
+.statusDot[data-status="missing"] {
+  background: var(--ink-muted);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ink) 10%, transparent);
 }
 
 .statusDot[data-status="mock"] {
@@ -298,8 +305,14 @@
   text-transform: capitalize;
 }
 
-.providerState[data-depleted="true"] {
+.providerState[data-depleted="true"],
+.providerState[data-status="error"],
+.providerState[data-status="low"] {
   color: var(--warn);
+}
+
+.providerState[data-status="missing"] {
+  color: var(--ink-muted);
 }
 
 .providerState .statusDot {
