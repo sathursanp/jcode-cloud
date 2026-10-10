@@ -22,10 +22,10 @@ struct Composer: View {
                             isFocused = true
                         }
                         .font(Theme.mono(10, weight: .medium))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.textSecondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(Theme.mintTint)
+                        .background(Theme.surfaceElevated)
                         .clipShape(Capsule())
                         .buttonStyle(.plain)
                         .accessibilityHint("Adds \(command) to the message")
@@ -84,10 +84,11 @@ struct Composer: View {
                 Button(action: onInterrupt) {
                     Image(systemName: "stop.fill")
                         .font(.subheadline.weight(.bold))
-                        .foregroundStyle(Theme.error)
+                        .foregroundStyle(Theme.textSecondary)
                         .frame(width: 40, height: 40)
-                        .background(Theme.error.opacity(0.14))
+                        .background(Theme.surface)
                         .clipShape(Circle())
+                        .overlay { Circle().stroke(Theme.border, lineWidth: 1) }
                         .frame(width: 44, height: 44)
                 }
                 .buttonStyle(PressableButtonStyle())
@@ -98,7 +99,7 @@ struct Composer: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(canSend ? Theme.background : Theme.textTertiary)
                     .frame(width: 40, height: 40)
-                    .background(canSend ? Theme.mintGradient : LinearGradient(colors: [Theme.surfaceElevated, Theme.surfaceElevated], startPoint: .top, endPoint: .bottom))
+                    .background(canSend ? Theme.textPrimary : Theme.surfaceElevated)
                     .clipShape(Circle())
                     .frame(width: 44, height: 44)
             }
