@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import type { TranscriptMessage } from "@/lib/api";
 import { GradientTile } from "@/components/shell/GradientTile";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { turnAssistantContent } from "./turn-assistant-content";
 
 type MachineItem = { id: string; label: string; detail: string; silentGate?: boolean };
 type Turn = { id: string; userMessage?: TranscriptMessage; startUserMessage?: TranscriptMessage; assistantMessages: Array<TranscriptMessage & { afterSilentGate?: boolean }>; machineMessages: MachineItem[] };
@@ -163,9 +164,7 @@ function ToolCallPill({ call, onOpenWorker }: { call: ActivityToolCall; onOpenWo
 function TurnBlock({ turn, isLastTurn, isProcessing, elapsed, completedSeconds, onOpenWorker }: { turn: Turn; isLastTurn: boolean; isProcessing: boolean; elapsed: string; completedSeconds?: number; onOpenWorker?: (id: string) => void }) {
   const [activityOpen, setActivityOpen] = useState(false);
   const isWorking = turn.assistantMessages.some((message) => message.isStreaming) || (isProcessing && isLastTurn);
-  const nonEmptyAssistantMessages = turn.assistantMessages.filter((message) => message.content.trim());
-  const answerMessage = [...nonEmptyAssistantMessages].reverse().find((message) => !message.afterSilentGate) ?? nonEmptyAssistantMessages.at(-1);
-  const intermediateAssistantMessages = nonEmptyAssistantMessages.filter((message) => message !== answerMessage && (!isWorking || !message.isStreaming));
+  const { answerMessage, intermediateAssistantMessages } = turnAssistantContent(turn.assistantMessages, isWorking);
   const reasoningMessages = turn.assistantMessages.filter((message) => message.reasoning?.trim());
   const hasActivityContent = Boolean(turn.machineMessages.length || intermediateAssistantMessages.length || reasoningMessages.length || turn.assistantMessages.some((message) => message.tool_calls?.length));
   const durationSeconds = !isWorking ? completedSeconds ?? turnTimestampDuration(turn) : undefined;
