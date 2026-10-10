@@ -92,6 +92,11 @@ def create_app() -> FastAPI:
         host = request.headers.get("host")
         if host is not None and not _is_allowed_hostname(_host_header_hostname(host)):
             return JSONResponse(status_code=403, content={"detail": "Forbidden host"})
+        forwarded_host = request.headers.get("x-forwarded-host")
+        if forwarded_host is not None and not all(
+            _is_allowed_hostname(_host_header_hostname(entry)) for entry in forwarded_host.split(",")
+        ):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden host"})
         if request.method in {"POST", "PUT", "DELETE", "PATCH"}:
             origin = request.headers.get("origin")
             if origin is not None:

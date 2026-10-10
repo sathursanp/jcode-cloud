@@ -619,6 +619,40 @@ def test_request_guard_rejects_external_origin_and_host(monkeypatch):
     assert host.json() == {"detail": "Forbidden host"}
 
 
+def test_host_guard_rejects_disallowed_x_forwarded_host_behind_proxy():
+    response = TestClient(create_app()).get(
+        "/api/v2/health",
+        headers={"Host": "127.0.0.1:8081", "X-Forwarded-Host": "evil.example"},
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Forbidden host"}
+
+
+@pytest.mark.parametrize(
+    "forwarded_host",
+    [
+        "jcode-cloud:8080",
+        "100.69.126.47:8080",
+        "something.ts.net",
+    ],
+)
+def test_host_guard_allows_allowed_x_forwarded_host_behind_proxy(forwarded_host):
+    response = TestClient(create_app()).get(
+        "/api/v2/health",
+        headers={"Host": "127.0.0.1:8081", "X-Forwarded-Host": forwarded_host},
+    )
+    assert response.status_code == 200
+
+
+def test_host_guard_rejects_when_any_x_forwarded_host_entry_is_disallowed():
+    response = TestClient(create_app()).get(
+        "/api/v2/health",
+        headers={"Host": "127.0.0.1:8081", "X-Forwarded-Host": "jcode-cloud:8080, evil.example"},
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Forbidden host"}
+
+
 def test_gateway_token_error_keeps_500_and_no_store(monkeypatch):
     monkeypatch.setattr(gateway_token, "read_gateway_token", lambda **kwargs: {"error": "missing"})
     response = TestClient(create_app()).post("/api/v2/gateway-token")
