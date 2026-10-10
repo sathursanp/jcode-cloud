@@ -1,0 +1,17 @@
+[Unit]
+Description=AI-free jcode graph refresh
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/jcode-ui-v2
+Environment=HOME=/home/ubuntu
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LANG=C.UTF-8
+ExecStart=/usr/bin/python3 /home/ubuntu/jcode-ui-v2/scripts/graph_refresh.py --nightly
+MemoryMax=1G
+MemorySwapMax=0
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+TimeoutStartSec=30min

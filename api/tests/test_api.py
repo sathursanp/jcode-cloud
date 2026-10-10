@@ -762,3 +762,25 @@ def test_session_messages_route_windows_pages_and_reports_stale_cursor(monkeypat
     assert stale.json() == {"detail": "cursor_stale", "reset": True}
     assert client.get("/api/v2/sessions/session_missing/messages").status_code == 404
     assert client.get("/api/v2/sessions/not-a-session/messages").status_code == 400
+
+
+def test_create_app_serves_graph_catalog_and_job_routes(monkeypatch, tmp_path):
+    monkeypatch.setattr(graphs, "GRAPHS_DIR", str(tmp_path / "graphs"))
+    monkeypatch.setattr(graphs, "JOBS_DIR", tmp_path / "jobs")
+    (tmp_path / "graphs").mkdir()
+    (tmp_path / "graphs" / "jcode-cloud.json").write_text("{}", encoding="utf-8")
+    client = TestClient(create_app())
+
+    catalog = client.get("/api/v2/graphs")
+    assert catalog.status_code == 200
+    assert catalog.headers["cache-control"] == "no-store"
+    projects = {item["name"]: item["available"] for item in catalog.json()["projects"]}
+    assert projects["jcode-cloud"] is True
+    assert projects["jcode"] is False
+
+    job = client.get("/api/v2/graphs/jcode-cloud/job")
+    assert job.status_code == 200
+    assert job.json() == {"job": None}
+
+    assert client.get("/api/v2/graphs/jcode-cloud").status_code == 200
+    assert client.get("/api/v2/graphs/not-a-project/job").status_code == 404

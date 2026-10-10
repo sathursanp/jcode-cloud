@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly AI-free jcode graph refresh
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 America/Toronto
+Persistent=true
+Unit=jcode-graph-refresh.service
+
+[Install]
+WantedBy=timers.target
