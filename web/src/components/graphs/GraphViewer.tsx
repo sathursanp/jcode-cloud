@@ -4,8 +4,8 @@ import dynamic from "next/dynamic";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Panel } from "@/components/shell/Panel";
 import { SkeletonLine } from "@/components/shell/SkeletonLine";
-import { nodeCommunity, type GraphLink, type GraphName, type GraphResponse } from "@/lib/api";
-import { useGraphData } from "./use-graph-data";
+import { mocksEnabled, nodeCommunity, type GraphLink, type GraphName, type GraphResponse } from "@/lib/api";
+import { useGraphData, useGraphRebuild } from "./use-graph-data";
 import "./graphs.css";
 
 const GraphCanvas = dynamic(() => import("./GraphCanvas").then((module) => module.GraphCanvas), {
@@ -101,12 +101,34 @@ function filterGraph(data: GraphResponse, communities: GraphCommunity[], filter:
   };
 }
 
+function GraphRebuild({ name, onSucceeded }: { name: GraphName; onSucceeded: () => void }) {
+  const { job, error, pollError, isStarting, isRebuilding, rebuild } = useGraphRebuild(name, onSucceeded);
+  const status = isStarting ? "Starting rebuild…"
+    : job?.status === "queued" ? "Rebuild queued. The published graph remains available."
+    : job?.status === "running" ? "Rebuild running. You can keep exploring."
+    : job?.status === "succeeded" ? "Rebuild succeeded. Published graph refresh requested."
+    : job?.status === "failed" ? `Rebuild failed: ${job.error || "Last published graph kept."}`
+    : mocksEnabled ? "Rebuild unavailable in preview."
+    : "Rebuild updates only this project. Refresh pulls its published graph.";
+
+  return <>
+    <button className="graph-action graph-action--rebuild" type="button" onClick={() => { void rebuild(); }} disabled={isRebuilding || mocksEnabled} aria-label={`Rebuild ${name} graph`} aria-describedby="graph-rebuild-status">
+      {isRebuilding ? "Rebuilding…" : "Rebuild"}
+    </button>
+    <p id="graph-rebuild-status" className="graph-rebuild-status" role="status" aria-live="polite" aria-atomic="true" data-state={error || job?.status === "failed" ? "failed" : job?.status}>
+      <span>{name}: {status}</span>
+      {error ? <span>Unable to start rebuild: {error}</span> : null}
+      {pollError ? <span>Unable to check rebuild status: {pollError}. Retrying…</span> : null}
+    </p>
+  </>;
+}
+
 export function GraphViewer() {
   const [name, setName] = useState<GraphName>("jcode");
   const [query, setQuery] = useState("");
   const [communityFilter, setCommunityFilter] = useState<CommunityFilter>(TOP_COMMUNITIES);
   const [colors, setColors] = useState<GraphColors>({ communities: [], quiet: "", link: "" });
-  const { data, error, isLoading } = useGraphData(name);
+  const { data, error, isLoading, reload } = useGraphData(name);
 
   useEffect(() => {
     const style = getComputedStyle(document.documentElement);
@@ -155,7 +177,12 @@ export function GraphViewer() {
         </select></label>
         <label className="graph-search"><span className="sr-only">Highlight a symbol</span><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Highlight a symbol…" /></label>
         {normalizedData && visibleData ? <span className="graph-stats">Showing {visibleData.nodes.length} of {normalizedData.nodes.length} nodes · {visibleData.links.length} links</span> : null}
+        <button className="graph-action" type="button" onClick={reload} disabled={isLoading} aria-label={`Refresh ${name} graph`}>
+          {isLoading ? "Refreshing…" : "Refresh"}
+        </button>
+        <GraphRebuild key={name} name={name} onSucceeded={reload} />
       </div>
+      <span className="sr-only" role="status" aria-live="polite">{isLoading ? `Loading published graph for ${name}` : error ? "" : `Published graph loaded for ${name}`}</span>
       {isLoading && !data ? <div className="graph-loading-lines" role="status" aria-label="Loading graph"><SkeletonLine width="82%" /><SkeletonLine width="66%" /><SkeletonLine width="75%" /></div> : null}
       {error ? <p className="graph-error" role="alert">Graph error: {error}</p> : null}
       {data ? <>

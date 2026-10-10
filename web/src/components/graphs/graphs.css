@@ -60,7 +60,8 @@
 .graph-panel-heading > p { margin: 0; color: var(--ink-muted); font-size: 13px; }
 .graph-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-bottom: 14px; }
 .graph-toolbar select,
-.graph-toolbar input {
+.graph-toolbar input,
+.graph-action {
   min-height: 40px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
@@ -73,10 +74,33 @@
 .graph-toolbar input:hover { border-color: var(--ink-muted); }
 .graph-toolbar select:focus-visible,
 .graph-toolbar input:focus-visible,
+.graph-action:focus-visible,
 .graph-legend button:focus-visible,
 .graph-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .graph-search { flex: 1 1 220px; }
 .graph-stats { margin-left: auto; color: var(--ink-muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.graph-action {
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.graph-action--rebuild { border-color: var(--accent); color: var(--accent); }
+.graph-action:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 10%, var(--surface-2)); }
+.graph-action:disabled { opacity: 0.55; cursor: not-allowed; }
+.graph-rebuild-status {
+  flex: 1 0 100%;
+  margin: 3px 0 0;
+  color: var(--ink-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.graph-rebuild-status span { display: block; }
+.graph-rebuild-status[data-state="queued"],
+.graph-rebuild-status[data-state="running"],
+.graph-rebuild-status[data-state="succeeded"] { color: var(--accent); }
+.graph-rebuild-status[data-state="failed"] { color: var(--danger); }
 .graph-canvas {
   position: relative;
   height: min(65vh, 640px);
