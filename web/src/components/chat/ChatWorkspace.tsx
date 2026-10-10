@@ -12,22 +12,13 @@ import { Reveal } from "@/components/shell/Reveal";
 import { ChatTranscript } from "./ChatTranscript";
 import { SwarmInspector } from "./SwarmInspector";
 import { useSessionChat } from "./use-session-chat";
-
-type Attachment = { id: string; name: string; previewUrl: string; images: NonNullable<SessionActionRequest["images"]> };
+import { useChatAttachments } from "./use-chat-attachments";
+import { readyAttachmentIds } from "./attachments";
 type PanelChoice = "sessions" | "chat" | "inspector";
 
 const SESSION_LIMIT = 10;
 const SEARCH_LIMIT = 50;
 const SEARCH_DEBOUNCE_MS = 300;
-const MAX_INLINE_TEXT_BYTES = 200_000;
-const MAX_ATTACHMENTS = 4;
-const MAX_FILE_BYTES = 12 * 1024 * 1024;
-const MAX_ATTACHMENT_PAYLOAD_BYTES = 5 * 1024 * 1024;
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-const MAX_TOTAL_IMAGE_BYTES = 12 * 1024 * 1024;
-const MAX_IMAGES_PER_SEND = 8;
-const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"];
-const INLINE_TEXT_EXTENSIONS = /\.(txt|md|json|toml|ya?ml|csv|log|sh|py|tsx?|jsx?|rs|go|rb|c|cpp|h|css|html|sql|env|conf)$/i;
 const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 function shortId(id: string) { return id.length > 14 ? `${id.slice(0, 6)}…${id.slice(-6)}` : id; }
@@ -54,47 +45,6 @@ function formatElapsed(milliseconds: number) {
   const remainder = seconds % 60;
   return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}` : `${minutes}:${String(remainder).padStart(2, "0")}`;
 }
-function decodedBase64Size(value: string) {
-  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  return Math.floor(value.length * 3 / 4) - padding;
-}
-function payloadSize(images: NonNullable<SessionActionRequest["images"]>) {
-  return new TextEncoder().encode(JSON.stringify(images)).byteLength;
-}
-function imageFromUrl(url: string) {
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("This image could not be decoded by the browser"));
-    image.src = url;
-  });
-}
-function canvasBlob(canvas: HTMLCanvasElement, type: string, quality: number) {
-  return new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Unable to compress image")), type, quality));
-}
-function blobToDataUrl(blob: Blob) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Unable to read image"));
-    reader.onerror = () => reject(new Error("Unable to read image"));
-    reader.readAsDataURL(blob);
-  });
-}
-async function prepareImage(file: File, previewUrl: string) {
-  if (!IMAGE_TYPES.includes(file.type)) throw new Error("Use a JPEG, PNG, WebP, GIF, or AVIF image.");
-  const image = await imageFromUrl(previewUrl);
-  const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("Image processing is unavailable in this browser.");
-  context.drawImage(image, 0, 0, canvas.width, canvas.height);
-  const type = file.type === "image/png" ? "image/png" : file.type === "image/webp" ? "image/webp" : "image/jpeg";
-  const blob = await canvasBlob(canvas, type, 0.82);
-  const dataUrl = await blobToDataUrl(blob);
-  return { mime_type: blob.type, data_base64: dataUrl.slice(dataUrl.indexOf(",") + 1) };
-}
 function planPrompt(goal: string) {
   const goalLine = goal.trim()
     ? `Goal: ${goal.trim()}\n\n`
@@ -119,11 +69,13 @@ export function ChatWorkspace() {
   const [workerHint, setWorkerHint] = useState<SessionSummary | null>(null);
   const [search, setSearch] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [draft, setDraft] = useState("");
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draft = sessionId ? drafts[sessionId] ?? "" : "";
+  const setDraft = (value: string) => { if (sessionId) setDrafts((current) => ({ ...current, [sessionId]: value })); };
+  const files = useChatAttachments(sessionId);
+  const { attachments, isUploading: processingAttachments, addFiles } = files;
   const [attachmentError, setAttachmentError] = useState("");
-  const [attachmentStatus, setAttachmentStatus] = useState("");
-  const [processingAttachments, setProcessingAttachments] = useState(false);
+  const [sendingSessionId, setSendingSessionId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
@@ -146,9 +98,8 @@ export function ChatWorkspace() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDetailsElement>(null);
-  const attachmentRef = useRef<Attachment[]>([]);
-  const processingRef = useRef(false);
-  const previewUrlsRef = useRef(new Set<string>());
+  const sendLockRef = useRef(false);
+  const sendAttemptRef = useRef<{ signature: string; id: string } | null>(null);
   const pinnedRef = useRef(true);
   const sessionsRequestRef = useRef(0);
   const priorProcessingRef = useRef(false);
@@ -243,6 +194,8 @@ export function ChatWorkspace() {
   }, [sessions, sessionId, workerHint]);
   const chat = useSessionChat(sessionId, selectedSummary);
   const session = chat.session ?? selectedSummary;
+  const isSending = sendingSessionId === sessionId && sendingSessionId !== null;
+  const isWorking = chat.isProcessing || processingAttachments || isSending;
   const title = session ? sessionTitle(session) : "Chat";
   const name = session ? session.short_name || shortId(session.id) : "No session";
 
@@ -252,27 +205,27 @@ export function ChatWorkspace() {
 
   useEffect(() => {
     const wasProcessing = priorProcessingRef.current;
-    if (chat.isProcessing && !wasProcessing) {
+    if (isWorking && !wasProcessing) {
       const start = Date.now();
       setStartedAt(start);
       setElapsed(0);
       setCompletedSeconds(undefined);
-    } else if (!chat.isProcessing && wasProcessing && startedAt !== null) {
+    } else if (!isWorking && wasProcessing && startedAt !== null) {
       const total = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
       setCompletedSeconds(total);
       setStartedAt(null);
       setElapsed(total * 1000);
     }
-    priorProcessingRef.current = chat.isProcessing;
-  }, [chat.isProcessing, startedAt]);
+    priorProcessingRef.current = isWorking;
+  }, [isWorking, startedAt]);
 
   useEffect(() => {
-    if (!chat.isProcessing || startedAt === null) return;
+    if (!isWorking || startedAt === null) return;
     const update = () => setElapsed(Date.now() - startedAt);
     update();
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
-  }, [chat.isProcessing, startedAt]);
+  }, [isWorking, startedAt]);
 
   useEffect(() => {
     setEffortOverride(null);
@@ -282,10 +235,6 @@ export function ChatWorkspace() {
     const node = transcriptRef.current;
     if (node && pinnedRef.current) node.scrollTop = node.scrollHeight;
   }, [chat.messages.length, chat.isProcessing, chat.messages.at(-1)?.content, notice]);
-
-  useEffect(() => () => {
-    for (const url of previewUrlsRef.current) URL.revokeObjectURL(url);
-  }, []);
 
   const refreshSessions = useCallback(async (query = searchQuery) => {
     const sequence = ++sessionsRequestRef.current;
@@ -327,82 +276,11 @@ export function ChatWorkspace() {
       };
       setSessions((current) => [placeholder, ...current.filter((item) => item.id !== placeholder.id)]);
       selectSession(created.session_id);
-      setDraft("");
       void refreshSessions("");
     } catch (reason) {
       setSessionsError(reason instanceof Error ? reason.message : "Unable to create session");
     } finally { setCreating(false); }
   }, [creating, refreshSessions, selectSession, session?.working_dir]);
-
-  const changeAttachments = (next: Attachment[]) => {
-    attachmentRef.current = next;
-    setAttachments(next);
-  };
-  const releasePreview = (url: string) => {
-    URL.revokeObjectURL(url);
-    previewUrlsRef.current.delete(url);
-  };
-  const clearAttachments = () => {
-    attachmentRef.current.forEach((item) => releasePreview(item.previewUrl));
-    changeAttachments([]);
-  };
-
-  const addFiles = useCallback(async (files: File[]) => {
-    if (processingRef.current || files.length === 0) return;
-    processingRef.current = true;
-    setProcessingAttachments(true);
-    setAttachmentError("");
-    setAttachmentStatus("");
-    const next = [...attachmentRef.current];
-    const errors: string[] = [];
-    try {
-      for (const file of files) {
-        const isImage = file.type.startsWith("image/");
-        if (!isImage) {
-          if (!(file.type.startsWith("text/") || INLINE_TEXT_EXTENSIONS.test(file.name)) || file.size > MAX_INLINE_TEXT_BYTES) {
-            errors.push(`${file.name} is not supported. Images are supported, and text files must be under 200 KB.`);
-            continue;
-          }
-          try {
-            const content = await file.text();
-            const extension = file.name.match(/\.([^.]+)$/)?.[1]?.toLowerCase() ?? "";
-            const fence = /^ {0,3}`{3,}[ \t]*$/m.test(content) ? "~~~~" : "```";
-            setDraft((value) => `${value}${value && !value.endsWith("\n") ? "\n" : ""}${fence}${extension}\n${content}${content.endsWith("\n") ? "" : "\n"}${fence}\n`);
-            setAttachmentStatus(`Inlined ${file.name} · ${Math.max(1, Math.round(file.size / 1024))} KB`);
-          } catch (reason) { errors.push(`${file.name}: ${reason instanceof Error ? reason.message : "could not be read"}`); }
-          continue;
-        }
-        if (next.length >= MAX_ATTACHMENTS) { errors.push(`Choose at most ${MAX_ATTACHMENTS} image attachments.`); break; }
-        if (!file.size || file.size > MAX_FILE_BYTES) { errors.push(`${file.name} must be smaller than 12 MB.`); continue; }
-        const previewUrl = URL.createObjectURL(file);
-        previewUrlsRef.current.add(previewUrl);
-        try {
-          const image = await prepareImage(file, previewUrl);
-          if (decodedBase64Size(image.data_base64) > MAX_IMAGE_BYTES) throw new Error("Image must be 4 MB or smaller after compression.");
-          const candidate = [...next.flatMap((item) => item.images), image];
-          if (candidate.length > MAX_IMAGES_PER_SEND) throw new Error(`A message can contain at most ${MAX_IMAGES_PER_SEND} images.`);
-          if (candidate.reduce((total, item) => total + decodedBase64Size(item.data_base64), 0) > MAX_TOTAL_IMAGE_BYTES) throw new Error("Images must total no more than 12 MB after compression.");
-          if (payloadSize(candidate) > MAX_ATTACHMENT_PAYLOAD_BYTES) throw new Error("Images exceed the 5 MB attachment payload limit.");
-          next.push({ id: `${Date.now()}-${Math.random()}`, name: file.name, previewUrl, images: [image] });
-        } catch (reason) {
-          releasePreview(previewUrl);
-          errors.push(`${file.name}: ${reason instanceof Error ? reason.message : "could not be processed"}`);
-        }
-      }
-      changeAttachments(next);
-      setAttachmentError(errors.join(" "));
-    } finally {
-      processingRef.current = false;
-      setProcessingAttachments(false);
-    }
-  }, []);
-
-  const removeAttachment = (id: string) => {
-    const target = attachmentRef.current.find((item) => item.id === id);
-    if (target) releasePreview(target.previewUrl);
-    changeAttachments(attachmentRef.current.filter((item) => item.id !== id));
-    setAttachmentError("");
-  };
 
   const closeMenu = () => { if (menuRef.current) menuRef.current.open = false; setMenuOpen(false); };
   const performAction = async (request: SessionActionRequest) => {
@@ -424,10 +302,9 @@ export function ChatWorkspace() {
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     const value = draft.trim();
-    const images = attachments.flatMap((item) => item.images);
-    if ((!value && !images.length) || !sessionId || processingAttachments || actionBusy) return;
+    if ((!value && !attachments.length) || !sessionId || processingAttachments || actionBusy || sendLockRef.current) return;
     setComposerError("");
-    if (value.startsWith("/") && !images.length) {
+    if (value.startsWith("/") && !attachments.length) {
       const [command, ...args] = value.split(/\s+/);
       const argument = args.join(" ");
       if (command === "/model") {
@@ -448,7 +325,6 @@ export function ChatWorkspace() {
       if (command === "/plan" || command === "/continue") {
         await chat.sendMessage(command === "/plan" ? planPrompt(argument) : continuePrompt(argument));
         setDraft("");
-        clearAttachments();
         return;
       }
       if (["/compact", "/clear", "/handoff"].includes(command)) {
@@ -465,23 +341,27 @@ export function ChatWorkspace() {
         return;
       }
     }
-    if (images.some((image) => decodedBase64Size(image.data_base64) > MAX_IMAGE_BYTES) || images.reduce((total, image) => total + decodedBase64Size(image.data_base64), 0) > MAX_TOTAL_IMAGE_BYTES) {
-      setAttachmentError("Each image must be at most 4 MB and all images must total no more than 12 MB.");
-      return;
-    }
-    if (images.length && new TextEncoder().encode(JSON.stringify({ action: chat.isProcessing ? "soft_interrupt" : "message", content: value, images })).byteLength > MAX_ATTACHMENT_PAYLOAD_BYTES) {
-      setAttachmentError("Message and images exceed the 5 MB request limit.");
-      return;
-    }
     try {
-      await chat.sendMessage(value, images);
-      setDraft("");
-      clearAttachments();
-      setAttachmentStatus("");
+      const attachmentIds = readyAttachmentIds(attachments);
+      const signature = JSON.stringify([sessionId, value, attachmentIds]);
+      if (sendAttemptRef.current?.signature !== signature) sendAttemptRef.current = { signature, id: crypto.randomUUID() };
+      sendLockRef.current = true;
+      setSendingSessionId(sessionId);
+      const response = await chat.sendMessage(value, undefined, attachmentIds, sendAttemptRef.current.id);
+      if (!response?.ok) throw new Error(response?.detail || "Message was not sent.");
+      // Clear only the submitted draft, not edits made while the request was in flight.
+      setDrafts((current) => current[sessionId]?.trim() === value ? { ...current, [sessionId]: "" } : current);
+      files.markSent(sessionId, attachments);
+      sendAttemptRef.current = null;
       setAttachmentError("");
       pinnedRef.current = true;
       if (textareaRef.current) textareaRef.current.style.height = "auto";
-    } catch { /* Error is shown in the chat header. */ }
+    } catch (reason) {
+      setAttachmentError(reason instanceof Error ? reason.message : "Message held. Your draft and attachments are preserved.");
+    } finally {
+      sendLockRef.current = false;
+      setSendingSessionId(null);
+    }
   };
 
   const onComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -522,7 +402,7 @@ export function ChatWorkspace() {
     : `${compact(latestInputTokens)} / ${compact(contextWindow)} tokens · ${usagePercent}% · latest assistant turn`;
   const selectedEffort = effortOverride ?? session?.reasoning_effort ?? chat.defaultEffort;
   const liveCount = chat.workers.filter((worker) => worker.alive).length;
-  const statusLabel = chat.isProcessing ? chat.phase.startsWith("running ") ? chat.phase : chat.phase : "idle";
+  const statusLabel = processingAttachments ? "uploading files" : isSending ? "sending message" : chat.isProcessing ? chat.phase : "idle";
   const visibleSessions = sessions;
 
   return <div className={`chat-page${inspectorOpen ? "" : " chat-page--inspector-hidden"}`}>
@@ -578,7 +458,7 @@ export function ChatWorkspace() {
                   <button type="button" role="menuitem" disabled={Boolean(actionBusy)} onClick={() => { closeMenu(); void performAction({ action: "handoff" }); }}>Hand off to Discord</button>
                 </div>
               </details></div>}
-              <div className="chat-header-meta"><span className={`turn-phase${chat.isProcessing ? " is-busy" : ""}`}><i />{chat.isProcessing ? `Working · ${statusLabel}` : "Idle"}{chat.isProcessing ? <time>{formatElapsed(elapsed)}</time> : null}</span><span className={`chat-connection chat-connection--${chat.connection}`}>{chat.connection}</span><span className="chat-path" title={session.working_dir}>{session.working_dir}</span></div>
+              <div className="chat-header-meta"><span className={`turn-phase${isWorking ? " is-busy" : ""}`} role="status"><i />{isWorking ? `Working · ${statusLabel}` : "Idle"}{isWorking ? <time>{formatElapsed(elapsed)}</time> : null}</span><span className={`chat-connection chat-connection--${chat.connection}`}>{chat.connection}</span><span className="chat-path" title={session.working_dir}>{session.working_dir}</span></div>
             </div>
             <div className="chat-header-controls"><span className="chat-token-total" title="Cumulative session token totals">{compact(chat.tokenTotals.input)} in <i>/</i> {compact(chat.tokenTotals.output)} out</span><button type="button" className="inspector-toggle" onClick={() => setInspectorOpen((value) => !value)} aria-expanded={inspectorOpen} aria-label={inspectorOpen ? "Hide swarm inspector" : "Show swarm inspector"}>Swarm <span>{liveCount}</span></button></div>
           </header>
@@ -587,27 +467,29 @@ export function ChatWorkspace() {
           {notice || chat.notice ? <div className="chat-notice" role="status"><span>{notice || chat.notice}</span>{/^https?:\/\//i.test(notice || chat.notice) ? <a href={notice || chat.notice} target="_blank" rel="noreferrer">Open thread ↗</a> : null}<button type="button" aria-label="Dismiss notice" onClick={() => { setNotice(""); chat.dismissNotice(); }}>×</button></div> : null}
 
           <div className="chat-stream" ref={transcriptRef} onScroll={(event) => { const node = event.currentTarget; pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 80; }} aria-live="polite">
-            <ChatTranscript messages={chat.messages} isProcessing={chat.isProcessing} elapsed={formatElapsed(elapsed)} completedSeconds={completedSeconds} hasOlder={chat.hasOlder} loadingOlder={chat.loadingOlder} onLoadOlder={() => void chat.loadOlder()} onOpenWorker={(id) => {
+            <ChatTranscript sessionId={sessionId} sentAttachments={files.sentAttachments} draftAttachments={attachments} preparingAttachments={processingAttachments || isSending} onDeleteAttachment={(id) => void files.deleteSent(id)} messages={chat.messages} isProcessing={chat.isProcessing} elapsed={formatElapsed(elapsed)} completedSeconds={completedSeconds} hasOlder={chat.hasOlder} loadingOlder={chat.loadingOlder} onLoadOlder={() => void chat.loadOlder()} onOpenWorker={(id) => {
               const worker = chat.workers.find((item) => item.id === id);
               if (worker) chooseWorker(worker);
               else selectSession(id, { id, parent_id: session.id, short_name: shortId(id), title: "Worker", working_dir: session.working_dir, status: "Active", alive: true, last_active_at: Date.now(), created_at: null, is_internal: true });
             }} />
           </div>
 
-          <form className={`chat-composer-wrap${dragActive ? " is-dragging" : ""}`} onSubmit={(event) => void submit(event)} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragActive(true); } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false); }} onDrop={(event) => { event.preventDefault(); setDragActive(false); void addFiles(Array.from(event.dataTransfer.files)); }}>
-            {dragActive ? <div className="chat-drop-overlay" aria-hidden="true">Drop images or text files</div> : null}
-            {attachments.length ? <div className="composer-attachments" aria-label="Image attachments">{attachments.map((item) => <div className="composer-attachment" key={item.id}><img src={item.previewUrl} alt="" /><span title={item.name}>{item.name}</span><button type="button" aria-label={`Remove ${item.name}`} disabled={processingAttachments} onClick={() => removeAttachment(item.id)}>×</button></div>)}</div> : null}
+          <form className={`chat-composer-wrap${dragActive ? " is-dragging" : ""}`} onSubmit={(event) => void submit(event)} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragActive(true); } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false); }} onDrop={(event) => { event.preventDefault(); setDragActive(false); if (!isSending) void addFiles(Array.from(event.dataTransfer.files)); }}>
+            {dragActive ? <div className="chat-drop-overlay" aria-hidden="true">Drop files to attach</div> : null}
+            {attachments.length ? <div className="composer-attachments" aria-label="File attachments">{attachments.map((item) => <div className={`composer-attachment composer-attachment--${item.state}`} key={item.localId}><span className="attachment-file-icon" aria-hidden="true">↥</span><div className="attachment-copy"><span title={item.file.name}>{item.file.name}</span><small role={item.state === "error" ? "alert" : "status"}>{item.state === "uploading" ? "Uploading…" : item.state === "ready" ? "Ready" : `Error: ${item.error}`}</small></div><button type="button" aria-label={`Remove ${item.file.name}`} disabled={processingAttachments || isSending} onClick={() => { files.remove(item.localId); setAttachmentError(""); }}>×</button></div>)}</div> : null}
             <textarea ref={textareaRef} rows={1} value={draft} onChange={(event) => { setDraft(event.target.value); setComposerError(""); event.currentTarget.style.height = "auto"; event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 190)}px`; }} onKeyDown={onComposerKeyDown} onPaste={(event) => {
               const files = Array.from(event.clipboardData.items).flatMap((item) => { const file = item.kind === "file" ? item.getAsFile() : null; return file ? [file] : []; });
-              if (files.length) { event.preventDefault(); void addFiles(files); }
+              if (files.length) { event.preventDefault(); if (!isSending) void addFiles(files); }
             }} placeholder="Message this session…  ·  /plan, /compact, /handoff" aria-label="Message this session" />
-            {attachmentError ? <p className="composer-message composer-message--error" role="alert">{attachmentError}</p> : null}
+            {attachmentError || files.error ? <p className="composer-message composer-message--error" role="alert">{attachmentError || files.error}</p> : null}
+            {attachments.some((item) => item.state === "error") ? <p className="composer-message" role="alert">Message held until all files are ready. <button type="button" className="attachment-retry" disabled={processingAttachments || isSending} onClick={() => { setAttachmentError(""); void files.retry(); }}>Retry failed uploads</button></p> : null}
+            {files.error ? <button type="button" className="attachment-retry" onClick={() => void files.refresh()}>Reload session files</button> : null}
             {composerError ? <p className="composer-message composer-message--error" role="alert">{composerError}</p> : null}
-            {processingAttachments ? <p className="composer-message" role="status">Preparing image…</p> : attachmentStatus ? <p className="composer-message" role="status">{attachmentStatus}</p> : null}
+            <p className="composer-message">Any file · 25 MiB/file · 100 MiB/message · 10 files. Images: 4 MiB each, 12 MiB total, 8 maximum. Files are not parsed automatically.</p>
             <div className="chat-composer-toolbar">
               <div className="chat-composer-controls">
-                <input ref={fileInputRef} className="composer-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif,text/*,.txt,.md,.json,.toml,.yaml,.yml,.csv,.log,.sh,.py,.ts,.tsx,.js,.jsx,.rs,.go,.rb,.c,.cpp,.h,.css,.html,.sql,.env,.conf" multiple aria-label="Attach image or text files" onChange={(event) => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; void addFiles(files); }} />
-                <QuietButton type="button" className="chat-attach-button" onClick={() => fileInputRef.current?.click()} disabled={processingAttachments} aria-label="Attach images or text files">＋ Attach</QuietButton>
+                <input ref={fileInputRef} className="composer-file-input" type="file" multiple aria-label="Attach files" disabled={processingAttachments || isSending} onChange={(event) => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; setAttachmentError(""); void addFiles(files); }} />
+                <QuietButton type="button" className="chat-attach-button" onClick={() => fileInputRef.current?.click()} disabled={processingAttachments || isSending} aria-label="Attach files">＋ Attach</QuietButton>
                 <button type="button" className="model-trigger" aria-expanded={modelsOpen} onClick={() => setModelsOpen((value) => !value)}>{selectedModel?.label || session.model || "Choose model"}<span>·</span>{selectedEffort}<span aria-hidden="true">⌄</span></button>
                 {modelsOpen ? <div className="model-picker" role="group" aria-label="Model and reasoning effort">
                   {providers.length > 1 ? <label>Provider<select value={selectedProvider} onChange={(event) => { setSelectedModelProvider(event.target.value); const first = availableModels.find((model) => (model.provider_label || model.provider.split(":")[0]) === event.target.value && model.available !== false); if (first) void chat.setModel(first.id); }}><option value="">All providers</option>{providers.map((provider) => <option key={provider} value={provider}>{provider}</option>)}</select></label> : null}
@@ -624,7 +506,7 @@ export function ChatWorkspace() {
                   <svg viewBox="0 0 36 36" aria-hidden="true"><circle className="usage-track" cx="18" cy="18" r="14" /><circle className="usage-progress" cx="18" cy="18" r="14" strokeDasharray={2 * Math.PI * 14} strokeDashoffset={2 * Math.PI * 14 * (1 - (usagePercent ?? 0) / 100)} transform="rotate(-90 18 18)" /><text x="18" y="18" textAnchor="middle" dominantBaseline="central">{usagePercent === null ? "?" : `${usagePercent}%`}</text></svg>
                 </button>
                 {chat.isProcessing ? <QuietButton type="button" className="chat-stop-button" onClick={() => void performAction({ action: "cancel" })} disabled={actionBusy === "cancel"}>■ Stop</QuietButton> : null}
-                <PillButton type="submit" className="chat-send-button" disabled={!draft.trim() && !attachments.length || processingAttachments || !sessionId} aria-label={chat.isProcessing ? "Interrupt and send message" : "Send message"}>{chat.isProcessing ? "Interrupt + send" : "Send"}<span aria-hidden="true">↗</span></PillButton>
+                <PillButton type="submit" className="chat-send-button" disabled={!draft.trim() && !attachments.length || processingAttachments || isSending || attachments.some((item) => item.state !== "ready") || !sessionId} aria-label={chat.isProcessing ? "Interrupt and send message" : "Send message"}>{isSending ? "Sending…" : chat.isProcessing ? "Interrupt + send" : "Send"}<span aria-hidden="true">↗</span></PillButton>
               </div>
             </div>
           </form>

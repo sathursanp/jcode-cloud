@@ -1,13 +1,14 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { TranscriptMessage } from "@/lib/api";
+import { api, type SessionAttachment, type TranscriptMessage } from "@/lib/api";
 import { GradientTile } from "@/components/shell/GradientTile";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { turnAssistantContent } from "./turn-assistant-content";
+import { splitAttachmentContent, type DraftAttachment } from "./attachments";
 
 type MachineItem = { id: string; label: string; detail: string; silentGate?: boolean };
-type Turn = { id: string; userMessage?: TranscriptMessage; startUserMessage?: TranscriptMessage; assistantMessages: Array<TranscriptMessage & { afterSilentGate?: boolean }>; machineMessages: MachineItem[] };
+type Turn = { id: string; userMessage?: TranscriptMessage; startUserMessage?: TranscriptMessage; assistantMessages: Array<TranscriptMessage & { afterSilentGate?: boolean }>; machineMessages: MachineItem[]; attachmentIds?: string[] };
 
 function isMachineUserMessage(message: TranscriptMessage) {
   if (Boolean(message.is_machine) || message.display_role === "system" || message.display_role === "background_task") return true;
@@ -50,13 +51,16 @@ function groupTranscript(messages: TranscriptMessage[]): Turn[] {
     if (message.role === "user") {
       if (!isMachineUserMessage(message)) {
         const command = commandLabel(message.content);
+        const files = splitAttachmentContent(message.content);
         current = {
           id: message.id,
-          userMessage: command ? { ...message, content: command } : message,
+          userMessage: { ...message, content: command ?? (files.content || (files.ids.length ? "Attached files" : message.content)) },
           startUserMessage: message,
           assistantMessages: [],
           machineMessages: command ? [{ id: `${message.id}-ctx`, label: "context", detail: message.content }] : [],
+          attachmentIds: files.ids,
         };
+        if (files.references) current.machineMessages.push({ id: `${message.id}-files`, label: "file references", detail: files.references });
         turns.push(current);
         afterSilentGate = false;
       } else {
@@ -161,12 +165,18 @@ function ToolCallPill({ call, onOpenWorker }: { call: ActivityToolCall; onOpenWo
   </div>;
 }
 
-function TurnBlock({ turn, isLastTurn, isProcessing, elapsed, completedSeconds, onOpenWorker }: { turn: Turn; isLastTurn: boolean; isProcessing: boolean; elapsed: string; completedSeconds?: number; onOpenWorker?: (id: string) => void }) {
+function SentAttachmentList({ attachments, sessionId, onDelete }: { attachments: SessionAttachment[]; sessionId: string; onDelete: (id: string) => void }) {
+  return <div className="sent-attachment-list" aria-label="Sent files">{attachments.map((file) => <div className="sent-attachment" key={file.id}>
+    <span className="attachment-file-icon" aria-hidden="true">↥</span><a href={api.attachmentDownloadUrl(sessionId, file.id)} download={file.name} title={file.name}>{file.name}</a><small>{Math.max(1, Math.ceil(file.size / 1024))} KiB · sent</small><button type="button" aria-label={`Delete ${file.name}`} onClick={() => onDelete(file.id)}>Delete</button>
+  </div>)}</div>;
+}
+
+function TurnBlock({ turn, isLastTurn, isProcessing, elapsed, completedSeconds, onOpenWorker, attachments = [], draftAttachments = [], sessionId, onDeleteAttachment }: { turn: Turn; isLastTurn: boolean; isProcessing: boolean; elapsed: string; completedSeconds?: number; onOpenWorker?: (id: string) => void; attachments?: SessionAttachment[]; draftAttachments?: DraftAttachment[]; sessionId: string; onDeleteAttachment: (id: string) => void }) {
   const [activityOpen, setActivityOpen] = useState(false);
   const isWorking = turn.assistantMessages.some((message) => message.isStreaming) || (isProcessing && isLastTurn);
   const { answerMessage, intermediateAssistantMessages } = turnAssistantContent(turn.assistantMessages, isWorking);
   const reasoningMessages = turn.assistantMessages.filter((message) => message.reasoning?.trim());
-  const hasActivityContent = Boolean(turn.machineMessages.length || intermediateAssistantMessages.length || reasoningMessages.length || turn.assistantMessages.some((message) => message.tool_calls?.length));
+  const hasActivityContent = Boolean(attachments.length || draftAttachments.length || turn.machineMessages.length || intermediateAssistantMessages.length || reasoningMessages.length || turn.assistantMessages.some((message) => message.tool_calls?.length));
   const durationSeconds = !isWorking ? completedSeconds ?? turnTimestampDuration(turn) : undefined;
   const hasDuration = durationSeconds !== undefined && durationSeconds >= 5;
   const timestampMessage = answerMessage ?? turn.assistantMessages.at(-1);
@@ -178,9 +188,12 @@ function TurnBlock({ turn, isLastTurn, isProcessing, elapsed, completedSeconds, 
       <div className="chat-assistant-content">
         <button type="button" className={`turn-activity-toggle ${isWorking ? "is-working" : hasDuration ? "is-worked" : "is-muted"}`} onClick={() => setActivityOpen((open) => !open)} aria-expanded={activityOpen}>
           <span className={`turn-activity-chevron${activityOpen ? " is-open" : ""}`} aria-hidden="true">▸</span>
-          {isWorking ? <span className="turn-working" role="status"><span>Working</span><span className="working-dots" aria-hidden="true"><i /><i /><i /></span><time>{elapsed}</time></span> : hasDuration ? <span>Worked for {duration(durationSeconds)}</span> : <span>Turn activity</span>}
+          {isWorking ? <span className="turn-working" role="status"><span>Working</span><span className="working-dots" aria-hidden="true"><i /><i /><i /></span><time>{elapsed}</time></span> : hasDuration ? <span>Worked for {duration(durationSeconds)}</span> : <span>{draftAttachments.length ? "File preparation" : "Turn activity"}</span>}
+          {attachments.length || draftAttachments.length ? <span className="turn-attachment-count">{attachments.length + draftAttachments.length} file{attachments.length + draftAttachments.length === 1 ? "" : "s"}</span> : null}
         </button>
         {activityOpen ? <div className="turn-activity">
+          {draftAttachments.map((file) => <div className="attachment-activity" key={file.localId} role={file.state === "error" ? "alert" : "status"}><span className={`activity-pill-dot${file.state === "uploading" ? " is-active" : ""}`} aria-hidden="true" /><strong>{file.file.name}</strong><span>{file.state === "uploading" ? "Uploading to private store…" : file.state === "ready" ? "Ready, awaiting Send" : file.error}</span></div>)}
+          {attachments.length ? <SentAttachmentList attachments={attachments} sessionId={sessionId} onDelete={onDeleteAttachment} /> : null}
           {turn.machineMessages.map((item) => <MachineContextPill key={item.id} item={item} />)}
           {intermediateAssistantMessages.map((message) => <AssistantNotePill key={`${message.id}-note`} message={message} />)}
           {reasoningMessages.map((message) => <ThoughtPill key={`${message.id}-thought`} reasoning={message.reasoning!} streaming={Boolean(message.isStreaming)} />)}
@@ -194,7 +207,7 @@ function TurnBlock({ turn, isLastTurn, isProcessing, elapsed, completedSeconds, 
   </article>;
 }
 
-export function ChatTranscript({ messages, isProcessing, elapsed, completedSeconds, hasOlder, loadingOlder, onLoadOlder, onOpenWorker }: {
+export function ChatTranscript({ messages, isProcessing, elapsed, completedSeconds, hasOlder, loadingOlder, onLoadOlder, onOpenWorker, sessionId, sentAttachments, draftAttachments, preparingAttachments, onDeleteAttachment }: {
   messages: TranscriptMessage[];
   isProcessing: boolean;
   elapsed: string;
@@ -203,14 +216,21 @@ export function ChatTranscript({ messages, isProcessing, elapsed, completedSecon
   loadingOlder: boolean;
   onLoadOlder: () => void;
   onOpenWorker?: (id: string) => void;
+  sessionId: string;
+  sentAttachments: SessionAttachment[];
+  draftAttachments: DraftAttachment[];
+  preparingAttachments: boolean;
+  onDeleteAttachment: (id: string) => void;
 }) {
   const turns = useMemo(() => groupTranscript(messages), [messages]);
-  if (!turns.length) return <GradientTile className="chat-transcript-empty" tone="magenta" aria-label="Empty session">
+  if (!turns.length && !draftAttachments.length && !sentAttachments.length) return <GradientTile className="chat-transcript-empty" tone="magenta" aria-label="Empty session">
     <span className="empty-glyph" aria-hidden="true">↗</span><h2>Start with a thought.</h2><p>Send a prompt to begin. This session stays available while you’re away.</p>
   </GradientTile>;
   const lastAssistant = [...messages].reverse().find((message) => message.role === "assistant");
   return <div className="chat-transcript">
     {hasOlder || loadingOlder ? <div className="older-messages"><button type="button" className="quiet-button" onClick={onLoadOlder} disabled={loadingOlder}>{loadingOlder ? "Loading…" : "Load older messages"}</button></div> : null}
-    {turns.map((turn, index) => <TurnBlock key={turn.id} turn={turn} isLastTurn={index === turns.length - 1} isProcessing={isProcessing} elapsed={elapsed} completedSeconds={!isProcessing && turn.assistantMessages.some((message) => message.id === lastAssistant?.id) ? completedSeconds : undefined} onOpenWorker={onOpenWorker} />)}
+    {turns.map((turn, index) => <TurnBlock key={turn.id} turn={turn} attachments={sentAttachments.filter((file) => turn.attachmentIds?.includes(file.id))} sessionId={sessionId} onDeleteAttachment={onDeleteAttachment} isLastTurn={index === turns.length - 1} isProcessing={isProcessing} elapsed={elapsed} completedSeconds={!isProcessing && turn.assistantMessages.some((message) => message.id === lastAssistant?.id) ? completedSeconds : undefined} onOpenWorker={onOpenWorker} />)}
+    {draftAttachments.length ? <TurnBlock turn={{ id: "draft-files", assistantMessages: [], machineMessages: [] }} draftAttachments={draftAttachments} sessionId={sessionId} onDeleteAttachment={onDeleteAttachment} isLastTurn isProcessing={preparingAttachments} elapsed={elapsed} /> : null}
+    {sentAttachments.length ? <details className="session-attachments"><summary>Session files · {sentAttachments.length}</summary><SentAttachmentList attachments={sentAttachments} sessionId={sessionId} onDelete={onDeleteAttachment} /></details> : null}
   </div>;
 }

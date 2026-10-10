@@ -123,6 +123,14 @@ export interface TranscriptMessage {
   isQueued?: boolean;
 }
 
+export interface SessionAttachment {
+  id: string;
+  name: string;
+  size: number;
+  mime_type: string;
+  state: "pending" | "sent";
+}
+
 export interface SessionTodoItem {
   id: string;
   content: string;
@@ -225,6 +233,7 @@ export interface SessionActionRequest {
   effort?: string;
   urgent?: boolean;
   images?: Array<{ mime_type: string; data_base64: string }>;
+  attachment_ids?: string[];
 }
 
 export interface SessionActionResponse {
@@ -553,6 +562,19 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+  },
+  uploadAttachment: (sessionId: string, file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return fetchJson<SessionAttachment>(`/sessions/${encodeURIComponent(sessionId)}/attachments`, { method: "POST", body });
+  },
+  sessionAttachments: (sessionId: string, signal?: AbortSignal) =>
+    fetchJson<{ attachments: SessionAttachment[] }>(`/sessions/${encodeURIComponent(sessionId)}/attachments`, { signal, cache: "no-store" }),
+  attachmentDownloadUrl: (sessionId: string, id: string) =>
+    `/api/v2/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(id)}/download`,
+  deleteAttachment: async (sessionId: string, id: string) => {
+    const response = await fetch(`/api/v2/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(id)}?confirmed=true`, { method: "DELETE" });
+    if (!response.ok) throw await apiError(response);
   },
   gatewayToken: () =>
     MOCKS_ENABLED

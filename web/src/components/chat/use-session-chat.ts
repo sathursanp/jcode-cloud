@@ -443,6 +443,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
       const body = isMessage && !request.client_op_id ? { ...request, client_op_id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}` } : request;
       optimisticPendingRef.current += 1;
       const response = await api.sessionAction(sessionId, body);
+      if (!response.ok) throw new Error(response.detail || "Session action failed.");
       setState((current) => {
         if (!current.detail) return current;
         if (request.action === "clear") return { ...current, detail: { ...current.detail, messages: [] }, phase: "idle", isProcessing: false };
@@ -468,9 +469,9 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
     }
   }, [sessionId]);
 
-  const sendMessage = useCallback((content: string, images?: SessionActionRequest["images"]) => {
+  const sendMessage = useCallback((content: string, images?: SessionActionRequest["images"], attachmentIds?: string[], clientOpId?: string) => {
     const action = stateRef.current.isProcessing ? "soft_interrupt" : "message";
-    return runAction({ action, content, ...(images?.length ? { images } : {}) });
+    return runAction({ action, content, ...(images?.length ? { images } : {}), ...(attachmentIds?.length ? { attachment_ids: attachmentIds } : {}), ...(clientOpId ? { client_op_id: clientOpId } : {}) });
   }, [runAction]);
   const setModel = useCallback((model: string) => runAction({ action: "set_model", model }), [runAction]);
   const setReasoningEffort = useCallback((effort: string) => runAction({ action: "set_reasoning_effort", effort }), [runAction]);
