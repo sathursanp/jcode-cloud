@@ -273,6 +273,32 @@
 .brain-page :where(button, input, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .brain-page button:disabled { cursor: not-allowed; opacity: 0.55; }
 
+.brain-management-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.brain-management-toolbar .quiet-button,
+.brain-management-toolbar .pill-button { min-height: 36px; padding-inline: 12px; font-size: 12px; }
+.brain-management-notice { margin-block: 12px; overflow-wrap: anywhere; line-height: 1.6; }
+.brain-breadcrumbs { margin-block: 0 12px; color: var(--ink-muted); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+.brain-breadcrumbs button { padding: 2px 0; border: 0; background: transparent; color: var(--accent); cursor: pointer; font: inherit; }
+.brain-breadcrumbs button:hover { text-decoration: underline; }
+.brain-tree-list { list-style: none; margin: 0; padding: 0; }
+.brain-tree-node > .brain-tree-list { margin-left: 12px; padding-left: 8px; border-left: 1px solid var(--hairline); }
+.brain-tree-row { display: flex; align-items: center; gap: 4px; margin-block: 3px; }
+.brain-tree-row .brain-page-link { flex: 1; min-width: 0; }
+.brain-tree-expand,
+.brain-tree-delete { flex: 0 0 28px; min-height: 32px; padding: 0; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--ink-muted); cursor: pointer; }
+.brain-tree-expand:hover { background: var(--surface-2); color: var(--ink); }
+.brain-tree-delete:hover { border-color: var(--hairline); color: var(--danger); }
+.brain-folder-link strong { color: var(--ink); }
+.brain-create-form { display: grid; gap: 8px; margin-block: 12px; padding: 12px; border: 1px solid var(--hairline); border-radius: var(--radius-md); background: var(--surface-2); }
+.brain-create-form label { color: var(--ink); font-size: 12px; }
+.brain-create-form input { width: 100%; min-width: 0; min-height: 40px; padding: 8px; border: 1px solid var(--hairline); border-radius: var(--radius-sm); background: var(--surface-1); color: var(--ink); }
+.brain-create-form .brain-management-toolbar { margin-block: 0; }
+.brain-trash { display: grid; gap: 12px; }
+.brain-trash h3 { margin: 0; font-size: 18px; }
+.brain-trash-item { padding-block: 12px; border-top: 1px solid var(--hairline); }
+.brain-trash-item > strong { display: block; color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
+.brain-management-toolbar .brain-danger-button { color: var(--danger); }
+
 @media (max-width: 1100px) {
   .brain-layout { grid-template-columns: minmax(190px, 220px) minmax(0, 1fr); }
   .brain-layout__reveal:last-child { grid-column: 2; }
