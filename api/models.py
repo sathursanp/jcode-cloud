@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -12,6 +12,18 @@ MAX_TOTAL_IMAGE_BYTES = 12 * 1024 * 1024
 MAX_IMAGE_COUNT = 8
 MAX_IMAGE_BASE64_CHARS = ((MAX_IMAGE_BYTES + 2) // 3) * 4
 MAX_TOTAL_IMAGE_BASE64_CHARS = MAX_TOTAL_IMAGE_BYTES * 4 // 3 + MAX_IMAGE_COUNT * 4
+MAX_ATTACHMENT_COUNT = 10
+ATTACHMENT_ID_PATTERN = r"^attachment_[a-f0-9]{32}$"
+
+
+def image_mime_type(data: bytes) -> str | None:
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 
 class APIModel(BaseModel):
@@ -260,13 +272,7 @@ class SessionImageAttachment(APIModel):
     @model_validator(mode="after")
     def validate_mime_signature(self) -> SessionImageAttachment:
         decoded = base64.b64decode(self.data_base64)
-        if self.mime_type == "image/jpeg":
-            valid = decoded.startswith(b"\xff\xd8\xff")
-        elif self.mime_type == "image/png":
-            valid = decoded.startswith(b"\x89PNG\r\n\x1a\n")
-        else:
-            valid = len(decoded) >= 12 and decoded[:4] == b"RIFF" and decoded[8:12] == b"WEBP"
-        if not valid:
+        if image_mime_type(decoded) != self.mime_type:
             raise ValueError("image data does not match its supported MIME type")
         return self
 
@@ -281,6 +287,9 @@ class SessionActionRequest(APIModel):
         default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$"
     )
     images: list[SessionImageAttachment] = Field(default_factory=list, max_length=MAX_IMAGE_COUNT)
+    attachment_ids: list[Annotated[str, Field(pattern=ATTACHMENT_ID_PATTERN)]] = Field(
+        default_factory=list, max_length=MAX_ATTACHMENT_COUNT
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -304,8 +313,14 @@ class SessionActionRequest(APIModel):
     def validate_action_images(self) -> SessionActionRequest:
         if self.images and self.action not in {"message", "soft_interrupt"}:
             raise ValueError("images are only supported for message actions")
-        if self.action in {"message", "soft_interrupt"} and not self.content.strip() and not self.images:
-            raise ValueError("message content or at least one image is required")
+        if self.attachment_ids and self.action not in {"message", "soft_interrupt"}:
+            raise ValueError("attachment_ids are only supported for message actions")
+        if len(set(self.attachment_ids)) != len(self.attachment_ids):
+            raise ValueError("attachment_ids must be unique")
+        if len(self.attachment_ids) + len(self.images) > MAX_ATTACHMENT_COUNT:
+            raise ValueError("at most 10 total attachments may be sent")
+        if self.action in {"message", "soft_interrupt"} and not self.content.strip() and not self.images and not self.attachment_ids:
+            raise ValueError("message content or at least one attachment is required")
         total_bytes = sum(len(base64.b64decode(image.data_base64)) for image in self.images)
         if total_bytes > MAX_TOTAL_IMAGE_BYTES:
             raise ValueError("combined image data exceeds the 12 MiB limit")

@@ -1969,17 +1969,33 @@ def _perform_session_action_locked(session_id: str, action: dict) -> dict:
         (image["mime_type"], image["data_base64"])
         for image in action.get("images", [])
     ]
+    attachment_records = []
+    attachment_ids = action.get("attachment_ids", [])
+    if attachment_ids:
+        if kind not in {"message", "soft_interrupt"}:
+            return {"ok": False, "detail": "Attachments are only supported for message actions"}
+        # Lazy import avoids the attachments -> sessions module import cycle.
+        try:
+            from . import attachments
+        except ImportError:  # pragma: no cover - supports `cd api` local imports
+            import attachments
+        content, images, attachment_records = attachments.resolve_message(
+            session_id, content, attachment_ids, images
+        )
 
     if kind == "handoff":
         return _send_handoff(session_id, content, data)
     if kind == "message":
-        return _send_message_in_background(
+        result = _send_message_in_background(
             session_id,
             working_dir,
             content,
             bool(action.get("urgent")),
             images,
         )
+        if result.get("ok") is True and attachment_records:
+            attachments.mark_sent(session_id, attachment_records)
+        return result
 
     types = {
         "soft_interrupt": "soft_interrupt",
@@ -2008,9 +2024,11 @@ def _perform_session_action_locked(session_id: str, action: dict) -> dict:
         elif kind == "rename":
             request["title"] = content
         _gateway_action_request(client, request)
-        return {"ok": True, "delivery": "gateway"}
     except Exception as exc:
         return {"ok": False, "detail": str(exc)}
     finally:
         if client is not None:
             client.close()
+    if attachment_records:
+        attachments.mark_sent(session_id, attachment_records)
+    return {"ok": True, "delivery": "gateway"}

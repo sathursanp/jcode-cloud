@@ -7,10 +7,10 @@ import time
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 
 try:
-    from . import brain, gateway_token, graphs, sessions, tokens, usage
+    from . import attachments, brain, gateway_token, graphs, sessions, tokens, usage
     from .models import (
         CreateSessionRequest,
         CreateSessionResponse,
@@ -27,6 +27,7 @@ try:
         UsageResponse,
     )
 except ImportError:  # pragma: no cover - supports `cd api` local imports
+    import attachments
     import brain
     import gateway_token
     import graphs
@@ -211,18 +212,9 @@ def create_app() -> FastAPI:
             headers={"Cache-Control": "no-store"},
         )
 
-    @router.get("/graphs/{name}")
-    def get_graph(name: str):
-        path = graphs.graph_path(name)
-        if path is None:
-            return JSONResponse(status_code=404, content={"detail": f"Unknown graph: {name}"})
-        return FileResponse(
-            path,
-            media_type="application/json",
-            headers={"Cache-Control": graphs.CACHE_CONTROL},
-        )
-
+    router.include_router(attachments.router)
     router.include_router(brain.router)
+    router.include_router(graphs.router)
 
     app.include_router(router)
     return app
