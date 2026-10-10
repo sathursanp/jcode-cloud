@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { api, type SessionAttachment } from "@/lib/api";
+import { randomId } from "@/lib/random-id";
 import { attachmentLimitError, uploadPendingAttachments, type DraftAttachment } from "./attachments";
 
 export function useChatAttachments(sessionId: string | null) {
@@ -53,7 +54,7 @@ export function useChatAttachments(sessionId: string | null) {
     const queue = queues.current.get(sessionId) ?? [];
     const error = attachmentLimitError([...queue.map((item) => ({ size: item.uploaded?.size ?? item.file.size, type: item.uploaded?.mime_type ?? item.file.type })), ...files]);
     if (error) { setError(sessionId, error); return; }
-    queues.current.set(sessionId, [...queue, ...files.map((file): DraftAttachment => ({ localId: crypto.randomUUID(), file, state: "uploading" }))]);
+    queues.current.set(sessionId, [...queue, ...files.map((file): DraftAttachment => ({ localId: randomId(), file, state: "uploading" }))]);
     changed();
     await upload(sessionId);
   }, [sessionId, setError, upload]);

@@ -17,6 +17,7 @@ import {
   type TranscriptToolCall,
 } from "@/lib/api";
 import { connectGateway, type GatewayConnection, type GatewayEvent, type GatewayStatus } from "@/lib/gateway";
+import { randomId } from "@/lib/random-id";
 
 type ChatState = {
   detail: SessionDetailResponse | null;
@@ -440,7 +441,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
       detail: optimistic && current.detail ? { ...current.detail, messages: [...current.detail.messages, optimistic] } : current.detail,
     }));
     try {
-      const body = isMessage && !request.client_op_id ? { ...request, client_op_id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}` } : request;
+      const body = isMessage && !request.client_op_id ? { ...request, client_op_id: randomId() } : request;
       optimisticPendingRef.current += 1;
       const response = await api.sessionAction(sessionId, body);
       if (!response.ok) throw new Error(response.detail || "Session action failed.");

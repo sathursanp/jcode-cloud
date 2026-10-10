@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, type ModelOption, type SessionActionRequest, type SessionSummary, type SwarmWorkerSummary } from "@/lib/api";
+import { randomId } from "@/lib/random-id";
 import { GradientTile } from "@/components/shell/GradientTile";
 import { Panel } from "@/components/shell/Panel";
 import { PillButton } from "@/components/shell/PillButton";
@@ -344,7 +345,7 @@ export function ChatWorkspace() {
     try {
       const attachmentIds = readyAttachmentIds(attachments);
       const signature = JSON.stringify([sessionId, value, attachmentIds]);
-      if (sendAttemptRef.current?.signature !== signature) sendAttemptRef.current = { signature, id: crypto.randomUUID() };
+      if (sendAttemptRef.current?.signature !== signature) sendAttemptRef.current = { signature, id: randomId() };
       sendLockRef.current = true;
       setSendingSessionId(sessionId);
       const response = await chat.sendMessage(value, undefined, attachmentIds, sendAttemptRef.current.id);
