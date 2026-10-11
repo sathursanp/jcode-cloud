@@ -1,6 +1,15 @@
 import Foundation
 import JCodeKit
 
+private extension ConnectionPhase {
+    var isDisconnectedOrFailed: Bool {
+        switch self {
+        case .disconnected, .failed: true
+        case .connecting, .connected, .reconnecting: false
+        }
+    }
+}
+
 @MainActor
 extension AppModel {
     func hydrateSession(sessionID: String, summary: CloudSessionSummary? = nil) async {
@@ -45,6 +54,9 @@ extension AppModel {
 
     func bootstrapFromBackend() async {
         guard let originalServer = activeServer else { return }
+        if connection == nil, session.phase == .disconnected {
+            session = SessionReducer.reduce(session, .phase(.connecting))
+        }
         var server = originalServer
         var gatewayToken: CloudGatewayTokenResponse?
         do {
@@ -61,6 +73,14 @@ extension AppModel {
         }
 
         let savedID = parentSessionID.flatMap { $0.isEmpty ? nil : $0 }
+        // Connect the gateway before the dashboard loads, so the System tile
+        // does not read "Offline" while the cloud calls are in flight.
+        var earlyOpenedID: String?
+        let earlyID = savedID ?? gatewayToken?.sessionId.flatMap { $0.isEmpty ? nil : $0 }
+        if let earlyID, connection == nil || session.phase.isDisconnectedOrFailed {
+            open(server, sessionID: earlyID, workingDir: workingDirectory(for: earlyID))
+            earlyOpenedID = earlyID
+        }
         let savedValidationTask: Task<CloudSessionMessagesResponse?, Never>?
         if let savedID, let client = cloudClient {
             savedValidationTask = Task {
@@ -106,10 +126,18 @@ extension AppModel {
                 needsConnection = false
             }
             rememberSession(targetSessionID)
-            if needsConnection {
+            if let earlyOpenedID {
+                if targetSessionID != earlyOpenedID {
+                    open(server, sessionID: targetSessionID, workingDir: workingDir)
+                }
+            } else if needsConnection {
                 open(server, sessionID: targetSessionID, workingDir: workingDir)
             }
             await hydrateSession(sessionID: targetSessionID, summary: targetSummary)
+        }
+        // Never leave "Connecting" behind when nothing was opened.
+        if connection == nil, session.phase == .connecting {
+            session = SessionReducer.reduce(session, .phase(.disconnected))
         }
 
         await refreshModels()
