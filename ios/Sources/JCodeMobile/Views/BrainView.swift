@@ -30,61 +30,15 @@ struct BrainView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 16) {
             header
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Theme.textTertiary)
-                TextField("Search pages and notes", text: $query)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textPrimary)
-                    .tint(Theme.accent)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.textTertiary) }
-                        .accessibilityLabel("Clear search")
-                }
-            }
-            .padding(12)
-            .background(Theme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium))
-            .padding(.horizontal, 16)
+            searchField
             folderFilterBar
-            List {
-                if showingSearch {
-                    ForEach(Array(model.brainSearchResults.enumerated()), id: \.offset) { _, result in
-                        if !result.path.hasPrefix("__jcode_verification__/") {
-                            pageRow(path: result.path, title: result.path, detail: result.snippet, tags: [])
-                        }
-                    }
-                } else {
-                    ForEach(folderGroups.filter { selectedFolder == nil || $0.path == selectedFolder }) { folder in
-                        DisclosureGroup(isExpanded: folderExpansion(folder.path)) {
-                            ForEach(folder.pages) { page in
-                                pageRow(path: page.path, title: page.title, detail: page.path, tags: page.tags)
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "folder.fill").foregroundStyle(Theme.accent)
-                                Text(folder.path).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                                Spacer()
-                                Text("\(folder.pages.count)")
-                                    .font(Theme.mono(9, weight: .medium))
-                                    .foregroundStyle(Theme.textSecondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Theme.surfaceElevated)
-                                    .clipShape(Capsule())
-                            }
-                        }
-                        .listRowBackground(Theme.surface)
-                        .accessibilityIdentifier("brain_folder_section_\(folder.path)")
-                    }
-                }
+            ScrollView {
+                pageList
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
             }
-            .scrollContentBackground(.hidden)
-            .listStyle(.plain)
-            .background(Theme.background)
         }
         .background(Theme.background)
         .sheet(isPresented: $showDetail) { BrainDetailView(path: model.currentBrainPage?.path ?? "") }
@@ -104,6 +58,70 @@ struct BrainView: View {
         }
     }
 
+    private var header: some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 6) {
+                Eyebrow("Knowledge")
+                Text("Brain")
+                    .modifier(Theme.pageTitle)
+                    .foregroundStyle(Theme.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Versioned notes and project context")
+                    .font(Theme.sans(15))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            Spacer(minLength: 12)
+            Button { Task { await model.refreshBrainPages() } } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(Theme.icon(16, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 44, height: 44)
+                    .overlay { Circle().stroke(Theme.border, lineWidth: 1) }
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("Refresh Brain pages")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(Theme.icon(16))
+                .foregroundStyle(Theme.textTertiary)
+                .accessibilityHidden(true)
+            TextField("Search \(pages.count) pages", text: $query)
+                .font(Theme.sans(15))
+                .foregroundStyle(Theme.textPrimary)
+                .tint(Theme.accent)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.leading, 12)
+        .frame(height: 44)
+        .background(
+            Theme.surfaceElevated,
+            in: RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
+                .stroke(Theme.border, lineWidth: 1)
+        }
+        .padding(.horizontal, 16)
+    }
+
     private var folderFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -114,24 +132,58 @@ struct BrainView: View {
             }
             .padding(.horizontal, 16)
         }
-        .padding(.bottom, 8)
     }
 
     private func folderChip(_ title: String, count: Int, folder: String?) -> some View {
-        Button { selectedFolder = folder } label: {
-            Text("\(title) (\(count))")
-                .font(Theme.mono(9, weight: .medium))
-                .foregroundStyle(selectedFolder == folder ? Theme.accent : Theme.textSecondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(selectedFolder == folder ? Theme.mintTint : Theme.surface)
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(selectedFolder == folder ? Theme.accent.opacity(0.4) : Theme.border, lineWidth: 1))
+        let isSelected = selectedFolder == folder
+        return SelectableChip("\(title) \(count)", isSelected: isSelected) {
+            selectedFolder = folder
         }
-        .buttonStyle(.plain)
         .accessibilityLabel("\(title), \(count) pages")
         .accessibilityIdentifier("brain_folder_\(folder ?? "all")")
-        .accessibilityValue(selectedFolder == folder ? "Selected" : "")
+        .accessibilityValue(isSelected ? "Selected" : "")
+    }
+
+    @ViewBuilder
+    private var pageList: some View {
+        if showingSearch {
+            pageContainer {
+                ForEach(Array(model.brainSearchResults.enumerated()), id: \.offset) { _, result in
+                    if !result.path.hasPrefix("__jcode_verification__/") {
+                        pageRow(
+                            path: result.path,
+                            title: result.path,
+                            detail: result.snippet,
+                            tags: [],
+                            mtime: pages.first { $0.path == result.path }?.mtime
+                        )
+                    }
+                }
+            }
+        } else {
+            pageContainer {
+                ForEach(folderGroups.filter { selectedFolder == nil || $0.path == selectedFolder }) { folder in
+                    DisclosureGroup(isExpanded: folderExpansion(folder.path)) {
+                        ForEach(folder.pages) { page in
+                            pageRow(path: page.path, title: page.title, detail: page.path, tags: page.tags, mtime: page.mtime)
+                        }
+                    } label: {
+                        BrainFolderLabel(path: folder.path, count: folder.pages.count)
+                    }
+                    .accessibilityIdentifier("brain_folder_section_\(folder.path)")
+                }
+            }
+        }
+    }
+
+    /// One shared container for the index: surface, 1px border, `Radius.large`.
+    private func pageContainer<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous)
+        return VStack(spacing: 0, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.surface, in: shape)
+            .clipShape(shape)
+            .overlay { shape.stroke(Theme.border, lineWidth: 1) }
     }
 
     private func folderExpansion(_ folder: String) -> Binding<Bool> {
@@ -144,35 +196,8 @@ struct BrainView: View {
         )
     }
 
-    private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("KNOWLEDGE")
-                    .font(.caption.weight(.semibold))
-                    .tracking(0.9)
-                    .foregroundStyle(Theme.accent)
-                Text("Brain")
-                    .font(.largeTitle.weight(.medium))
-                    .foregroundStyle(Theme.textPrimary)
-                Text("Versioned notes and project context").font(.subheadline).foregroundStyle(Theme.textSecondary)
-            }
-            Spacer()
-            Button { Task { await model.refreshBrainPages() } } label: {
-                Image(systemName: "arrow.clockwise")
-                    .foregroundStyle(Theme.accent)
-                    .frame(width: 44, height: 44)
-                    .background(Theme.surface)
-                    .clipShape(Circle())
-            }
-            .accessibilityLabel("Refresh Brain pages")
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
-    }
-
-    private func pageRow(path: String, title: String, detail: String, tags: [String]) -> some View {
-        BrainPageRow(title: title, detail: detail, tags: tags) {
+    private func pageRow(path: String, title: String, detail: String, tags: [String], mtime: Int?) -> some View {
+        BrainPageRow(title: title, detail: detail, tags: tags, mtime: mtime) {
             Task {
                 await model.openBrainPage(path: path)
                 showDetail = model.currentBrainPage != nil
