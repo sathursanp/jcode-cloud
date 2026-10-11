@@ -570,10 +570,13 @@ public struct CloudModelOption: Codable, Equatable, Sendable, Identifiable {
     public var label: String
     public var available: Bool
     public var contextWindow: Int?
+    /// "configured" or "default" (a fallback estimate). Nil when the server omits it.
+    public var contextWindowSource: String?
 
     private enum CodingKeys: String, CodingKey {
         case id, model, provider, providerLabel = "provider_label", label, available
         case contextWindow = "context_window"
+        case contextWindowSource = "context_window_source"
     }
 
     public init(from decoder: Decoder) throws {
@@ -585,6 +588,7 @@ public struct CloudModelOption: Codable, Equatable, Sendable, Identifiable {
         label = c.value(String.self, forKey: .label, default: "")
         available = c.value(Bool.self, forKey: .available, default: true)
         contextWindow = c.integerOrNil(forKey: .contextWindow)
+        contextWindowSource = c.optional(String.self, forKey: .contextWindowSource)
     }
 }
 

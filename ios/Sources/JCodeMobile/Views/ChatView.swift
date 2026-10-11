@@ -8,6 +8,7 @@ struct ChatView: View {
     @State private var showSettings = false
     @State private var showModelPicker = false
     @State private var showSwarm = false
+    @State private var showUsage = false
     @State private var sendCount = 0
     @State private var keyboardFrameMinY: CGFloat?
     @State private var keyboardDuration = 0.25
@@ -33,15 +34,13 @@ struct ChatView: View {
                 title: workerTitle ?? model.session.sessionTitle ?? "Jcode Cloud",
                 swarmAlive: model.swarmWorkers.filter(\.alive).count,
                 swarmEmpty: model.swarmWorkers.isEmpty,
-                phase: model.session.phase,
-                isProcessing: isProcessing,
-                serverPhase: model.session.serverPhase,
-                turnStartedAt: model.session.turnStartedAt,
+                contextUsage: ContextUsage.current(model),
                 onBack: goBack,
                 onNavigate: { model.selectedTab = $0 },
                 onModel: { showModelPicker = true },
                 onSwarm: { showSwarm = true },
-                onSettings: { showSettings = true }
+                onSettings: { showSettings = true },
+                onUsage: { showUsage = true }
             )
             if let worker = model.inspectingWorker {
                 HStack(spacing: 6) {
@@ -115,6 +114,11 @@ struct ChatView: View {
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showModelPicker) { ModelEffortPickerSheet().presentationDetents([.medium, .large]) }
         .sheet(isPresented: $showSwarm) { SwarmInspectorSheet().presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $showUsage) {
+            SessionUsageSheet()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .sensoryFeedback(.impact(weight: .light), trigger: sendCount)
         .sensoryFeedback(.error, trigger: model.session.errorBanner) { $1 != nil }
     }

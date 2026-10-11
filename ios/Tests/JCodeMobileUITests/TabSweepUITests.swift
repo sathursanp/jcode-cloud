@@ -96,7 +96,9 @@ final class TabSweepUITests: XCTestCase {
         let backToDashboard = app.buttons["chat_back_dashboard"]
         XCTAssertTrue(backToDashboard.waitForExistence(timeout: 10), "Chat navigation must remain reachable")
         XCTAssertFalse(app.buttons["tab_Chat"].exists, "The floating tab bar is hidden in Chat")
-        XCTAssertEqual(connectionStatus.value as? String, "live")
+        let usageRing = app.buttons["chat_usage_ring"]
+        XCTAssertTrue(usageRing.waitForExistence(timeout: 10), "Chat header should show the context ring")
+        XCTAssertTrue(usageRing.isHittable, "The context ring should be tappable in Chat")
         capture("chat_restored_session", app)
 
         let composer = app.textFields["Message"]
@@ -112,7 +114,7 @@ final class TabSweepUITests: XCTestCase {
             keyboard.frame.minY,
             "Composer should sit above the software keyboard"
         )
-        XCTAssertEqual(connectionStatus.value as? String, "live")
+        XCTAssertTrue(usageRing.exists, "The context ring should remain in Chat with the keyboard open")
         capture("chat_keyboard_composer", app)
         backToDashboard.tap()
         XCTAssertTrue(dashboardTab.waitForExistence(timeout: 5))

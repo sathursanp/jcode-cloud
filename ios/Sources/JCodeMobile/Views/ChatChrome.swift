@@ -2,21 +2,20 @@ import JCodeKit
 import SwiftUI
 import UIKit
 
-/// Chat header: back chevron, eyebrow over the session title (taps open the model picker),
-/// swarm count, connection pill, and the settings overflow. Style only; actions come from `ChatView`.
+/// Chat header: back chevron (context menu: Dashboard, Brain, Graphs, Settings), eyebrow over the
+/// session title (taps open the model picker), swarm count, and the context ring at the far right.
+/// Style only; actions come from `ChatView`.
 struct ChatHeader: View {
     let title: String
     let swarmAlive: Int
     let swarmEmpty: Bool
-    let phase: ConnectionPhase
-    let isProcessing: Bool
-    let serverPhase: String?
-    let turnStartedAt: Date?
+    let contextUsage: ContextUsage?
     let onBack: () -> Void
     let onNavigate: (AppTab) -> Void
     let onModel: () -> Void
     let onSwarm: () -> Void
     let onSettings: () -> Void
+    let onUsage: () -> Void
     @Environment(\.compactEdgePads) private var edgePads
 
     var body: some View {
@@ -36,6 +35,7 @@ struct ChatHeader: View {
                 Button("Dashboard", systemImage: AppTab.dashboard.symbol) { onNavigate(.dashboard) }
                 Button("Brain", systemImage: AppTab.brain.symbol) { onNavigate(.brain) }
                 Button("Graphs", systemImage: AppTab.graphs.symbol) { onNavigate(.graphs) }
+                Button("Settings", systemImage: "gearshape", action: onSettings)
             }
             Button(action: onModel) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -64,21 +64,7 @@ struct ChatHeader: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Swarm workers and todos")
-            StatusPill(
-                phase: phase,
-                isProcessing: isProcessing,
-                serverPhase: serverPhase,
-                turnStartedAt: turnStartedAt
-            )
-            Button(action: onSettings) {
-                Image(systemName: "ellipsis")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Settings")
+            ContextRing(usage: contextUsage, action: onUsage)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)

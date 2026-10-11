@@ -2,7 +2,6 @@ import SwiftUI
 
 struct Composer: View {
     @Environment(\.compactEdgePads) private var edgePads
-    @Environment(AppModel.self) private var model
     @FocusState private var isFocused: Bool
     @Binding var draft: String
     let isProcessing: Bool
@@ -50,7 +49,7 @@ struct Composer: View {
         }
     }
 
-    /// Model·effort chip (opens the picker) and token in/out readouts.
+    /// Model·effort chip (opens the picker). Token totals live in the Usage sheet.
     private var chipRow: some View {
         HStack(spacing: 6) {
             Button(action: onModelTap) {
@@ -67,11 +66,6 @@ struct Composer: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("Opens model and reasoning effort options")
-            HStack(spacing: 6) {
-                tokenChip("\(compact(modelTokenInput)) in")
-                tokenChip("\(compact(modelTokenOutput)) out")
-            }
-            .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
             if draft.hasPrefix("/") {
                 Text("SLASH COMMANDS")
@@ -80,15 +74,6 @@ struct Composer: View {
                     .foregroundStyle(Theme.accent)
             }
         }
-    }
-
-    private func tokenChip(_ text: String) -> some View {
-        Text(text)
-            .font(Theme.mono(11))
-            .foregroundStyle(Theme.textSecondary)
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .overlay { Capsule().stroke(Theme.border, lineWidth: 1) }
     }
 
     private var messageField: some View {
@@ -128,13 +113,5 @@ struct Composer: View {
 
     private var canSend: Bool {
         isConnected && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-    private var modelTokenInput: UInt64 { model.session.tokenInput }
-    private var modelTokenOutput: UInt64 { model.session.tokenOutput }
-
-    private func compact(_ count: UInt64) -> String {
-        if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }
-        if count >= 1_000 { return String(format: "%.1fK", Double(count) / 1_000) }
-        return String(count)
     }
 }
