@@ -1,30 +1,18 @@
 import JCodeKit
 import SwiftUI
 
+/// Connection pill: capsule, 1px `border`, live dot + 11pt label. Keeps the `connection_status` identifier.
 struct StatusPill: View {
     let phase: ConnectionPhase
     var isProcessing = false
     var serverPhase: String? = nil
     var turnStartedAt: Date? = nil
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse = false
 
     var body: some View {
         HStack(spacing: 6) {
-            ZStack {
-                if isLive && !reduceMotion {
-                    Circle().fill(color.opacity(0.35))
-                        .frame(width: 14, height: 14)
-                        .scaleEffect(pulse ? 1.35 : 0.8)
-                        .opacity(pulse ? 0 : 1)
-                        .animation(.easeOut(duration: 1.6).repeatForever(autoreverses: false), value: pulse)
-                }
-                Circle().fill(color).frame(width: 7, height: 7)
-            }
-            .frame(width: 14, height: 14)
-            .accessibilityHidden(true)
+            indicator
             Text(label)
-                .font(Theme.mono(11, weight: .medium))
+                .font(Theme.sans(11))
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
             if isProcessing, let turnStartedAt {
@@ -36,17 +24,22 @@ struct StatusPill: View {
                 }
             }
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 12)
-        .padding(.vertical, 6)
-        .background(Theme.surface)
-        .clipShape(Capsule())
-        .overlay { Capsule().stroke(isLive ? color.opacity(0.35) : Theme.border, lineWidth: 1) }
-        .onAppear { pulse = true }
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .overlay { Capsule().stroke(Theme.border, lineWidth: 1) }
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("connection_status")
         .accessibilityLabel("Connection")
         .accessibilityValue(label)
+    }
+
+    @ViewBuilder
+    private var indicator: some View {
+        if isLive {
+            LiveDot(active: true)
+        } else {
+            Circle().fill(color).frame(width: 8, height: 8)
+        }
     }
 
     private var isLive: Bool { if case .connected = phase { true } else { false } }

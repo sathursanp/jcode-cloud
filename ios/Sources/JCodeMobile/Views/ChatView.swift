@@ -29,7 +29,20 @@ struct ChatView: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
-            header
+            ChatHeader(
+                title: workerTitle ?? model.session.sessionTitle ?? "Jcode Cloud",
+                swarmAlive: model.swarmWorkers.filter(\.alive).count,
+                swarmEmpty: model.swarmWorkers.isEmpty,
+                phase: model.session.phase,
+                isProcessing: isProcessing,
+                serverPhase: model.session.serverPhase,
+                turnStartedAt: model.session.turnStartedAt,
+                onBack: goBack,
+                onNavigate: { model.selectedTab = $0 },
+                onModel: { showModelPicker = true },
+                onSwarm: { showSwarm = true },
+                onSettings: { showSettings = true }
+            )
             if let worker = model.inspectingWorker {
                 HStack(spacing: 6) {
                     Text("Viewing worker \(worker.label.isEmpty ? worker.shortName : worker.label)")
@@ -43,7 +56,7 @@ struct ChatView: View {
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
-                .background(Theme.mintTint)
+                .background(Theme.accentTint)
             }
             if model.inspectingWorker == nil, showConnectionBanner {
                 ConnectionBanner(phase: model.session.phase) { model.retryConnection() }
@@ -73,6 +86,8 @@ struct ChatView: View {
                 draft: $model.draft,
                 isProcessing: isProcessing,
                 isConnected: model.isConnected,
+                modelLabel: modelChipLabel,
+                onModelTap: { showModelPicker = true },
                 onSend: { sendCount += 1; model.sendDraft() },
                 onInterrupt: model.interrupt
             )
@@ -130,92 +145,17 @@ struct ChatView: View {
         keyboardOverlap = 0
     }
 
-    private var header: some View {
-        HStack(spacing: 8) {
-            Button {
-                model.selectedTab = .dashboard
-                UIApplication.shared.sendAction(
-                    #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
-                )
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .frame(width: 36, height: 36)
-                    .background(Theme.surface)
-                    .clipShape(Circle())
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("chat_back_dashboard")
-            .accessibilityLabel("Dashboard")
-            .contextMenu {
-                Button("Dashboard", systemImage: AppTab.dashboard.symbol) { model.selectedTab = .dashboard }
-                Button("Brain", systemImage: AppTab.brain.symbol) { model.selectedTab = .brain }
-                Button("Graphs", systemImage: AppTab.graphs.symbol) { model.selectedTab = .graphs }
-            }
-            Button { showModelPicker = true } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(workerTitle ?? model.session.sessionTitle ?? "Jcode Cloud")
-                        .font(Theme.sans(16, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(shortModelName(model.session.modelName ?? model.modelCatalog?.selectedModel ?? "Choose model"))
-                        .font(Theme.mono(10))
-                        .foregroundStyle(Theme.textTertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Opens model and reasoning effort options")
-            Spacer(minLength: 2)
-            Button { showSwarm = true } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "point.3.connected.trianglepath.dotted")
-                    Text("\(model.swarmWorkers.filter(\.alive).count)")
-                        .font(Theme.mono(11, weight: .semibold))
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(model.swarmWorkers.isEmpty ? Theme.textTertiary : Theme.accent)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Swarm workers and todos")
-            StatusPill(
-                phase: model.session.phase,
-                isProcessing: isProcessing,
-                serverPhase: model.session.serverPhase,
-                turnStartedAt: model.session.turnStartedAt
-            )
-            Button { showSettings = true } label: {
-                Image(systemName: "ellipsis")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 36, height: 36)
-                    .background(Theme.surface)
-                    .clipShape(Circle())
-                    .overlay { Circle().stroke(Theme.border, lineWidth: 1) }
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Settings")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .padding(.top, edgePads.top)
-        .background(alignment: .bottom) {
-            ZStack(alignment: .bottom) { Theme.background; Theme.chrome; Hairline() }
-                .ignoresSafeArea(edges: .top)
-        }
+    private var modelChipLabel: String {
+        let name = chatShortModelName(model.session.modelName ?? model.modelCatalog?.selectedModel ?? "Choose model")
+        guard let effort = model.session.reasoningEffort, !effort.isEmpty else { return name }
+        return "\(name) · \(effort)"
     }
 
-    private func shortModelName(_ name: String) -> String {
-        guard let separator = name.firstIndex(of: ":"), separator != name.startIndex else { return name }
-        return String(name[name.index(after: separator)...])
+    private func goBack() {
+        model.selectedTab = .dashboard
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+        )
     }
 
     private var workerTitle: String? {

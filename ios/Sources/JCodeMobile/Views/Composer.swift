@@ -2,10 +2,13 @@ import SwiftUI
 
 struct Composer: View {
     @Environment(\.compactEdgePads) private var edgePads
+    @Environment(AppModel.self) private var model
     @FocusState private var isFocused: Bool
     @Binding var draft: String
     let isProcessing: Bool
     let isConnected: Bool
+    let modelLabel: String
+    let onModelTap: () -> Void
     let onSend: () -> Void
     let onInterrupt: () -> Void
 
@@ -13,7 +16,7 @@ struct Composer: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            tokenReadout
+            chipRow
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(commands, id: \.self) { command in
@@ -21,36 +24,55 @@ struct Composer: View {
                             draft = command
                             isFocused = true
                         }
-                        .font(Theme.mono(10, weight: .medium))
+                        .font(Theme.mono(11))
                         .foregroundStyle(Theme.textSecondary)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Theme.surfaceElevated)
-                        .clipShape(Capsule())
+                        .frame(height: 28)
+                        .overlay { Capsule().stroke(Theme.border, lineWidth: 1) }
                         .buttonStyle(.plain)
                         .accessibilityHint("Adds \(command) to the message")
                     }
                 }
             }
             .frame(height: 30)
-            messageRow
+            messageField
+            actionRow
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, edgePads.bottom)
         .background(alignment: .top) {
-            ZStack(alignment: .top) { Theme.background; Hairline() }
-                .ignoresSafeArea(edges: .bottom)
+            ZStack(alignment: .top) {
+                Theme.background
+                Rectangle().fill(Theme.borderSoft).frame(height: 1)
+            }
+            .ignoresSafeArea(edges: .bottom)
         }
     }
 
-    private var tokenReadout: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "number")
-            Text("\(compact(modelTokenInput)) in")
-            Text("·").foregroundStyle(Theme.textTertiary)
-            Text("\(compact(modelTokenOutput)) out")
-            Spacer()
+    /// Model·effort chip (opens the picker) and token in/out readouts.
+    private var chipRow: some View {
+        HStack(spacing: 6) {
+            Button(action: onModelTap) {
+                Text(modelLabel)
+                    .font(Theme.sans(11))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .overlay { Capsule().stroke(Theme.border, lineWidth: 1) }
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens model and reasoning effort options")
+            HStack(spacing: 6) {
+                tokenChip("\(compact(modelTokenInput)) in")
+                tokenChip("\(compact(modelTokenOutput)) out")
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
             if draft.hasPrefix("/") {
                 Text("SLASH COMMANDS")
                     .font(Theme.mono(9, weight: .semibold))
@@ -58,52 +80,47 @@ struct Composer: View {
                     .foregroundStyle(Theme.accent)
             }
         }
-        .font(Theme.mono(10))
-        .foregroundStyle(Theme.textTertiary)
-        .accessibilityElement(children: .combine)
     }
 
-    private var messageRow: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField(isProcessing ? "Queue a message..." : "Message", text: $draft, axis: .vertical)
-                .lineLimit(1...6)
-                .font(.body)
-                .foregroundStyle(Theme.textPrimary)
-                .tint(Theme.accent)
-                .focused($isFocused)
-                .accessibilityIdentifier("composer_field")
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(Theme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous)
-                        .stroke(isFocused ? Theme.accent.opacity(0.45) : Theme.border, lineWidth: 1)
-                }
+    private func tokenChip(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.mono(11))
+            .foregroundStyle(Theme.textSecondary)
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .overlay { Capsule().stroke(Theme.border, lineWidth: 1) }
+    }
+
+    private var messageField: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
+        return TextField(isProcessing ? "Queue a message..." : "Message", text: $draft, axis: .vertical)
+            .lineLimit(1...6)
+            .font(.subheadline)
+            .foregroundStyle(Theme.textPrimary)
+            .tint(Theme.accent)
+            .focused($isFocused)
+            .accessibilityIdentifier("composer_field")
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Theme.surfaceElevated, in: shape)
+            .overlay {
+                shape.stroke(isFocused ? Theme.accent : Theme.border, lineWidth: isFocused ? 2 : 1)
+            }
+    }
+
+    /// Stop (quiet) while a turn runs, then the white pill send. Both sit right-aligned under the field.
+    private var actionRow: some View {
+        HStack(spacing: 10) {
+            Spacer(minLength: 0)
             if isProcessing {
-                Button(action: onInterrupt) {
-                    Image(systemName: "stop.fill")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 40, height: 40)
-                        .background(Theme.surface)
-                        .clipShape(Circle())
-                        .overlay { Circle().stroke(Theme.border, lineWidth: 1) }
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("Stop")
+                Button("Stop", action: onInterrupt)
+                    .buttonStyle(.quiet)
+                    .accessibilityLabel("Stop")
             }
             Button(action: onSend) {
-                Image(systemName: isProcessing ? "arrow.up.to.line" : "arrow.up")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(canSend ? Theme.background : Theme.textTertiary)
-                    .frame(width: 40, height: 40)
-                    .background(canSend ? Theme.textPrimary : Theme.surfaceElevated)
-                    .clipShape(Circle())
-                    .frame(width: 44, height: 44)
+                Text(isProcessing ? "Interrupt + send ↗" : "Send")
             }
-            .buttonStyle(PressableButtonStyle())
+            .buttonStyle(.pill)
             .disabled(!canSend)
             .accessibilityLabel(isProcessing ? "Queue message" : "Send message")
         }
@@ -120,6 +137,4 @@ struct Composer: View {
         if count >= 1_000 { return String(format: "%.1fK", Double(count) / 1_000) }
         return String(count)
     }
-
-    @Environment(AppModel.self) private var model
 }

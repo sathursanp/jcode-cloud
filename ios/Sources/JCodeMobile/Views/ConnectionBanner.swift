@@ -16,7 +16,7 @@ struct ConnectionBanner: View {
             message: label,
             lineLimit: 2
         ) {
-            InlineActionButton(title: "Retry", tint: Theme.mint, action: onRetry)
+            InlineActionButton(title: "Retry", tint: Theme.accent, action: onRetry)
                 .accessibilityLabel("Retry connection")
                 .accessibilityHint("Reconnects to the server now")
         }
@@ -44,7 +44,7 @@ struct QueuedInterruptChip: View {
     var body: some View {
         BannerStrip(
             icon: "clock",
-            tint: Theme.mint,
+            tint: Theme.accent,
             message: count == 1 ? "1 message queued" : "\(count) messages queued",
             lineLimit: 1
         ) {
