@@ -18,9 +18,9 @@ struct MarkdownText: View {
                 switch segment {
                 case .prose(let prose):
                     Text(attributed(prose))
-                        .font(.body)
+                        .font(.subheadline)
                         .foregroundStyle(Theme.textPrimary)
-                        .tint(Theme.mint)
+                        .tint(Theme.accent)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 case .code(let code, let language):
@@ -92,14 +92,23 @@ struct MarkdownText: View {
     }
 
     private func attributed(_ string: String) -> AttributedString {
-        (try? AttributedString(
+        var result = (try? AttributedString(
             markdown: string,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         )) ?? AttributedString(string)
+        let codeRanges = result.runs.compactMap { run in
+            run.inlinePresentationIntent?.contains(.code) == true ? run.range : nil
+        }
+        for range in codeRanges {
+            result[range].font = Theme.mono(13)
+            result[range].backgroundColor = Theme.surfaceElevated
+        }
+        return result
     }
 }
 
-/// Fenced code block: language chip, copy action, horizontal scroll.
+/// Fenced code block: surfaceElevated card, 1px border, `Radius.medium`. Head row is 34pt with a
+/// lowercase language label and a Copy action; body is mono 12 and scrolls horizontally.
 private struct CodeBlock: View {
     let code: String
     let language: String?
@@ -108,36 +117,36 @@ private struct CodeBlock: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text((language?.isEmpty == false ? language! : "code").lowercased())
-                    .font(Theme.mono(10, weight: .medium))
-                    .foregroundStyle(Theme.textTertiary)
+                    .font(Theme.sans(10, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
                 Spacer(minLength: 0)
                 Button {
                     UIPasteboard.general.string = code
                 } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.caption2.weight(.semibold))
+                    Text("copy")
+                        .font(Theme.sans(10, weight: .medium))
                         .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 32, height: 28)
+                        .frame(width: 44, height: 34)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableButtonStyle(scale: 0.9))
                 .accessibilityLabel("Copy code")
             }
             .padding(.leading, 12)
-            .padding(.trailing, 4)
-            .padding(.vertical, 2)
-            .background(Theme.surfaceElevated)
+            .padding(.trailing, 0)
+            .frame(minHeight: 34)
             Hairline()
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
                     .font(Theme.mono(12))
-                    .foregroundStyle(Theme.textPrimary.opacity(0.85))
-                    .padding(12)
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.vertical, 12)
+                    .padding(.horizontal, 13)
                     .textSelection(.enabled)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.surface)
+        .background(Theme.surfaceElevated)
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
@@ -163,7 +172,7 @@ struct PlanCardView: View {
                     .foregroundStyle(Theme.accent)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Theme.mintTint)
+                    .background(Theme.accentTint)
                     .clipShape(Capsule())
                 Spacer()
                 Button {
@@ -177,7 +186,7 @@ struct PlanCardView: View {
                 .accessibilityHint("Copies the full plan to the clipboard")
             }
             Text((try? AttributedString(markdown: content)) ?? AttributedString(content))
-                .font(.body)
+                .font(.subheadline)
                 .foregroundStyle(Theme.textPrimary)
                 .tint(Theme.accent)
                 .fixedSize(horizontal: false, vertical: true)
