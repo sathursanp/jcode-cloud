@@ -17,6 +17,10 @@ export interface ProviderWindow {
   percent_used: number;
   percent_left: number;
   resets_at: Timestamp;
+  /** Optional quota group, e.g. "Gemini Models". Windows sharing a group render together. */
+  group?: string | null;
+  /** Optional window kind: "weekly" | "5h". */
+  window?: string | null;
 }
 
 export interface ProviderUsage {
