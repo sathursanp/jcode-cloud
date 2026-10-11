@@ -6,35 +6,74 @@ struct TokenPanel: View {
     @State private var selectedDay: String?
 
     private var points: [CloudTokenSeriesPoint] { Array(response?.series.suffix(7) ?? []) }
+    private var todayPoint: CloudTokenSeriesPoint? { points.last }
     private var selectedPoint: CloudTokenSeriesPoint? {
         points.first { $0.day == (selectedDay ?? points.last?.day) }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PanelHeading(title: "Token telemetry", detail: "Last 7 days")
-            if let totals = response?.totals {
-                HStack(spacing: 10) {
-                    MetricTile(title: "INPUT + OUTPUT", value: compact(totals.inputPlusOutput))
-                    MetricTile(title: "CACHE HIT", value: String(format: "%.1f%%", totals.cacheHitPercent))
+        PanelCard {
+            VStack(alignment: .leading, spacing: 14) {
+                DashboardSectionHeading(title: "Token flow") {
+                    Eyebrow("Last 7 days")
                 }
-                TokenBars(points: points, selectedDay: selectedDay ?? points.last?.day) {
-                    selectedDay = $0
+                if let totals = response?.totals {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(compact(totals.inputPlusOutput))
+                            .modifier(Theme.tileTitle)
+                            .foregroundStyle(Theme.textPrimary)
+                            .monospacedDigit()
+                        Text("input + output")
+                            .font(Theme.sans(13))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    TokenBars(points: points, selectedDay: selectedDay ?? points.last?.day) {
+                        selectedDay = $0
+                    }
+                    if let today = todayPoint {
+                        todayReadout(today)
+                    }
+                    if let selectedPoint { DailyTokenDetailCard(point: selectedPoint) }
+                } else {
+                    EmptyPanel(message: "Token telemetry is not available yet.")
                 }
-                if let selectedPoint { DailyTokenDetailCard(point: selectedPoint) }
-            } else {
-                EmptyPanel(message: "Token telemetry is not available yet.")
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(16)
-        .background(Theme.surfaceElevated.opacity(0.55))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large))
         .onAppear { selectedDay = selectedDay ?? points.last?.day }
         .onChange(of: points.map(\.day)) {
             if !points.contains(where: { $0.day == selectedDay }) {
                 selectedDay = points.last?.day
             }
         }
+    }
+
+    /// Today / Output / Cache hit readout. Token figures are input + output; cache_read is never added.
+    private func todayReadout(_ today: CloudTokenSeriesPoint) -> some View {
+        NestedCard {
+            HStack(alignment: .top, spacing: 8) {
+                readoutMetric("TODAY", compact(today.inputPlusOutput))
+                readoutMetric("OUTPUT", compact(today.output))
+                readoutMetric("CACHE HIT", String(format: "%.0f%%", today.cacheHitPercent))
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func readoutMetric(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(Theme.sans(10, weight: .medium))
+                .tracking(0.9)
+                .foregroundStyle(Theme.textSecondary)
+            Text(value)
+                .font(Theme.mono(13))
+                .foregroundStyle(Theme.textPrimary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func compact<T: BinaryInteger>(_ value: T) -> String {
@@ -55,35 +94,49 @@ struct TokenBars: View {
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
             ForEach(points) { point in
+                let isSelected = point.day == selectedDay
                 Button { onSelectDay(point.day) } label: {
                     VStack(spacing: 6) {
                         GeometryReader { proxy in
                             VStack {
                                 Spacer(minLength: 0)
-                                RoundedRectangle(cornerRadius: Theme.Radius.small)
-                                    .fill(AnyShapeStyle(point.day == selectedDay ? Theme.accent : Theme.graphBlue))
+                                RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
+                                    .fill(isSelected ? Theme.accent : Theme.border)
                                     .frame(height: max(4, proxy.size.height * Double(point.inputPlusOutput) / maximum))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: Theme.Radius.small)
-                                            .stroke(point.day == selectedDay ? Theme.accent : .clear, lineWidth: 2)
-                                    }
                             }
                         }
-                        .frame(height: 76)
-                        Text(String(point.day.suffix(2)))
-                            .font(Theme.mono(9))
-                            .foregroundStyle(point.day == selectedDay ? Theme.accent : Theme.textTertiary)
+                        .frame(height: 112)
+                        Text(weekdayInitial(point.day))
+                            .font(Theme.sans(11))
+                            .foregroundStyle(isSelected ? Theme.textPrimary : Theme.textTertiary)
                     }
-                    .padding(4)
-                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.small))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .accessibilityIdentifier("token_day_\(point.day)")
                 .accessibilityLabel("\(point.day), \(point.inputPlusOutput) tokens")
                 .accessibilityHint("Shows detailed token usage for \(point.day)")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
+        .frame(height: 140, alignment: .bottom)
         .padding(.top, 4)
+    }
+
+    /// Narrow weekday letter (M, T, W...) for a `yyyy-MM-dd` day key. Falls back to the day-of-month.
+    private func weekdayInitial(_ day: String) -> String {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = TimeZone(identifier: "UTC")
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: day) else { return String(day.suffix(2)) }
+        let weekday = DateFormatter()
+        weekday.locale = Locale(identifier: "en_US_POSIX")
+        weekday.timeZone = TimeZone(identifier: "UTC")
+        weekday.dateFormat = "EEEEE"
+        return weekday.string(from: date)
     }
 }

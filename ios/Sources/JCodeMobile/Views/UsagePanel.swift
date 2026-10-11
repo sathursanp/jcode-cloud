@@ -5,22 +5,22 @@ struct UsagePanel: View {
     let response: CloudUsageResponse?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PanelHeading(title: "Provider usage", detail: "Remaining quota")
-            if let providers = response?.providers, !providers.isEmpty {
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(spacing: 10) {
-                        ForEach(providers) { provider in UsageProviderCard(provider: provider) }
-                    }
+        PanelCard {
+            VStack(alignment: .leading, spacing: 14) {
+                DashboardSectionHeading(title: "Usage") {
+                    Eyebrow("REMAINING QUOTA")
                 }
-                .frame(maxHeight: 240)
-            } else {
-                EmptyPanel(message: "Usage data is not available yet.")
+                if let providers = response?.providers, !providers.isEmpty {
+                    ForEach(providers) { provider in
+                        UsageProviderCard(provider: provider)
+                    }
+                } else {
+                    EmptyPanel(message: "Usage data is not available yet.")
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(16)
-        .background(Theme.surfaceElevated.opacity(0.55))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large))
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -34,62 +34,94 @@ private struct UsageProviderCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(provider.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                    if !provider.providerName.isEmpty {
-                        Text(provider.providerName).font(Theme.mono(9)).foregroundStyle(Theme.textTertiary)
+        NestedCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(provider.name)
+                        .modifier(Theme.cardTitle)
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer(minLength: 8)
+                    if let plan = planBadge {
+                        Text(plan)
+                            .font(Theme.sans(11))
+                            .foregroundStyle(Theme.textSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .overlay { Capsule().stroke(Theme.border, lineWidth: 1) }
                     }
                 }
-                Spacer()
-                Text(provider.kind.uppercased()).font(Theme.mono(9)).foregroundStyle(Theme.textTertiary)
-            }
-            ForEach(Array(provider.windows.enumerated()), id: \.offset) { _, window in
-                let remaining = window.remainingPercent
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(window.label).font(.caption).foregroundStyle(Theme.textSecondary)
-                            Spacer()
-                            Text("\(Int(remaining.rounded()))% remaining")
-                                .font(Theme.mono(11, weight: .semibold))
-                                .foregroundStyle(quotaTint(remaining))
+                ForEach(Array(provider.windows.enumerated()), id: \.offset) { _, window in
+                    windowRow(window)
+                }
+                if provider.windows.isEmpty {
+                    if extraRows.isEmpty {
+                        Text("No usage details available.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.textTertiary)
+                    } else {
+                        ForEach(Array(extraRows.enumerated()), id: \.offset) { _, row in
+                            HStack {
+                                Text(row.first ?? "").foregroundStyle(Theme.textSecondary)
+                                Spacer()
+                                Text(row.dropFirst().joined(separator: " "))
+                                    .foregroundStyle(Theme.textPrimary)
+                                    .monospacedDigit()
+                            }
+                            .font(Theme.sans(13))
                         }
-                        ProgressView(value: min(max(remaining / 100, 0), 1))
-                            .tint(quotaTint(remaining))
-                    }
-                    if let reset = window.resetIn, !reset.isEmpty {
-                        Text(reset).font(Theme.mono(9)).foregroundStyle(Theme.textTertiary)
                     }
                 }
-            }
-            if provider.windows.isEmpty {
-                if extraRows.isEmpty {
-                    Text("No usage details available.").font(.caption).foregroundStyle(Theme.textTertiary)
-                } else {
-                    ForEach(Array(extraRows.enumerated()), id: \.offset) { _, row in
-                        HStack {
-                            Text(row.first ?? "").foregroundStyle(Theme.textSecondary)
-                            Spacer()
-                            Text(row.dropFirst().joined(separator: " ")).foregroundStyle(Theme.textPrimary)
-                        }
-                        .font(.caption)
-                    }
+                if let lastUsed = provider.lastUsed, !lastUsed.isEmpty {
+                    Text("Last used · \(lastUsed)")
+                        .font(Theme.sans(13))
+                        .foregroundStyle(Theme.textSecondary)
                 }
-            }
-            if let lastUsed = provider.lastUsed, !lastUsed.isEmpty {
-                Text("Last used · \(lastUsed)")
-                    .font(Theme.mono(9))
-                    .foregroundStyle(Theme.textTertiary)
             }
         }
-        .padding(12)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium))
     }
 
-    private func quotaTint(_ remaining: Double) -> Color {
+    private var planBadge: String? {
+        let text = provider.providerName.isEmpty ? provider.kind : provider.providerName
+        return text.isEmpty ? nil : text.lowercased()
+    }
+
+    /// Accent fill by default. Low quota switches to the warning or error tokens so it still stands out.
+    private func fillTint(_ remaining: Double) -> Color {
         remaining <= 10 ? Theme.error : (remaining <= 30 ? Theme.warning : Theme.accent)
+    }
+
+    private func windowRow(_ window: CloudUsageWindow) -> some View {
+        let remaining = min(max(window.remainingPercent, 0), 100)
+        let fraction = remaining / 100
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(window.label)
+                    .font(Theme.sans(13))
+                    .foregroundStyle(Theme.textSecondary)
+                Spacer(minLength: 8)
+                Text("\(Int(remaining.rounded()))% remaining")
+                    .font(Theme.sans(13))
+                    .foregroundStyle(Theme.textPrimary)
+                    .monospacedDigit()
+            }
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.border)
+                    Capsule()
+                        .fill(fillTint(remaining))
+                        .frame(width: proxy.size.width * fraction)
+                }
+            }
+            .frame(height: 6)
+            .accessibilityElement()
+            .accessibilityLabel("\(window.label) remaining")
+            .accessibilityValue("\(Int(remaining.rounded())) percent")
+            if let reset = window.resetIn, !reset.isEmpty {
+                Text("Resets in \(reset)")
+                    .font(Theme.sans(11))
+                    .foregroundStyle(Theme.textTertiary)
+                    .monospacedDigit()
+            }
+        }
     }
 }
