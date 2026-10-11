@@ -87,7 +87,7 @@ struct ChatView: View {
                 isProcessing: isProcessing,
                 canSend: model.canSendDraft,
                 attachments: model.draftAttachments,
-                modelName: modelShortName,
+                modelID: modelID,
                 effort: model.session.reasoningEffort,
                 dictation: model.dictation,
                 onModelTap: { showModelPicker = true },
@@ -156,8 +156,8 @@ struct ChatView: View {
         keyboardOverlap = 0
     }
 
-    private var modelShortName: String {
-        chatShortModelName(model.session.modelName ?? model.modelCatalog?.selectedModel ?? "Choose model")
+    private var modelID: String {
+        model.session.modelName ?? model.modelCatalog?.selectedModel ?? "Choose model"
     }
 
     private func goBack() {

@@ -98,19 +98,21 @@ struct ModelEffortPickerSheet: View {
 
     private func modelRow(_ option: CloudModelOption) -> some View {
         let selected = option.id == model.modelCatalog?.selectedModel
-        let providerText = option.providerLabel.isEmpty ? option.provider : option.providerLabel
+        let title = ModelDisplayName.short(option.id)
         return Button {
             model.setModel(option.id)
             dismiss()
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(option.label)
+                    Text(title)
                         .font(.subheadline)
                         .foregroundStyle(Theme.textPrimary)
-                    Text("Provider · \(providerText)")
-                        .font(.caption)
+                    Text(option.id)
+                        .font(Theme.mono(11))
                         .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
                 Spacer(minLength: 4)
                 if let context = option.contextWindow, context >= 1_000_000 {
@@ -138,7 +140,7 @@ struct ModelEffortPickerSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(option.label)
+        .accessibilityLabel(title)
         .accessibilityValue(selected ? "Selected" : "")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

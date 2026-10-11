@@ -99,7 +99,7 @@ struct SwarmInspectorSheet: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
-                    Text("\(worker.model) · \(worker.provider)")
+                    Text("\(ModelDisplayName.short(worker.model)) · \(worker.provider)")
                         .font(Theme.mono(10))
                         .foregroundStyle(Theme.textTertiary)
                         .lineLimit(1)

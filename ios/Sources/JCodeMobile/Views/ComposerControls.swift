@@ -1,3 +1,4 @@
+import JCodeKit
 import PhotosUI
 import SwiftUI
 
@@ -16,8 +17,19 @@ struct ComposerCommand: Identifiable, Equatable {
 }
 
 /// Fill for the round controls: a white overlay that sits a shade lighter than the card.
+/// Visual controls are 36 pt; `hitArea()` pads the tap target to 44 pt without growing the visual.
 enum ComposerChrome {
     static let controlFill = Color.white.opacity(0.08)
+    static let controlSize: CGFloat = 36
+    static let hitSize: CGFloat = 44
+}
+
+extension View {
+    /// Expands the tappable area to at least 44 pt around a smaller visual.
+    fileprivate func composerHitArea() -> some View {
+        frame(minWidth: ComposerChrome.hitSize, minHeight: ComposerChrome.hitSize)
+            .contentShape(Rectangle())
+    }
 }
 
 /// "+" menu: photos, files, then slash commands that fill the draft.
@@ -40,20 +52,21 @@ struct ComposerPlusMenu: View {
             }
         } label: {
             Image(systemName: "plus")
-                .font(Theme.icon(18, weight: .medium))
+                .font(Theme.icon(15, weight: .medium))
                 .foregroundStyle(Theme.textPrimary)
-                .frame(width: 44, height: 44)
+                .frame(width: ComposerChrome.controlSize, height: ComposerChrome.controlSize)
                 .background(ComposerChrome.controlFill, in: Circle())
-                .contentShape(Circle())
+                .composerHitArea()
         }
         .menuIndicator(.hidden)
         .accessibilityLabel("Add attachment or command")
     }
 }
 
-/// Capsule showing the model (white) and reasoning effort (grey). Opens the model picker.
+/// Capsule showing the model name (white) and reasoning effort (grey). Without an effort it shows the
+/// model's tier instead. Opens the model picker. One line; the text shrinks slightly rather than truncating.
 struct ComposerModelPill: View {
-    let modelName: String
+    let modelID: String
     let effort: String?
     let action: () -> Void
 
@@ -63,25 +76,28 @@ struct ComposerModelPill: View {
     }
 
     var body: some View {
+        let display = ModelDisplayName.parts(modelID)
+        let detail = effortLabel ?? display.tier
         Button(action: action) {
             HStack(spacing: 6) {
-                Text(modelName)
+                Text(display.name)
                     .foregroundStyle(Theme.textPrimary)
-                if let effortLabel {
-                    Text(effortLabel)
+                if let detail {
+                    Text(detail)
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
-            .font(Theme.sans(17))
+            .font(Theme.sans(15))
             .lineLimit(1)
-            .truncationMode(.middle)
-            .padding(.horizontal, 16)
-            .frame(height: 44)
+            .minimumScaleFactor(0.85)
+            .padding(.horizontal, 14)
+            .frame(height: ComposerChrome.controlSize)
             .background(ComposerChrome.controlFill, in: Capsule())
-            .contentShape(Capsule())
+            .composerHitArea()
         }
         .buttonStyle(PressableButtonStyle())
-        .accessibilityLabel(effortLabel.map { "Model \(modelName), effort \($0)" } ?? "Model \(modelName)")
+        .accessibilityLabel(detail.map { "Model \(display.name), \($0)" } ?? "Model \(display.name)")
+        .accessibilityValue(modelID)
         .accessibilityHint("Opens model and reasoning effort options")
     }
 }
@@ -104,11 +120,11 @@ struct ComposerMicButton: View {
                 Circle()
                     .fill(isListening ? Theme.accentTint : ComposerChrome.controlFill)
                 Image(systemName: isListening ? "mic.fill" : "mic")
-                    .font(Theme.icon(17, weight: .medium))
+                    .font(Theme.icon(15, weight: .medium))
                     .foregroundStyle(isListening ? Theme.accent : Theme.textPrimary)
             }
-            .frame(width: 44, height: 44)
-            .contentShape(Circle())
+            .frame(width: ComposerChrome.controlSize, height: ComposerChrome.controlSize)
+            .composerHitArea()
         }
         .buttonStyle(PressableButtonStyle())
         .accessibilityLabel(isListening ? "Stop dictation" : "Dictate")
@@ -141,12 +157,12 @@ struct ComposerSendButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: mode == .stop ? "stop.fill" : "arrow.up")
-                .font(Theme.icon(17, weight: .semibold))
+                .font(Theme.icon(15, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
-                .frame(width: 44, height: 44)
+                .frame(width: ComposerChrome.controlSize, height: ComposerChrome.controlSize)
                 .background(Theme.accent, in: Circle())
-                .contentShape(Circle())
                 .opacity(enabled ? 1 : 0.35)
+                .composerHitArea()
         }
         .buttonStyle(PressableButtonStyle())
         .disabled(!enabled)

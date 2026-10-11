@@ -71,7 +71,7 @@ struct SettingsView: View {
         Section {
             settingsRow(
                 title: "Model",
-                value: model.modelCatalog?.selectedModel ?? model.session.modelName ?? "Not set",
+                value: modelRowValue,
                 hint: "Opens model and reasoning effort options"
             )
             if let effort = model.session.reasoningEffort {
@@ -84,6 +84,11 @@ struct SettingsView: View {
         } header: {
             Eyebrow("Model")
         }
+    }
+
+    private var modelRowValue: String {
+        guard let id = model.modelCatalog?.selectedModel ?? model.session.modelName else { return "Not set" }
+        return ModelDisplayName.short(id)
     }
 
     private func settingsRow(title: String, value: String, hint: String) -> some View {

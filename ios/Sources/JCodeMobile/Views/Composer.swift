@@ -4,7 +4,6 @@ import SwiftUI
 /// Chat composer: one rounded card holding the attachment strip, the field and a control row
 /// (+, model pill, dictation, send). Slash suggestions sit directly above the card.
 struct Composer: View {
-    @Environment(\.compactEdgePads) private var edgePads
     @FocusState private var isFocused: Bool
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
@@ -13,7 +12,8 @@ struct Composer: View {
     let isProcessing: Bool
     let canSend: Bool
     let attachments: [DraftAttachment]
-    let modelName: String
+    /// Raw model id; the pill derives its display name and tier from it.
+    let modelID: String
     let effort: String?
     let dictation: DictationController
     let onModelTap: () -> Void
@@ -24,6 +24,8 @@ struct Composer: View {
     let onRetryAttachment: (UUID) -> Void
 
     private static let cardRadius: CGFloat = 28
+    /// Gap between the card and the keyboard, or the home indicator when the keyboard is down.
+    private static let bottomGap: CGFloat = 10
 
     private var hasContent: Bool {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
@@ -56,7 +58,7 @@ struct Composer: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
-        .padding(.bottom, edgePads.bottom)
+        .padding(.bottom, Self.bottomGap)
         .background(alignment: .top) {
             Theme.background.ignoresSafeArea(edges: .bottom)
         }
@@ -84,9 +86,9 @@ struct Composer: View {
             }
             messageField
             controlRow
+                .padding(.bottom, 6)
         }
         .padding(.horizontal, 12)
-        .padding(.bottom, 10)
         .background(Theme.surfaceElevated, in: shape)
         .overlay { shape.strokeBorder(Theme.border, lineWidth: 1) }
         .fileImporter(
@@ -113,7 +115,9 @@ struct Composer: View {
             .focused($isFocused)
             .accessibilityIdentifier("composer_field")
             .padding(.horizontal, 6)
-            .padding(.top, 10)
+            .padding(.top, 16)
+            // Controls keep a 44 pt hit frame around 36 pt visuals (4 pt each side), so the
+            // field-to-visual gap is 6 + 4 = 10 pt.
             .padding(.bottom, 6)
     }
 
@@ -124,7 +128,7 @@ struct Composer: View {
                 onFiles: { showFileImporter = true },
                 onCommand: insertCommand
             )
-            ComposerModelPill(modelName: modelName, effort: effort, action: onModelTap)
+            ComposerModelPill(modelID: modelID, effort: effort, action: onModelTap)
             Spacer(minLength: 0)
             ComposerMicButton(isListening: dictation.isListening, action: toggleDictation)
             ComposerSendButton(mode: sendMode, enabled: sendEnabled, action: sendTapped)
