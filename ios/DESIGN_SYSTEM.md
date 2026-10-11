@@ -42,7 +42,7 @@ non-negotiable and will be re-checked by the lead.
 MUST:
 - `mint`/`mintTint` MUST remain as aliases of `accent`/`accentTint` so untouched
   call sites still compile. New and rewritten code uses `accent`/`accentTint`.
-  (A final mechanical sweep removes the aliases after all slices land.)
+  Compatibility aliases may remain for unchanged call sites. New code uses accent names.
 - No hardcoded `Color(hex:)` outside `Theme.swift`. `ui_lint.py` enforces this.
 - Accent blue is reserved for: links, selection, live dots, active navigation,
   progress fills, focus rings. Never decorative, never wallpaper.
@@ -189,14 +189,10 @@ Run everything below from the box; `mac` is the SSH host with Xcode.
 # 1. source discipline (box)
 python3 ios/TestHarness/ui_lint.py --min 95
 
-# 2. sync sources to the Mac checkout
-rsync -az --delete --exclude '.build-ios' --exclude 'JCodeMobile.xcodeproj' \
-  ios/ mac:~/jcode-cloud/ios/
-
-# 3. build + boot + screenshot (Mac; flock serializes Mac usage between workers)
-ssh mac 'export PATH=/opt/homebrew/bin:$PATH
-  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-  exec 9>/tmp/jcode-ios.lock; flock 9
+# 2/3. sync + build on the Mac through the shared lock helper
+#      (the Mac has no flock(1); mac-run.sh rsyncs ios/ and runs the command
+#      under an exclusive fcntl lock with PATH + DEVELOPER_DIR set)
+/home/ubuntu/.jcode/scratch/ios-framer-identity/mac-run.sh '~/jcode-cloud/ios' '
   cd ~/jcode-cloud/ios
   xcodegen generate >/dev/null
   xcodebuild -quiet -project JCodeMobile.xcodeproj -scheme JCodeMobile \

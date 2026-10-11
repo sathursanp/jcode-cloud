@@ -4,30 +4,24 @@ struct AppTabBar: View {
     @Binding var selection: AppTab
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             ForEach(AppTab.allCases) { tab in
                 Button {
                     selection = tab
                 } label: {
                     VStack(spacing: 4) {
+                        Capsule()
+                            .fill(selection == tab ? Theme.accent : Color.clear)
+                            .frame(width: 22, height: 2)
                         Image(systemName: tab.symbol)
-                            .font(.subheadline.weight(.semibold))
+                            .font(.system(size: 20, weight: .medium))
                         Text(tab.title)
-                            .font(.caption2.weight(.medium))
+                            .font(.system(size: 11, weight: .medium))
                     }
-                    .foregroundStyle(selection == tab ? Theme.accent : Theme.textTertiary)
+                    .foregroundStyle(selection == tab ? Theme.textPrimary : Theme.textSecondary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
-                    .background {
-                        if selection == tab {
-                            Capsule(style: .continuous)
-                                .fill(Theme.mintTint)
-                                .overlay {
-                                    Capsule(style: .continuous)
-                                        .stroke(Theme.accent.opacity(0.4), lineWidth: 1)
-                                }
-                        }
-                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("tab_\(tab.title)")
@@ -35,22 +29,14 @@ struct AppTabBar: View {
                 .accessibilityAddTraits(selection == tab ? .isSelected : [])
             }
         }
+        .frame(height: 56)
         .padding(.horizontal, 8)
-        .padding(.vertical, 8)
-        .background {
-            Capsule(style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    Capsule(style: .continuous).fill(Theme.surfaceElevated.opacity(0.82))
-                }
+        .background(Theme.background.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Theme.border)
+                .frame(height: 1)
         }
-        .overlay {
-            Capsule(style: .continuous).stroke(Theme.borderStrong, lineWidth: 1)
-        }
-        .shadow(color: Theme.background.opacity(0.65), radius: 16, y: 8)
-        .padding(.horizontal, 20)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-        .animation(.snappy(duration: 0.2), value: selection)
+        .animation(.easeOut(duration: 0.15), value: selection)
     }
 }

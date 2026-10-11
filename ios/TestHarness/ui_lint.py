@@ -30,7 +30,7 @@ from pathlib import Path
 
 # Allowed spacing values (4pt grid + a few common insets). Bypass with Theme.
 SPACING_GRID = {0, 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48, 56, 64}
-RADIUS_SCALE = {0, 8, 10, 12, 14, 16, 20, 999}  # 999 ~ Capsule-ish; allow round
+RADIUS_SCALE = {0, 6, 8, 10, 12, 14, 15, 16, 20, 999}  # 999 ~ Capsule-ish; allow round
 
 RAW_COLOR_RE = re.compile(
     r"Color\(\s*(red|white|\.sRGB|hue|displayP3)", re.IGNORECASE)

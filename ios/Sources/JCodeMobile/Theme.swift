@@ -2,32 +2,39 @@ import SwiftUI
 
 /// Jcode Cloud's compact, dark terminal palette.
 enum Theme {
-    static let background = Color(hex: 0x060B12)
-    static let surface = Color(hex: 0x0D171B)
-    static let surfaceElevated = Color(hex: 0x13222B)
-    static let border = Color.white.opacity(0.08)
+    static let background = Color(hex: 0x090909)
+    static let surface = Color(hex: 0x141414)
+    static let surfaceElevated = Color(hex: 0x1C1C1C)
+    static let border = Color(hex: 0x262626)
+    static let borderSoft = Color(hex: 0x1A1A1A)
     static let borderStrong = Color.white.opacity(0.14)
-    static let mint = Color(hex: 0x3BA9F0)
-    static let accent = Color(hex: 0x3BA9F0)
-    static let cyan = Color(hex: 0x6EC7FF)
-    static let graphBlue = Color(hex: 0x187BB5)
-    static let graphSky = Color(hex: 0x74D1F6)
-    static let graphTeal = Color(hex: 0x3BAAC2)
-    static let graphViolet = Color(hex: 0x8298FF)
-    static let mintTint = Color(hex: 0x3BA9F0).opacity(0.15)
-    static let textPrimary = Color.white.opacity(0.94)
-    static let textSecondary = Color.white.opacity(0.62)
-    static let textTertiary = Color.white.opacity(0.38)
+    static let mint = Color(hex: 0x0099FF)
+    static let accent = Color(hex: 0x0099FF)
+    static let cyan = Color(hex: 0x33ADFF)
+    static let accentHover = Color(hex: 0x33ADFF)
+    static let graphBlue = Color(hex: 0x6A4CF5)
+    static let graphSky = Color(hex: 0xD44DF0)
+    static let graphTeal = Color(hex: 0xFF7A3D)
+    static let graphViolet = Color(hex: 0x6A4CF5)
+    static let graphMagenta = Color(hex: 0xD44DF0)
+    static let graphOrange = Color(hex: 0xFF7A3D)
+    static let graphCoral = Color(hex: 0xFF5577)
+    static let accentTint = Color(hex: 0x0099FF).opacity(0.15)
+    static let mintTint = Color(hex: 0x0099FF).opacity(0.15)
+    static let textPrimary = Color(hex: 0xFFFFFF)
+    static let textSecondary = Color(hex: 0x999999)
+    static let textTertiary = Color(hex: 0x666666)
     static let warning = Color(hex: 0xF7C873)
-    static let error = Color(hex: 0xFF7F72)
+    static let error = Color(hex: 0xFF5577)
+    static let success = Color(hex: 0x22C55E)
 
     static let mintGradient = LinearGradient(
-        colors: [Color(hex: 0x6EC7FF), Color(hex: 0x187BB5)],
+        colors: [Color(hex: 0x33ADFF), Color(hex: 0x0099FF)],
         startPoint: .top,
         endPoint: .bottom
     )
     static let userBubble = LinearGradient(
-        colors: [Color(hex: 0x3BA9F0).opacity(0.24), Color(hex: 0x3BA9F0).opacity(0.12)],
+        colors: [surfaceElevated, surfaceElevated],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
@@ -38,15 +45,15 @@ enum Theme {
     )
 
     enum Radius {
-        static let small: CGFloat = 10
-        static let medium: CGFloat = 14
-        static let large: CGFloat = 16
-        static let bubble: CGFloat = 20
+        static let small: CGFloat = 6
+        static let medium: CGFloat = 10
+        static let large: CGFloat = 15
+        static let bubble: CGFloat = 14
         static let pill: CGFloat = 999
     }
 
     static func sans(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .rounded)
+        .system(size: size, weight: weight, design: .default)
     }
 
     static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
@@ -96,7 +103,7 @@ struct Card<Content: View>: View {
 
     var body: some View {
         content
-            .padding(16)
+            .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.surface)
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))

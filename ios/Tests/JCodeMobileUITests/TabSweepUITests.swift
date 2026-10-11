@@ -6,6 +6,16 @@ final class TabSweepUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
+        let cloudConnect = app.buttons["Connect to Jcode Cloud"]
+        if cloudConnect.waitForExistence(timeout: 10) {
+            let cloudPreset = app.buttons.matching(
+                NSPredicate(format: "label CONTAINS %@ OR identifier CONTAINS %@", "100.69.126.47", "100.69.126.47")
+            ).firstMatch
+            XCTAssertTrue(cloudPreset.waitForExistence(timeout: 5), "Pairing should offer the 100.69.126.47 host preset")
+            cloudPreset.tap()
+            cloudConnect.tap()
+        }
+
         let dashboardTab = app.buttons["tab_Dashboard"]
         XCTAssertTrue(dashboardTab.waitForExistence(timeout: 20), "Dashboard should be the landing tab")
         XCTAssertTrue(app.buttons["tab_Chat"].exists, "Chat navigation is available outside Chat")
@@ -24,6 +34,20 @@ final class TabSweepUITests: XCTestCase {
             10
         )
         capture("dashboard", app)
+
+        let settingsButton = app.buttons["dashboard_settings"]
+        XCTAssertTrue(settingsButton.waitForExistence(timeout: 10), "Dashboard should expose Settings")
+        settingsButton.tap()
+        let settingsTitle = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@ AND identifier != %@", "Settings", "dashboard_settings")
+        ).firstMatch
+        XCTAssertTrue(settingsTitle.waitForExistence(timeout: 10), "Settings title should be visible")
+        let settingsDone = app.buttons["Done"]
+        XCTAssertTrue(settingsDone.waitForExistence(timeout: 5), "Settings should offer Done")
+        capture("settings", app)
+        settingsDone.tap()
+        XCTAssertTrue(settingsTitle.waitForNonExistence(timeout: 10), "Done should close Settings")
+        XCTAssertTrue(dashboardTab.waitForExistence(timeout: 10), "Done should return to the Dashboard")
 
         let tokenDay = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "token_day_")
@@ -62,6 +86,10 @@ final class TabSweepUITests: XCTestCase {
         capture("brain_folders", app)
 
         app.buttons["tab_Graphs"].tap()
+        let graphNodeCount = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label MATCHES %@", "(?is).*(\\d[\\d,.]*\\s*[kKmM]?\\s*nodes?\\b|nodes?\\b(\\s*count)?\\s*:?\\s*\\d).*")
+        ).firstMatch
+        XCTAssertTrue(graphNodeCount.waitForExistence(timeout: 20), "Graphs should show the live node count")
         capture("graphs", app)
 
         app.buttons["tab_Chat"].tap()

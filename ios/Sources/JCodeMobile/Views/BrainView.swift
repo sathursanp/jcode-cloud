@@ -147,7 +147,13 @@ struct BrainView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Brain").font(Theme.sans(26, weight: .bold)).foregroundStyle(Theme.textPrimary)
+                Text("KNOWLEDGE")
+                    .font(.caption.weight(.semibold))
+                    .tracking(0.9)
+                    .foregroundStyle(Theme.accent)
+                Text("Brain")
+                    .font(.largeTitle.weight(.medium))
+                    .foregroundStyle(Theme.textPrimary)
                 Text("Versioned notes and project context").font(.subheadline).foregroundStyle(Theme.textSecondary)
             }
             Spacer()

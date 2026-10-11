@@ -44,17 +44,42 @@ struct GraphsView: View {
     }
 
     private var header: some View {
-        HStack {
+        HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Graphs").font(Theme.sans(26, weight: .bold)).foregroundStyle(Theme.textPrimary)
-                Text("Explore code and project relationships").font(.subheadline).foregroundStyle(Theme.textSecondary)
+                Text("WORKSPACE TOPOLOGY")
+                    .font(.caption.weight(.semibold))
+                    .tracking(0.9)
+                    .foregroundStyle(Theme.textPrimary)
+                Text("See the shape of your system.")
+                    .font(.title2.weight(.medium))
+                    .foregroundStyle(Theme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Explore code and project relationships")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button { Task { await model.refreshGraph() } } label: {
-                Image(systemName: "arrow.clockwise").foregroundStyle(Theme.accent).frame(width: 44, height: 44)
+                Image(systemName: "arrow.clockwise")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .background(Theme.textPrimary.opacity(0.18), in: Circle())
             }
             .accessibilityLabel("Refresh graph")
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(
+            LinearGradient(
+                colors: [Theme.graphViolet, Theme.graphMagenta],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: Theme.Radius.large)
+        )
         .padding(.horizontal, 16)
         .padding(.top, 16)
     }

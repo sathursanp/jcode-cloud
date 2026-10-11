@@ -101,7 +101,7 @@ struct GraphCanvasView: View {
 
     private func color(for node: CloudGraphNode) -> Color {
         let community = node.community
-        let colors = [Theme.accent, Theme.graphBlue, Theme.graphSky, Theme.graphTeal, Theme.graphViolet]
+        let colors = [Theme.graphViolet, Theme.graphMagenta, Theme.graphOrange, Theme.graphCoral]
         let index = Int(community.utf8.first ?? 0) % colors.count
         return colors[index]
     }

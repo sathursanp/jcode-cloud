@@ -75,9 +75,9 @@ _FONT_ROLE_RE = re.compile(
 _WEIGHT_RE = re.compile(r"(?:weight:\s*\.|\.weight\(\.)([a-zA-Z]+)")
 _CORNER_RADIUS_RE = re.compile(r"cornerRadius:\s*([0-9]+(?:\.[0-9]+)?)")
 
-# Mint hue (~158 deg) defines the accent band; warning/error are functional
+# Accent blue hue (~204 deg) defines the accent band; warning/error are functional
 # state colours, not the brand accent we measure for sparingness.
-_MINT_HUE = 158.0
+_MINT_HUE = 204.0
 _HUE_TOL = 26.0
 
 

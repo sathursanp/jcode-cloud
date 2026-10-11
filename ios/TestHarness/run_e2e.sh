@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."        # ios/
 HARNESS="TestHarness"
 DEVICE="iPhone 17"
 PUSH_DEMO=""
-BUNDLE_ID="com.jcode.mobile"
+BUNDLE_ID="com.jcode.cloud"
 PORT=7643
 SHOT_DIR="${TMPDIR:-/tmp}/jcode-ios-e2e"
 
