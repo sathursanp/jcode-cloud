@@ -97,13 +97,11 @@ struct TokenBars: View {
                 let isSelected = point.day == selectedDay
                 Button { onSelectDay(point.day) } label: {
                     VStack(spacing: 6) {
-                        GeometryReader { proxy in
-                            VStack {
-                                Spacer(minLength: 0)
-                                RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
-                                    .fill(isSelected ? Theme.accent : Theme.border)
-                                    .frame(height: max(4, proxy.size.height * Double(point.inputPlusOutput) / maximum))
-                            }
+                        VStack {
+                            Spacer(minLength: 0)
+                            RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
+                                .fill(isSelected ? Theme.accent : Theme.border)
+                                .frame(height: barHeight(point))
                         }
                         .frame(height: 112)
                         Text(weekdayInitial(point.day))
@@ -124,6 +122,11 @@ struct TokenBars: View {
         }
         .frame(height: 140, alignment: .bottom)
         .padding(.top, 4)
+    }
+
+    /// Fixed-geometry bar height. No GeometryReader, so the Button's hit area is a plain layout frame.
+    private func barHeight(_ point: CloudTokenSeriesPoint) -> CGFloat {
+        CGFloat(max(4, 112 * Double(point.inputPlusOutput) / maximum))
     }
 
     /// Narrow weekday letter (M, T, W...) for a `yyyy-MM-dd` day key. Falls back to the day-of-month.

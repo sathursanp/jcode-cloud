@@ -80,8 +80,12 @@ private struct UsageProviderCard: View {
         }
     }
 
+    /// Plan from the provider's "Plan" extra-info row when present, else the short provider kind.
+    /// Never the account label (it can carry an email).
     private var planBadge: String? {
-        let text = provider.providerName.isEmpty ? provider.kind : provider.providerName
+        let plan = provider.extraInfo.first { $0.first?.caseInsensitiveCompare("Plan") == .orderedSame }
+            .map { $0.dropFirst().joined(separator: " ") }
+        let text = (plan?.isEmpty == false ? plan! : provider.kind).trimmingCharacters(in: .whitespaces)
         return text.isEmpty ? nil : text.lowercased()
     }
 
