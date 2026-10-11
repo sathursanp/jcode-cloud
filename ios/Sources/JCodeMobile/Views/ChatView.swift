@@ -119,7 +119,11 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showModelPicker) { ModelEffortPickerSheet().presentationDetents([.medium, .large]) }
-        .sheet(isPresented: $showSwarm) { SwarmInspectorSheet().presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $showSwarm) {
+            SwarmInspectorSheet()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showUsage) {
             SessionUsageSheet()
                 .presentationDetents([.medium, .large])

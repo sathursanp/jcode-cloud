@@ -51,13 +51,12 @@ struct SettingsServersSection: View {
                 }
             }
             Button { showPairNew = true } label: {
-                Label {
+                HStack(spacing: 12) {
+                    SettingsIconTile(systemName: "plus", color: Theme.accent)
                     Text("Pair new server")
                         .font(.subheadline.weight(.medium))
-                } icon: {
-                    Image(systemName: "plus")
+                        .foregroundStyle(Theme.accent)
                 }
-                .foregroundStyle(Theme.accent)
                 .frame(minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
@@ -66,6 +65,10 @@ struct SettingsServersSection: View {
             .accessibilityHint("Opens pairing to add a server")
         } header: {
             Eyebrow("Servers")
+        } footer: {
+            Text("Swipe left on a server to remove it.")
+                .font(.footnote)
+                .foregroundStyle(Theme.textTertiary)
         }
     }
 }
@@ -75,17 +78,26 @@ struct SettingsInfoSection: View {
 
     var body: some View {
         Section {
-            row("Server version", model.session.serverVersion ?? "unknown")
-            row("Provider", model.session.providerName ?? "unknown")
-            row("Tokens", "\(model.session.tokenInput) in / \(model.session.tokenOutput) out")
-            if let detail = model.session.statusDetail { row("Status", detail) }
+            row("App version", appVersion, systemName: "iphone", color: Theme.accent)
+            row("Server version", model.session.serverVersion ?? "unknown", systemName: "server.rack", color: Theme.graphViolet)
+            if let detail = model.session.statusDetail {
+                row("Status", detail, systemName: "waveform.path.ecg", color: Theme.success)
+            }
         } header: {
-            Eyebrow("Info")
+            Eyebrow("About")
         }
     }
 
-    private func row(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 8) {
+    /// Marketing version and build number from the app bundle, e.g. `1.2 (34)`.
+    private var appVersion: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+        return short + " (" + build + ")"
+    }
+
+    private func row(_ label: String, _ value: String, systemName: String, color: Color) -> some View {
+        HStack(spacing: 12) {
+            SettingsIconTile(systemName: systemName, color: color)
             Text(label)
                 .font(.subheadline)
                 .foregroundStyle(Theme.textPrimary)
@@ -99,5 +111,20 @@ struct SettingsInfoSection: View {
         .frame(minHeight: 44)
         .listRowBackground(Theme.surface)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// 28pt rounded-square tile with a white SF Symbol, as in iOS Settings. Decorative only.
+private struct SettingsIconTile: View {
+    let systemName: String
+    let color: Color
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(Theme.icon(14, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 28, height: 28)
+            .background(color, in: RoundedRectangle(cornerRadius: Theme.Radius.glyph, style: .continuous))
+            .accessibilityHidden(true)
     }
 }

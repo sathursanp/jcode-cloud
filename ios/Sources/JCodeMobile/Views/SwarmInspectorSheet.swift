@@ -32,7 +32,7 @@ struct SwarmInspectorSheet: View {
                 todosSection
             }
             .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .padding(.top, 24)
             .padding(.bottom, 32)
         }
         .background(Theme.surface)
