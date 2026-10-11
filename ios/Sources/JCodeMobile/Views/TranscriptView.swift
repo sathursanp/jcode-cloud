@@ -11,6 +11,7 @@ struct TranscriptView: View {
     var lastTurnDurationSeconds: Int? = nil
     var keyboardVisible = false
     var onSuggestion: ((String) -> Void)? = nil
+    var bottomInset: CGFloat = 0
 
     @State private var isPinnedToBottom = true
 
@@ -26,7 +27,7 @@ struct TranscriptView: View {
     var body: some View {
         Group {
             if entries.isEmpty && !isReasoning {
-                EmptyTranscript(onSuggestion: onSuggestion)
+                EmptyTranscript(onSuggestion: onSuggestion, bottomInset: bottomInset)
                     .background(Color.clear.contentShape(Rectangle()).onTapGesture(perform: dismissKeyboard))
             } else {
                 GeometryReader { viewport in

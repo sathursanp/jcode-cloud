@@ -76,7 +76,8 @@ struct ChatView: View {
                 turnStartedAt: model.session.turnStartedAt,
                 lastTurnDurationSeconds: model.session.lastTurnDurationSeconds,
                 keyboardVisible: keyboardVisible,
-                onSuggestion: { model.draft = $0 }
+                onSuggestion: { model.draft = $0 },
+                bottomInset: keyboardOverlap
             )
             if model.inspectingWorker == nil, model.session.hasPendingInterrupts {
                 QueuedInterruptChip(count: model.session.pendingInterrupts.count) { model.cancelQueuedInterrupts() }

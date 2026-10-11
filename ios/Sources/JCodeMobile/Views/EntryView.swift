@@ -1,10 +1,14 @@
 import JCodeKit
 import SwiftUI
+import UIKit
 
 /// Empty session: magenta GradientTile with eyebrow, title and one muted line; then quiet starter chips.
-/// Chips stay as one-tap prompts that fill the composer.
+/// Chips stay as one-tap prompts that fill the composer. The whole area (outside the chips) dismisses the
+/// keyboard, and the content scrolls above the lifted composer via `bottomInset`.
 struct EmptyTranscript: View {
     var onSuggestion: ((String) -> Void)? = nil
+    /// Composer overlap while the keyboard is up; the scroll content keeps clear of it.
+    var bottomInset: CGFloat = 0
 
     private static let suggestions = [
         "What's the state of this repo?",
@@ -13,34 +17,44 @@ struct EmptyTranscript: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            GradientTile(tone: .magenta) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Eyebrow("Jcode / Workspace", color: Theme.textPrimary)
-                    Text("Start a new thread.")
-                        .modifier(Theme.tileTitle)
-                        .foregroundStyle(Theme.textPrimary)
-                    Text("Ready when you are")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.textPrimary.opacity(0.8))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                GradientTile(tone: .magenta) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Eyebrow("Jcode / Workspace", color: Theme.textPrimary)
+                        Text("Start a new thread.")
+                            .modifier(Theme.tileTitle)
+                            .foregroundStyle(Theme.textPrimary)
+                        Text("Ready when you are")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textPrimary.opacity(0.8))
+                    }
                 }
-            }
-            if let onSuggestion {
-                VStack(alignment: .leading, spacing: 8) {
-                    Eyebrow("Try")
-                    ForEach(Self.suggestions, id: \.self) { suggestion in
-                        Button(suggestion) {
-                            onSuggestion(suggestion)
+                if let onSuggestion {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Eyebrow("Try")
+                        ForEach(Self.suggestions, id: \.self) { suggestion in
+                            Button(suggestion) {
+                                onSuggestion(suggestion)
+                            }
+                            .buttonStyle(.quiet)
+                            .accessibilityHint("Fills the composer with this prompt")
                         }
-                        .buttonStyle(.quiet)
-                        .accessibilityHint("Fills the composer with this prompt")
                     }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 20)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: dismissKeyboard)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .contentMargins(.bottom, bottomInset + 24, for: .scrollContent)
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 }
 
