@@ -21,32 +21,38 @@ function useResource<T>(load: () => Promise<T>, intervalMs = 0): Resource<T> {
   const sequence = useRef(0);
   const mounted = useRef(false);
 
-  const refresh = useCallback(async () => {
+  // Fetches without marking loading, so the mount effect never sets state synchronously.
+  const fetchData = useCallback(() => {
     const current = ++sequence.current;
-    if (mounted.current) setIsLoading(true);
-    try {
-      const result = await load();
-      if (!mounted.current || current !== sequence.current) return;
-      setData(result);
-      setError(null);
-    } catch (reason) {
-      if (!mounted.current || current !== sequence.current) return;
-      setError(messageOf(reason, "Unable to load dashboard data"));
-    } finally {
-      if (mounted.current && current === sequence.current) setIsLoading(false);
-    }
+    return load()
+      .then((result) => {
+        if (!mounted.current || current !== sequence.current) return;
+        setData(result);
+        setError(null);
+      }, (reason: unknown) => {
+        if (!mounted.current || current !== sequence.current) return;
+        setError(messageOf(reason, "Unable to load dashboard data"));
+      })
+      .finally(() => {
+        if (mounted.current && current === sequence.current) setIsLoading(false);
+      });
   }, [load]);
+
+  const refresh = useCallback(async () => {
+    if (mounted.current) setIsLoading(true);
+    await fetchData();
+  }, [fetchData]);
 
   useEffect(() => {
     mounted.current = true;
-    void refresh();
+    void fetchData();
     const timer = intervalMs > 0 ? window.setInterval(() => void refresh(), intervalMs) : null;
     return () => {
       mounted.current = false;
       sequence.current += 1;
       if (timer !== null) window.clearInterval(timer);
     };
-  }, [intervalMs, refresh]);
+  }, [intervalMs, fetchData, refresh]);
 
   return { data, error, isLoading, refresh };
 }
@@ -73,50 +79,58 @@ function useTokenResource(): Resource<TokensResponse> {
   const reconcilePolls = useRef(0);
   const loadRef = useRef<(force?: boolean, quiet?: boolean) => Promise<void>>(async () => undefined);
 
-  const load = useCallback(async (force = false, quiet = false) => {
+  // Fetches without marking loading, so the mount effect never sets state synchronously.
+  const fetchTokens = useCallback((force = false, quiet = false) => {
     const current = ++sequence.current;
     if (reconcileTimer.current !== null) {
       window.clearTimeout(reconcileTimer.current);
       reconcileTimer.current = null;
     }
-    if (!quiet && mounted.current) setIsLoading(true);
     if (force) reconcilePolls.current = 0;
 
-    try {
-      const response = await api.tokens(force);
-      if (!mounted.current || current !== sequence.current) return;
-      setData((previous) => previous && previous.revision === response.revision && Boolean(previous.reconciling) === Boolean(response.reconciling) ? previous : response);
-      setError(null);
+    return api.tokens(force)
+      .then((response) => {
+        if (!mounted.current || current !== sequence.current) return;
+        setData((previous) => previous && previous.revision === response.revision && Boolean(previous.reconciling) === Boolean(response.reconciling) ? previous : response);
+        setError(null);
 
-      if (response.reconciling && reconcilePolls.current < 6) {
-        reconcilePolls.current += 1;
-        reconcileTimer.current = window.setTimeout(() => {
-          reconcileTimer.current = null;
-          void loadRef.current(false, true);
-        }, 2500);
-      } else if (!response.reconciling) {
-        reconcilePolls.current = 0;
-      }
-    } catch (reason) {
-      if (!mounted.current || current !== sequence.current) return;
-      setError(messageOf(reason, "Unable to load token usage"));
-    } finally {
-      if (mounted.current && current === sequence.current && !quiet) setIsLoading(false);
-    }
+        if (response.reconciling && reconcilePolls.current < 6) {
+          reconcilePolls.current += 1;
+          reconcileTimer.current = window.setTimeout(() => {
+            reconcileTimer.current = null;
+            void loadRef.current(false, true);
+          }, 2500);
+        } else if (!response.reconciling) {
+          reconcilePolls.current = 0;
+        }
+      }, (reason: unknown) => {
+        if (!mounted.current || current !== sequence.current) return;
+        setError(messageOf(reason, "Unable to load token usage"));
+      })
+      .finally(() => {
+        if (mounted.current && current === sequence.current && !quiet) setIsLoading(false);
+      });
   }, []);
 
-  loadRef.current = load;
+  const load = useCallback((force = false, quiet = false) => {
+    if (!quiet && mounted.current) setIsLoading(true);
+    return fetchTokens(force, quiet);
+  }, [fetchTokens]);
+
+  useEffect(() => {
+    loadRef.current = fetchTokens;
+  });
 
   useEffect(() => {
     mounted.current = true;
-    void load();
+    void fetchTokens();
     return () => {
       mounted.current = false;
       sequence.current += 1;
       if (reconcileTimer.current !== null) window.clearTimeout(reconcileTimer.current);
       reconcileTimer.current = null;
     };
-  }, [load]);
+  }, [fetchTokens]);
 
   const refresh = useCallback(() => load(true), [load]);
   return { data, error, isLoading, refresh };

@@ -5,27 +5,39 @@ import { mocksEnabled, type GraphName, type GraphResponse } from "@/lib/api";
 import { graphJob, publishedGraph, rebuildGraph, type GraphJob } from "./rebuild-client";
 
 export function useGraphData(name: GraphName) {
-  const [state, setState] = useState({ name, data: null as GraphResponse | null, isLoading: true, error: null as string | null });
+  // `request` identifies the load that produced `data`; `undefined` means nothing has loaded yet.
+  const [state, setState] = useState({
+    name,
+    request: undefined as { name: GraphName } | null | undefined,
+    data: null as GraphResponse | null,
+    error: null as string | null,
+  });
   const [refreshRequest, setRefreshRequest] = useState<{ name: GraphName } | null>(null);
   const reload = useCallback(() => setRefreshRequest({ name }), [name]);
 
   useEffect(() => {
     const controller = new AbortController();
-    setState((current) => ({ name, data: current.name === name ? current.data : null, isLoading: true, error: null }));
     void publishedGraph(name, refreshRequest?.name === name, controller.signal).then((data) => {
-      if (!controller.signal.aborted) setState({ name, data, isLoading: false, error: null });
+      if (!controller.signal.aborted) setState({ name, request: refreshRequest, data, error: null });
     }).catch((reason: unknown) => {
       if (!controller.signal.aborted) setState((current) => ({
-        ...current,
-        isLoading: false,
+        name,
+        request: refreshRequest,
+        // Never keep the previous project's canvas after a project switch.
+        data: current.name === name ? current.data : null,
         error: reason instanceof Error ? reason.message : "Unable to load graph",
       }));
     });
     return () => controller.abort();
   }, [name, refreshRequest]);
 
-  // Never show the previous project's canvas while the new request is pending.
-  const selectedState = state.name === name ? state : { data: null, isLoading: true, error: null };
+  // Pending while the project or the reload request differs from the one that produced `data`.
+  const isLoading = state.name !== name || state.request !== refreshRequest;
+  const selectedState = {
+    data: state.name === name ? state.data : null,
+    isLoading,
+    error: isLoading ? null : state.error,
+  };
   return { ...selectedState, reload };
 }
 

@@ -1,7 +1,8 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
+import { useIsClient } from "@/lib/use-is-client";
 import { Panel } from "@/components/shell/Panel";
 import { SkeletonLine } from "@/components/shell/SkeletonLine";
 import { mocksEnabled, nodeCommunity, type GraphLink, type GraphName, type GraphResponse } from "@/lib/api";
@@ -127,17 +128,18 @@ export function GraphViewer() {
   const [name, setName] = useState<GraphName>("jcode");
   const [query, setQuery] = useState("");
   const [communityFilter, setCommunityFilter] = useState<CommunityFilter>(TOP_COMMUNITIES);
-  const [colors, setColors] = useState<GraphColors>({ communities: [], quiet: "", link: "" });
-  const { data, error, isLoading, reload } = useGraphData(name);
-
-  useEffect(() => {
+  const isClient = useIsClient();
+  // Theme tokens are read once on the client, after hydration (no DOM access during SSR).
+  const colors = useMemo<GraphColors>(() => {
+    if (!isClient) return { communities: [], quiet: "", link: "" };
     const style = getComputedStyle(document.documentElement);
-    setColors({
+    return {
       communities: COMMUNITY_TOKENS.map((token) => style.getPropertyValue(token).trim()),
       quiet: style.getPropertyValue("--hairline").trim(),
       link: style.getPropertyValue("--ink-faint").trim(),
-    });
-  }, []);
+    };
+  }, [isClient]);
+  const { data, error, isLoading, reload } = useGraphData(name);
 
   const normalizedData = useMemo(() => data ? normalizeGraph(data) : null, [data]);
   const communities = useMemo(() => {
@@ -149,12 +151,10 @@ export function GraphViewer() {
   }, [colors.communities, normalizedData]);
   const visibleData = useMemo(() => normalizedData ? filterGraph(normalizedData, communities, communityFilter) : null, [communityFilter, communities, normalizedData]);
 
-  useEffect(() => { setCommunityFilter(TOP_COMMUNITIES); }, [name]);
-  useEffect(() => {
-    if (communityFilter !== TOP_COMMUNITIES && communityFilter !== EVERYTHING && !communities.some((community) => community.name === communityFilter)) {
-      setCommunityFilter(TOP_COMMUNITIES);
-    }
-  }, [communities, communityFilter]);
+  // Drop a community filter that no longer exists (adjusting state during render).
+  if (communityFilter !== TOP_COMMUNITIES && communityFilter !== EVERYTHING && !communities.some((community) => community.name === communityFilter)) {
+    setCommunityFilter(TOP_COMMUNITIES);
+  }
 
   const selectCommunity = (community: string) => {
     setCommunityFilter((current) => current === community ? TOP_COMMUNITIES : community);
@@ -167,7 +167,7 @@ export function GraphViewer() {
         <p>Drag nodes · scroll to zoom · click to focus</p>
       </div>
       <div className="graph-toolbar">
-        <label><span className="sr-only">Choose graph</span><select value={name} onChange={(event) => setName(event.target.value as GraphName)}>
+        <label><span className="sr-only">Choose graph</span><select value={name} onChange={(event) => { setName(event.target.value as GraphName); setCommunityFilter(TOP_COMMUNITIES); }}>
           {GRAPH_NAMES.map((graphName) => <option key={graphName} value={graphName}>{graphName}</option>)}
         </select></label>
         <label><span className="sr-only">Filter by community</span><select aria-label="Filter by community" value={communityFilter} onChange={(event) => setCommunityFilter(event.target.value)}>
