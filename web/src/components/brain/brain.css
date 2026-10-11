@@ -76,6 +76,7 @@
 .brain-search-result span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brain-search-result strong { font-size: 13px; font-weight: 600; }
 .brain-search-result span { color: var(--ink-muted); font-size: 12px; }
+.brain-search-result mark { padding: 0 2px; border-radius: 3px; background: color-mix(in srgb, var(--accent) 25%, transparent); color: var(--ink); }
 
 .brain-layout {
   display: grid;

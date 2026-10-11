@@ -10,6 +10,7 @@ import { Reveal } from "@/components/shell/Reveal";
 import { PanelHeader } from "@/components/shell/panel-header";
 import { Reader } from "@/components/brain/Reader";
 import { Management } from "@/components/brain/Management";
+import { splitSnippet } from "@/components/brain/snippet";
 import "@/components/brain/brain.css";
 import { ApiError, api, type BrainBacklink, type BrainPage as BrainPageData, type BrainPageSummary, type BrainSearchResult } from "@/lib/api";
 
@@ -372,7 +373,7 @@ export default function BrainPage() {
               {!searchLoading && !searchError && !searchResults.length ? <p className="brain-muted">No pages match this search.</p> : null}
               {searchResults.map((result) => (
                 <button className="brain-search-result" key={result.path} type="button" disabled={saving || managementBusy} onClick={() => navigateToPage(result.path)}>
-                  <strong>{result.path}</strong><span>{result.snippet}</span>
+                  <strong>{result.path}</strong><span>{splitSnippet(result.snippet).map((part, index) => (part.hit ? <mark key={index}>{part.text}</mark> : part.text))}</span>
                 </button>
               ))}
             </div>
