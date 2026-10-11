@@ -85,17 +85,36 @@ def _group_label(display_name: str) -> str:
     return name or display_name
 
 
+THIRD_PARTY_BUCKET_PREFIX = "3p-"
+THIRD_PARTY_GROUP_MARKERS = ("claude", "gpt")
+
+
+def _is_third_party_group(display: str) -> bool:
+    lowered = display.lower()
+    return any(marker in lowered for marker in THIRD_PARTY_GROUP_MARKERS)
+
+
+def _is_third_party_bucket(bucket: dict) -> bool:
+    return str(bucket.get("bucketId") or "").startswith(THIRD_PARTY_BUCKET_PREFIX)
+
+
 def _windows(payload: dict, now: Callable[[], float]) -> list[dict]:
+    """Gemini-only windows. Third-party (Claude/GPT) buckets are dropped by id
+    prefix, and by group name as a fallback in case the ids are renamed."""
     windows = []
     groups = payload.get("groups") if isinstance(payload.get("groups"), list) else []
     for group in groups:
         if not isinstance(group, dict):
             continue
         display = str(group.get("displayName") or "")
+        if _is_third_party_group(display):
+            continue
         short = _group_label(display)
         buckets = group.get("buckets") if isinstance(group.get("buckets"), list) else []
         for bucket in buckets:
             if not isinstance(bucket, dict):
+                continue
+            if _is_third_party_bucket(bucket):
                 continue
             window = str(bucket.get("window") or bucket.get("bucketId") or "window")
             raw_fraction = bucket.get("remainingFraction")

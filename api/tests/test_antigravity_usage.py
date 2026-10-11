@@ -98,7 +98,7 @@ def _write_login(auth_dir, *, expired="2026-10-11T23:54:36Z", email="kerusanp@gm
     return path
 
 
-def test_fixture_maps_four_windows_with_labels_groups_and_percents(tmp_path):
+def test_fixture_maps_gemini_windows_and_excludes_third_party_group(tmp_path):
     _write_login(tmp_path)
     client = FakeClient()
 
@@ -118,27 +118,18 @@ def test_fixture_maps_four_windows_with_labels_groups_and_percents(tmp_path):
     assert result["extra_info"] == [["Plan", "Google AI Pro"]]
 
     windows = result["windows"]
+    # the Claude/GPT (3p-) group is dropped; only the Gemini windows remain
     assert [w["label"] for w in windows] == [
         "Gemini weekly",
         "Gemini 5-hour",
-        "Claude and GPT weekly",
-        "Claude and GPT 5-hour",
     ]
-    assert [w["group"] for w in windows] == [
-        "Gemini Models",
-        "Gemini Models",
-        "Claude and GPT models",
-        "Claude and GPT models",
-    ]
-    assert [w["window"] for w in windows] == ["weekly", "5h", "weekly", "5h"]
+    assert [w["group"] for w in windows] == ["Gemini Models", "Gemini Models"]
+    assert [w["window"] for w in windows] == ["weekly", "5h"]
+    assert all("3p-" not in w["legacy"]["bucketId"] for w in windows)
     assert windows[0]["percent_left"] == 92.7
     assert windows[0]["percent_used"] == 7.3
     assert windows[1]["percent_left"] == 98.0
     assert windows[1]["percent_used"] == 2.0
-    # absent remainingFraction counts as full
-    assert windows[2]["percent_left"] == 100.0
-    assert windows[2]["percent_used"] == 0.0
-    assert windows[3]["percent_left"] == 50.0
     assert windows[0]["resets_at"] == "2026-10-12T07:03:57Z"
 
     # reset_in is compact relative to the injected clock
@@ -156,7 +147,7 @@ def test_fixture_maps_four_windows_with_labels_groups_and_percents(tmp_path):
         return f"{minutes}m"
 
     assert windows[0]["reset_in"] == expect("2026-10-12T07:03:57Z")
-    assert windows[3]["reset_in"] == expect("2026-10-11T00:45:00Z")
+    assert windows[1]["reset_in"] == expect("2026-10-12T03:27:36Z")
 
     # sub-hour resets render as minutes only
     short = {"resetTime": "2026-10-01T00:45:00Z", "window": "5h", "remainingFraction": 1}
@@ -186,13 +177,41 @@ def test_plan_falls_back_to_current_tier_and_failure_is_non_fatal(tmp_path):
     )
     assert result["error"] is None
     assert result["extra_info"] == []
-    assert len(result["windows"]) == 4
+    assert len(result["windows"]) == 2
 
     client = FakeClient(load=FakeResponse(200, {"currentTier": {"name": "Free"}}))
     result = antigravity_usage.antigravity_provider(
         client, auth_dir=str(tmp_path), now=lambda: NOW
     )
     assert result["extra_info"] == [["Plan", "Free"]]
+
+
+def test_third_party_buckets_dropped_even_when_group_is_renamed():
+    payload = {
+        "groups": [
+            {
+                "displayName": "Renamed group",
+                "buckets": [
+                    {"bucketId": "3p-5h", "window": "5h", "remainingFraction": 0.1},
+                ],
+            },
+            {
+                "displayName": "Gemini Models",
+                "buckets": [
+                    {"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.5},
+                    {"bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.2},
+                ],
+            },
+            {
+                "displayName": "Claude Opus",
+                "buckets": [
+                    {"bucketId": "opus-5h", "window": "5h", "remainingFraction": 0.3},
+                ],
+            },
+        ]
+    }
+    windows = antigravity_usage._windows(payload, lambda: NOW)
+    assert [w["label"] for w in windows] == ["Gemini 5-hour"]
 
 
 def test_expired_token_reports_error_without_http_call(tmp_path):
@@ -268,7 +287,7 @@ def test_default_auth_dir_comes_from_settings(tmp_path, monkeypatch):
         dataclasses.replace(antigravity_usage.settings, antigravity_auth_dir=str(tmp_path)),
     )
     result = antigravity_usage.antigravity_provider(FakeClient(), now=lambda: NOW)
-    assert len(result["windows"]) == 4
+    assert len(result["windows"]) == 2
 
 
 def test_get_usage_includes_antigravity_and_reuses_cache(monkeypatch):
@@ -284,7 +303,7 @@ def test_get_usage_includes_antigravity_and_reuses_cache(monkeypatch):
     }
     calls = []
 
-    def fake_jcode_usage(zai_client=None):
+    def fake_jcode_usage():
         return legacy
 
     def fake_antigravity(http_client=None, *, auth_dir=None, last_used=None, now=None):
