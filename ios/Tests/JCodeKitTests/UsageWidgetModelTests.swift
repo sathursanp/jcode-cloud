@@ -150,3 +150,36 @@ private func days(_ count: Int, input: Int = 10, output: Int = 0, cacheRead: Int
     #expect(day.inputPlusOutput == 150)
     #expect(UsageWidgetModel.total([day, day]) == 300)
 }
+
+@Test func groupedProviderIsDetectedByGroupField() throws {
+    let antigravity = try decodeWidgetPayload(
+        CloudUsageProvider.self,
+        #"{"id":"antigravity","name":"Antigravity","windows":[{"label":"Gemini weekly","percent_used":0,"percent_left":100,"group":"Gemini Models","window":"weekly"}]}"#
+    )
+    #expect(UsageWidgetModel.isGroupedProvider(antigravity))
+    let claude = try provider(name: "Claude", windows: ["5-hour window", "7-day window"])
+    #expect(!UsageWidgetModel.isGroupedProvider(claude))
+}
+
+@Test func groupedCaptionShortensGroupAndWindow() {
+    func window(_ group: String?, _ kind: String?) -> CloudUsageWindow {
+        CloudUsageWindow(label: "x", percentUsed: 0, percentLeft: 100, group: group, window: kind)
+    }
+    #expect(UsageWidgetModel.groupedCaption(window("Gemini Models", "weekly")) == "Gemini weekly")
+    #expect(UsageWidgetModel.groupedCaption(window("Gemini Models", "5h")) == "Gemini 5-hour")
+    #expect(UsageWidgetModel.groupedCaption(window("Claude and GPT models", "weekly")) == "Claude/GPT weekly")
+    #expect(UsageWidgetModel.groupedCaption(window("Claude and GPT models", "5h")) == "Claude/GPT 5-hour")
+    #expect(UsageWidgetModel.groupedCaption(window("Claude and GPT models", nil)) == "Claude/GPT")
+    #expect(UsageWidgetModel.groupedCaption(window(nil, "5h")) == nil)
+}
+
+@Test func geminiGroupedWindowsMatchFiveHourAndWeeklyLabels() throws {
+    let antigravity = try decodeWidgetPayload(
+        CloudUsageProvider.self,
+        #"{"id":"antigravity","name":"Antigravity","windows":[{"label":"Gemini 5-hour","percent_used":5,"percent_left":95,"group":"Gemini Models","window":"5h"},{"label":"Gemini weekly","percent_used":20,"percent_left":80,"group":"Gemini Models","window":"weekly"}]}"#
+    )
+    #expect(UsageWidgetModel.window(.fiveHour, in: antigravity)?.label == "Gemini 5-hour")
+    #expect(UsageWidgetModel.window(.weekly, in: antigravity)?.label == "Gemini weekly")
+    #expect(!UsageWidgetModel.isChartProvider(antigravity))
+    #expect(UsageWidgetModel.isGroupedProvider(antigravity))
+}

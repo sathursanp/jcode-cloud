@@ -8,11 +8,12 @@ import { Panel } from "@/components/shell/Panel";
 import { QuietButton } from "@/components/shell/QuietButton";
 import { Reveal } from "@/components/shell/Reveal";
 import { SkeletonLine } from "@/components/shell/SkeletonLine";
-import type { ProviderUsage, SessionSummary, TokenSeriesPoint, TokenProvider, UsageResponse } from "@/lib/api";
+import type { ProviderUsage, ProviderWindow, SessionSummary, TokenSeriesPoint, TokenProvider, UsageResponse } from "@/lib/api";
 import { clampPercent, formatCompact, formatExact, formatRelativeTime, formatResetTime, providerStatus, shortSessionName } from "./dashboard-utils";
 import styles from "./dashboard.module.css";
 import { useDashboardData } from "./use-dashboard-data";
 import { useDashboardGateway, type DashboardGatewayState } from "./use-dashboard-gateway";
+import { groupHeadingText, groupUsageWindows, groupedWindowLabel, hasUsageGroups, planFromExtraInfo } from "./usage-groups";
 
 export default function Dashboard() {
   const data = useDashboardData();
@@ -149,13 +150,16 @@ function ProviderCard({ provider }: { provider: ProviderUsage }) {
     : provider.windows.some((window) => clampPercent(window.percent_left) <= 0);
   const low = provider.windows.some((window) => clampPercent(window.percent_left) <= 10);
   const status = providerStatus({ missing: provider.missing, error: provider.error, depleted, low });
+  const grouped = hasUsageGroups(provider.windows);
+  const plan = planFromExtraInfo(provider.extra_info);
+  const subtitle = [provider.source || provider.kind, plan].filter(Boolean).join(" · ");
 
   return (
     <article className={styles.providerCard} data-depleted={status === "depleted"}>
       <div className={styles.providerHeading}>
         <div>
           <h3>{provider.name}</h3>
-          <p>{provider.source || provider.kind}</p>
+          <p>{subtitle}</p>
         </div>
         <span className={styles.providerState} data-depleted={status === "depleted"} data-status={status}>
           <span className={styles.statusDot} data-status={status} aria-hidden="true" />
@@ -165,24 +169,34 @@ function ProviderCard({ provider }: { provider: ProviderUsage }) {
 
       {status === "error" && provider.error && <ErrorMessage>{`provider usage error: ${provider.error}`}</ErrorMessage>}
       {provider.windows.length ? (
-        <div className={styles.usageWindows}>
-          {provider.windows.map((window) => {
-            const left = clampPercent(window.percent_left);
-            const warning = left <= 10;
-            return (
-              <div className={styles.usageWindow} key={`${provider.id}-${window.label}`}>
-                <div className={styles.usageLabel}>
-                  <span>{window.label}</span>
-                  <strong data-warning={warning}>{Math.round(left)}% left</strong>
-                </div>
-                <div className={styles.progressTrack} role="progressbar" aria-label={`${provider.name} ${window.label} remaining`} aria-valuenow={left} aria-valuemin={0} aria-valuemax={100}>
-                  <span className={styles.progressFill} data-warning={warning} style={{ width: `${left}%` }} />
-                </div>
-                <p className={styles.resetTime}>{formatResetTime(window.resets_at)}</p>
-              </div>
-            );
-          })}
-        </div>
+        grouped ? (
+          <div className={styles.usageWindows}>
+            {groupUsageWindows(provider.windows).map((bucket) => (
+              <section className={styles.usageGroup} key={`${provider.id}-group-${bucket.group ?? "ungrouped"}`}>
+                {bucket.group && <h4 className={styles.usageGroupHeading}>{groupHeadingText(bucket.group)}</h4>}
+                {bucket.windows.map((window) => (
+                  <UsageWindowRow
+                    key={`${provider.id}-${window.group ?? ""}-${window.label}`}
+                    label={groupedWindowLabel(window)}
+                    ariaLabel={`${provider.name} ${bucket.group ? `${bucket.group} ` : ""}${groupedWindowLabel(window)}`}
+                    window={window}
+                  />
+                ))}
+              </section>
+            ))}
+          </div>
+        ) : (
+          <div className={styles.usageWindows}>
+            {provider.windows.map((window) => (
+              <UsageWindowRow
+                key={`${provider.id}-${window.label}`}
+                label={window.label}
+                ariaLabel={`${provider.name} ${window.label}`}
+                window={window}
+              />
+            ))}
+          </div>
+        )
       ) : extra.length ? (
         <dl className={styles.providerDetails}>
           {extra.map(([label, value], index) => (
@@ -193,6 +207,23 @@ function ProviderCard({ provider }: { provider: ProviderUsage }) {
 
       <p className={styles.lastUsed}>Last used {provider.last_used ? formatRelativeTime(provider.last_used) : "never"}</p>
     </article>
+  );
+}
+
+function UsageWindowRow({ label, ariaLabel, window }: { label: string; ariaLabel: string; window: ProviderWindow }) {
+  const left = clampPercent(window.percent_left);
+  const warning = left <= 10;
+  return (
+    <div className={styles.usageWindow}>
+      <div className={styles.usageLabel}>
+        <span>{label}</span>
+        <strong data-warning={warning}>{Math.round(left)}% left</strong>
+      </div>
+      <div className={styles.progressTrack} role="progressbar" aria-label={`${ariaLabel} remaining`} aria-valuenow={left} aria-valuemin={0} aria-valuemax={100}>
+        <span className={styles.progressFill} data-warning={warning} style={{ width: `${left}%` }} />
+      </div>
+      <p className={styles.resetTime}>{formatResetTime(window.resets_at)}</p>
+    </div>
   );
 }
 

@@ -43,7 +43,7 @@ private struct ProviderGlyphStyle {
             self = ProviderGlyphStyle(letter: "C", fill: Theme.brandClaude, ink: Theme.textPrimary, symbol: nil)
         } else if key.contains("chatgpt") || key.contains("openai") {
             self = ProviderGlyphStyle(letter: "G", fill: Theme.brandOpenAI, ink: Theme.textPrimary, symbol: nil)
-        } else if key.contains("gemini") {
+        } else if key.contains("gemini") || key.contains("antigravity") {
             self = ProviderGlyphStyle(letter: "✦", fill: Theme.brandGemini, ink: Theme.textPrimary, symbol: nil)
         } else if key.contains("z.ai") || key == "zai" {
             self = ProviderGlyphStyle(letter: "Z", fill: Theme.graphViolet, ink: Theme.textPrimary, symbol: nil)
@@ -98,6 +98,7 @@ struct UsageProviderCard: View {
 
     private var fiveHour: CloudUsageWindow? { UsageWidgetModel.window(.fiveHour, in: provider) }
     private var weekly: CloudUsageWindow? { UsageWidgetModel.window(.weekly, in: provider) }
+    private var grouped: Bool { UsageWidgetModel.isGroupedProvider(provider) }
     private var providerDays: [TokenDay] {
         tokens.map { UsageWidgetModel.series(for: provider.name, in: $0) } ?? []
     }
@@ -120,10 +121,10 @@ struct UsageProviderCard: View {
                         .overlay { Capsule().stroke(Theme.border, lineWidth: 1) }
                 }
             }
-            if fiveHour == nil && weekly == nil {
-                chartBody
-            } else {
+            if grouped || fiveHour != nil || weekly != nil {
                 ringBody
+            } else {
+                chartBody
             }
             Spacer(minLength: 0)
             if let lastUsed = provider.lastUsed, !lastUsed.isEmpty {
@@ -137,7 +138,35 @@ struct UsageProviderCard: View {
         .accessibilityElement(children: .contain)
     }
 
+    @ViewBuilder
     private var ringBody: some View {
+        if grouped {
+            groupedRingBody
+        } else {
+            pairRingBody
+        }
+    }
+
+    /// Antigravity-style providers: every window in API order, as a 2 x 2 grid of compact rings.
+    private var groupedRingBody: some View {
+        LazyVGrid(
+            columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+            alignment: .center,
+            spacing: 4
+        ) {
+            ForEach(provider.windows) { window in
+                QuotaRing(
+                    kind: window.window?.lowercased() == "5h" ? .fiveHour : .weekly,
+                    window: window,
+                    caption: UsageWidgetModel.groupedCaption(window),
+                    compact: true
+                )
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var pairRingBody: some View {
         HStack(alignment: .top, spacing: 0) {
             Spacer(minLength: 0)
             if let fiveHour {
@@ -168,33 +197,43 @@ struct UsageProviderCard: View {
     }
 }
 
-/// One quota window as a 66pt ring: 7pt stroke, round cap from the top, remaining percent in the centre.
+/// One quota window as a ring: round cap from the top, remaining percent in the centre.
+/// Default is 66pt with a 7pt stroke. `compact` is a 36pt ring for the grouped 2 x 2 grid, with no reset line.
 /// Accent by default, warning at 30% or less remaining, error at 10% or less.
 struct QuotaRing: View {
     let kind: QuotaWindowKind
     let window: CloudUsageWindow
+    /// Overrides the default "5h" / "Weekly" caption, e.g. "Gemini weekly" for grouped windows.
+    var caption: String? = nil
+    var compact: Bool = false
 
     var body: some View {
         let remaining = min(max(window.remainingPercent, 0), 100)
-        let caption = kind == .fiveHour ? "5h" : "Weekly"
-        VStack(spacing: 6) {
+        let label = caption ?? (kind == .fiveHour ? "5h" : "Weekly")
+        let diameter: CGFloat = compact ? 36 : 66
+        let stroke: CGFloat = compact ? 4.5 : 7
+        VStack(spacing: compact ? 4 : 6) {
             ZStack {
                 Circle()
-                    .stroke(Theme.border, lineWidth: 7)
+                    .stroke(Theme.border, lineWidth: stroke)
                 Circle()
                     .trim(from: 0, to: remaining / 100)
-                    .stroke(ringTint(remaining), style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                    .stroke(ringTint(remaining), style: StrokeStyle(lineWidth: stroke, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Text("\(Int(remaining.rounded()))%")
-                    .font(Theme.sans(14, weight: .semibold))
+                    .font(Theme.sans(compact ? 11 : 14, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
                     .monospacedDigit()
+                    .minimumScaleFactor(0.7)
+                    .lineLimit(1)
             }
-            .frame(width: 66, height: 66)
-            Text(caption)
-                .font(Theme.sans(12))
+            .frame(width: diameter, height: diameter)
+            Text(label)
+                .font(Theme.sans(compact ? 11 : 12))
                 .foregroundStyle(Theme.textSecondary)
-            if let reset = window.resetIn, !reset.isEmpty {
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            if !compact, let reset = window.resetIn, !reset.isEmpty {
                 Text("resets \(reset)")
                     .font(Theme.mono(11))
                     .foregroundStyle(Theme.textTertiary)
@@ -205,7 +244,7 @@ struct QuotaRing: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText(caption: caption, remaining: remaining))
+        .accessibilityLabel(accessibilityText(caption: label, remaining: remaining))
     }
 
     private func ringTint(_ remaining: Double) -> Color {

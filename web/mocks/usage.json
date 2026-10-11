@@ -22,33 +22,43 @@
       "last_used": "2026-09-12T14:49:00Z"
     },
     {
-      "id": "zai",
-      "name": "Z.AI coding plan",
-      "kind": "coding_plan",
-      "source": "live quota",
-      "windows": [
-        {
-          "label": "5-hour window",
-          "percent_used": 4,
-          "percent_left": 96,
-          "resets_at": "2026-09-12T19:25:29Z"
-        },
-        {
-          "label": "Weekly window",
-          "percent_used": 1,
-          "percent_left": 99,
-          "resets_at": "2026-09-19T04:39:41Z"
-        }
-      ],
-      "last_used": "2026-09-12T15:12:00Z"
-    },
-    {
       "id": "deepseek",
       "name": "DeepSeek",
       "kind": "api_key",
       "source": "balance",
       "windows": [],
       "last_used": "2026-09-12T14:53:00Z"
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "kind": "subscription",
+      "source": "live",
+      "windows": [
+        {
+          "label": "Gemini weekly",
+          "percent_used": 7,
+          "percent_left": 93,
+          "resets_at": "2026-09-19T04:00:00Z",
+          "group": "Gemini Models",
+          "window": "weekly"
+        },
+        {
+          "label": "Gemini 5-hour",
+          "percent_used": 2,
+          "percent_left": 98,
+          "resets_at": "2026-09-12T22:30:00Z",
+          "group": "Gemini Models",
+          "window": "5h"
+        }
+      ],
+      "extra_info": [
+        [
+          "Plan",
+          "Google AI Pro"
+        ]
+      ],
+      "last_used": "2026-09-12T16:40:00Z"
     }
   ],
   "fetched_at": "2026-09-12T17:23:00Z"

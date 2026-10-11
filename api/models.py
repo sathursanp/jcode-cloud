@@ -43,6 +43,8 @@ class UsageWindow(APIModel):
     percent_left: float
     resets_at: str | None = None
     reset_in: str | None = None
+    group: str | None = None
+    window: str | None = None
     legacy: dict[str, Any] = Field(default_factory=dict)
 
 

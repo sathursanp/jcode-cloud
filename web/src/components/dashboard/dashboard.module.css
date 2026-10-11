@@ -333,6 +333,20 @@
   min-width: 0;
 }
 
+.usageGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  min-width: 0;
+}
+
+.usageGroupHeading {
+  margin: 4px 0 -4px;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
 .usageLabel {
   margin-bottom: 7px;
   color: var(--ink-muted);
