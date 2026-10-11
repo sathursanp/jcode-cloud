@@ -55,9 +55,12 @@ extension AppModel {
     func refreshDashboard(query: String? = nil) async {
         guard let client = cloudClient else { return }
         do {
-            cloudState.usage = try await client.fetchUsage(refresh: false)
-            cloudState.tokens = try await client.fetchTokens(refresh: false)
-            cloudState.cloudSessions = try await client.fetchSessions(limit: 10, query: query).sessions
+            async let usage = client.fetchUsage(refresh: false)
+            async let tokens = client.fetchTokens(refresh: false)
+            async let sessions = client.fetchSessions(limit: 10, query: query)
+            cloudState.usage = try await usage
+            cloudState.tokens = try await tokens
+            cloudState.cloudSessions = try await sessions.sessions
             cloudState.errorMessage = nil
         } catch {
             cloudState.errorMessage = error.localizedDescription
