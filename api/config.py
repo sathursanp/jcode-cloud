@@ -23,6 +23,7 @@ class Settings:
     sessions_db: str = "/home/ubuntu/.jcode/session-metadata-v1.sqlite3"
     rollup_path: str = "/home/ubuntu/.jcode/usage-rollup.json"
     mac_usage_path: str = "/home/ubuntu/.jcode/usage-mac.json"
+    antigravity_auth_dir: str = "/home/ubuntu/.local/share/cliproxyapi-antigravity/auth"
     provider_activity_path: str = "/home/ubuntu/.jcode/provider_activity.json"
     graphs_dir: str = "/home/ubuntu/.jcode/graphs"
     brain_dir: str = "/home/ubuntu/brain"
@@ -58,6 +59,9 @@ def load_settings() -> Settings:
         sessions_db=os.environ.get("JCODE_SESSIONS_DB", Settings.sessions_db),
         rollup_path=os.environ.get("JCODE_ROLLUP_PATH", Settings.rollup_path),
         mac_usage_path=os.environ.get("JCODE_MAC_USAGE_PATH", Settings.mac_usage_path),
+        antigravity_auth_dir=os.environ.get(
+            "JCODE_ANTIGRAVITY_AUTH_DIR", Settings.antigravity_auth_dir
+        ),
         provider_activity_path=os.environ.get(
             "JCODE_PROVIDER_ACTIVITY_PATH", Settings.provider_activity_path
         ),

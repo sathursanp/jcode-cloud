@@ -13,8 +13,10 @@ from typing import Any, Callable
 import httpx
 
 try:
+    from . import antigravity_usage
     from .config import DEFAULT_RUNTIME_DIR, settings
 except ImportError:  # pragma: no cover - supports `cd api` local imports
+    import antigravity_usage
     from config import DEFAULT_RUNTIME_DIR, settings
 
 
@@ -392,12 +394,30 @@ def usage_from_legacy(legacy: dict) -> dict:
     }
 
 
+def _antigravity_last_used(legacy: dict) -> str | None:
+    for provider in legacy.get("providers", []) if isinstance(legacy.get("providers"), list) else []:
+        if not isinstance(provider, dict):
+            continue
+        if "antigravity cliproxy" in str(provider.get("provider_name") or "").lower():
+            return _last_used(provider.get("extra_info"))
+    return None
+
+
+def _build_usage(zai_client: Any = None) -> dict:
+    legacy = _run_jcode_usage(zai_client)
+    payload = usage_from_legacy(legacy)
+    payload["providers"].append(
+        antigravity_usage.antigravity_provider(last_used=_antigravity_last_used(legacy))
+    )
+    return payload
+
+
 def get_usage(force: bool = False, zai_client: Any = None) -> dict:
     with _usage_lock:
         fresh = _usage_cache["payload"] is not None
         aged = time.time() - _usage_cache["at"] > USAGE_TTL_SECS
         if force or not fresh or aged:
-            _usage_cache["payload"] = usage_from_legacy(_run_jcode_usage(zai_client))
+            _usage_cache["payload"] = _build_usage(zai_client)
             _usage_cache["at"] = time.time()
         return _usage_cache["payload"]
 
