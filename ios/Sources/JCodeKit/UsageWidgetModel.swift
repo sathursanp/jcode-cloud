@@ -35,6 +35,25 @@ public enum UsageWidgetModel {
         provider.windows.first { matches($0.label, kind) }
     }
 
+    /// Grouped mode: some window reports a `group` (Antigravity per-model quotas).
+    /// Such a provider shows every window in API order instead of the 5-hour and weekly pair.
+    public static func isGroupedProvider(_ provider: CloudUsageProvider) -> Bool {
+        provider.windows.contains { $0.group != nil }
+    }
+
+    /// Ring caption for a grouped window: short group plus window word, e.g. "Gemini weekly",
+    /// "Claude/GPT 5-hour". Nil when the window has no group.
+    public static func groupedCaption(_ window: CloudUsageWindow) -> String? {
+        guard let group = window.group else { return nil }
+        let name = shortGroup(group)
+        guard let kind = window.window?.lowercased(), !kind.isEmpty else { return name }
+        switch kind {
+        case "weekly": return "\(name) weekly"
+        case "5h": return "\(name) 5-hour"
+        default: return "\(name) \(kind)"
+        }
+    }
+
     /// Chart mode: the provider reports neither a 5-hour nor a weekly window.
     public static func isChartProvider(_ provider: CloudUsageProvider) -> Bool {
         window(.fiveHour, in: provider) == nil && window(.weekly, in: provider) == nil
@@ -103,6 +122,15 @@ public enum UsageWidgetModel {
         if count >= 1_000_000 { return String(format: "%.1fM", count / 1_000_000) }
         if count >= 1_000 { return String(format: "%.1fK", count / 1_000) }
         return String(value)
+    }
+
+    private static func shortGroup(_ group: String) -> String {
+        let text = group.lowercased()
+        if text.contains("gemini") { return "Gemini" }
+        if text.contains("claude") && text.contains("gpt") { return "Claude/GPT" }
+        if text.contains("claude") { return "Claude" }
+        if text.contains("gpt") { return "GPT" }
+        return group.trimmingCharacters(in: .whitespaces)
     }
 
     private static func matches(_ label: String, _ kind: QuotaWindowKind) -> Bool {

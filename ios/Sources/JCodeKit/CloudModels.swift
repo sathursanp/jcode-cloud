@@ -63,6 +63,10 @@ public struct CloudUsageWindow: Codable, Equatable, Sendable, Identifiable {
     public var percentLeft: Double
     public var resetsAt: String?
     public var resetIn: String?
+    /// Optional quota group, e.g. "Gemini Models" or "Claude and GPT models" (Antigravity).
+    public var group: String?
+    /// Optional window kind: "weekly" or "5h".
+    public var window: String?
 
     public var remainingPercent: Double {
         max(0, min(100, percentLeft > 0 || percentUsed == 0 ? percentLeft : 100 - percentUsed))
@@ -70,7 +74,7 @@ public struct CloudUsageWindow: Codable, Equatable, Sendable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case label, percentUsed = "percent_used", percentLeft = "percent_left"
-        case resetsAt = "resets_at", resetIn = "reset_in"
+        case resetsAt = "resets_at", resetIn = "reset_in", group, window
     }
 
     public init(from decoder: Decoder) throws {
@@ -80,6 +84,26 @@ public struct CloudUsageWindow: Codable, Equatable, Sendable, Identifiable {
         percentLeft = c.value(Double.self, forKey: .percentLeft, default: 0)
         resetsAt = c.optional(String.self, forKey: .resetsAt)
         resetIn = c.optional(String.self, forKey: .resetIn)
+        group = c.optional(String.self, forKey: .group)
+        window = c.optional(String.self, forKey: .window)
+    }
+
+    public init(
+        label: String,
+        percentUsed: Double,
+        percentLeft: Double,
+        resetsAt: String? = nil,
+        resetIn: String? = nil,
+        group: String? = nil,
+        window: String? = nil
+    ) {
+        self.label = label
+        self.percentUsed = percentUsed
+        self.percentLeft = percentLeft
+        self.resetsAt = resetsAt
+        self.resetIn = resetIn
+        self.group = group
+        self.window = window
     }
 }
 

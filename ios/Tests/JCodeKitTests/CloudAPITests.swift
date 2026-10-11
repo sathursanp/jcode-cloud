@@ -539,3 +539,26 @@ private func lastBodyString(_ data: Data?) -> String {
     #expect(sparse.name == "")
 }
 }
+
+@Test func decodesAntigravityGroupedWindowsInAPIOrder() throws {
+    let usage = try decode(
+        CloudUsageResponse.self,
+        #"{"providers":[{"id":"antigravity","name":"Antigravity","provider_name":"Antigravity","kind":"oauth","source":"cli","extra_info":[["Plan","Google AI Pro"]],"windows":[{"label":"Gemini weekly","percent_used":20,"percent_left":80,"reset_in":"3d","group":"Gemini Models","window":"weekly"},{"label":"Gemini 5-hour","percent_used":5,"percent_left":95,"group":"Gemini Models","window":"5h"},{"label":"Claude and GPT weekly","percent_used":60,"percent_left":40,"group":"Claude and GPT models","window":"weekly"},{"label":"Claude and GPT 5-hour","percent_used":90,"percent_left":10,"group":"Claude and GPT models","window":"5h"}]}]}"#
+    )
+    let provider = try #require(usage.providers.first)
+    #expect(provider.id == "antigravity")
+    #expect(provider.name == "Antigravity")
+    #expect(provider.extraInfo == [["Plan", "Google AI Pro"]])
+    #expect(provider.windows.map(\.label) == ["Gemini weekly", "Gemini 5-hour", "Claude and GPT weekly", "Claude and GPT 5-hour"])
+    #expect(provider.windows.map(\.id) == provider.windows.map(\.label))
+    #expect(provider.windows.map(\.group) == ["Gemini Models", "Gemini Models", "Claude and GPT models", "Claude and GPT models"])
+    #expect(provider.windows.map(\.window) == ["weekly", "5h", "weekly", "5h"])
+    #expect(provider.windows[3].remainingPercent == 10)
+
+    let plain = try decode(CloudUsageWindow.self, #"{"label":"5-hour window","percent_used":1,"percent_left":99}"#)
+    #expect(plain.group == nil)
+    #expect(plain.window == nil)
+
+    let manual = CloudUsageWindow(label: "Gemini weekly", percentUsed: 0, percentLeft: 100)
+    #expect(manual.group == nil && manual.window == nil)
+}
