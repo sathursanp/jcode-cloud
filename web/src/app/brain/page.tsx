@@ -11,6 +11,7 @@ import { PanelHeader } from "@/components/shell/panel-header";
 import { Reader } from "@/components/brain/Reader";
 import { Management } from "@/components/brain/Management";
 import { splitSnippet } from "@/components/brain/snippet";
+import { useIsClient } from "@/lib/use-is-client";
 import "@/components/brain/brain.css";
 import { ApiError, api, type BrainBacklink, type BrainPage as BrainPageData, type BrainPageSummary, type BrainSearchResult } from "@/lib/api";
 
@@ -69,6 +70,31 @@ export default function BrainPage() {
   const saveRequestRef = useRef(0);
   const currentUrlRef = useRef("");
   const routeLeaveApprovedRef = useRef<string | null>(null);
+  const isClient = useIsClient();
+  const [urlSynced, setUrlSynced] = useState(false);
+  const [resetPath, setResetPath] = useState(DEFAULT_PATH);
+
+  // Read the deep-link path once on the client, without a synchronous setState in an effect.
+  if (isClient && !urlSynced) {
+    setUrlSynced(true);
+    const initial = new URL(browserUrl(), window.location.origin);
+    if (initial.pathname === "/brain") setSelectedPath(initial.searchParams.get("path") || DEFAULT_PATH);
+  }
+  // Reset page state when the selected path changes (adjusting state during render).
+  if (resetPath !== selectedPath) {
+    setResetPath(selectedPath);
+    setPageLoading(true);
+    setPageError("");
+    setBacklinksError("");
+    setBacklinks([]);
+    setPage(null);
+    setDraft("");
+    setMode("preview");
+    setSaveState("idle");
+    setSaveError("");
+    setStale(false);
+    setSelectedFolder(selectedPath.split("/").slice(0, -1).join("/"));
+  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -79,14 +105,7 @@ export default function BrainPage() {
   useEffect(() => { draftRef.current = draft; }, [draft]);
 
   useEffect(() => {
-    const currentUrl = browserUrl();
-    const initial = new URL(currentUrl, window.location.origin);
-    currentUrlRef.current = currentUrl;
-    if (initial.pathname === "/brain") {
-      const initialPath = initial.searchParams.get("path") || DEFAULT_PATH;
-      selectedPathRef.current = initialPath;
-      setSelectedPath(initialPath);
-    }
+    currentUrlRef.current = browserUrl();
     const updateFromHistory = (event: PopStateEvent) => {
       const nextUrl = browserUrl();
       const previousUrl = currentUrlRef.current || nextUrl;
@@ -175,8 +194,6 @@ export default function BrainPage() {
 
   useEffect(() => {
     let active = true;
-    setPagesLoading(true);
-    setPagesError("");
     api.brainPages()
       .then((result) => { if (active) setPages(sortPages(result)); })
       .catch((error: unknown) => { if (active) setPagesError(errorMessage(error, "Could not load Brain pages.")); })
@@ -186,20 +203,9 @@ export default function BrainPage() {
 
   useEffect(() => {
     let active = true;
-    setPageLoading(true);
-    setPageError("");
-    setBacklinksError("");
-    setBacklinks([]);
-    setPage(null);
     pageRef.current = null;
-    setDraft("");
     draftRef.current = "";
-    setMode("preview");
-    setSaveState("idle");
-    setSaveError("");
-    setStale(false);
     staleRef.current = false;
-    setSelectedFolder(selectedPath.split("/").slice(0, -1).join("/"));
     api.brainPage(selectedPath)
       .then((result) => {
         if (!active) return;
@@ -218,12 +224,7 @@ export default function BrainPage() {
 
   useEffect(() => {
     const normalizedQuery = query.trim();
-    if (!normalizedQuery) {
-      setSearchResults([]);
-      setSearchError("");
-      setSearchLoading(false);
-      return;
-    }
+    if (!normalizedQuery) return;
     let active = true;
     const timeout = window.setTimeout(() => {
       setSearchLoading(true);
@@ -365,7 +366,14 @@ export default function BrainPage() {
       <Reveal className="brain-search-reveal">
         <Panel className="brain-search" aria-label="Search Brain pages">
           <label className="brain-search-label" htmlFor="brain-search-input">Search pages</label>
-          <input id="brain-search-input" className="brain-search-input" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a page or phrase…" />
+          <input id="brain-search-input" className="brain-search-input" type="search" value={query} onChange={(event) => {
+            const next = event.target.value;
+            setQuery(next);
+            if (next.trim()) return;
+            setSearchResults([]);
+            setSearchError("");
+            setSearchLoading(false);
+          }} placeholder="Find a page or phrase…" />
           {query.trim() ? (
             <div className="brain-search-results" aria-live="polite">
               {searchLoading ? <p className="brain-muted">Searching…</p> : null}

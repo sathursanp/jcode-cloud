@@ -119,11 +119,13 @@ export function Editor({ value, onChange, pages, onSave, disabled = false }: Edi
   const disabledRef = useRef(disabled);
   const suppressChangeRef = useRef(false);
 
-  onChangeRef.current = onChange;
-  onSaveRef.current = onSave;
-  pagesRef.current = pages;
-  valueRef.current = value;
-  disabledRef.current = disabled;
+  useEffect(() => {
+    onChangeRef.current = onChange;
+    onSaveRef.current = onSave;
+    pagesRef.current = pages;
+    valueRef.current = value;
+    disabledRef.current = disabled;
+  });
 
   useEffect(() => {
     const parent = containerRef.current;

@@ -33,11 +33,17 @@ export function Management({ selectedPath, selectedRevision, folderPath, onSelec
   const busyRef = useRef(false);
   const locked = busy || disabled;
   const mutationDisabled = locked || dirty;
+  const loadKey = `${showTrash}|${refresh}|${refreshToken}`;
+  const [loadedKey, setLoadedKey] = useState(loadKey);
+  // Restart the loading state whenever the list to load changes (adjusting state during render).
+  if (loadedKey !== loadKey) {
+    setLoadedKey(loadKey);
+    setLoading(true);
+    setError("");
+  }
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError("");
     const load = showTrash ? brainManagement.trash().then((items) => { if (active) setTrash(items); })
       : brainManagement.tree().then((root) => { if (active) setTree(root); });
     load.catch((reason: unknown) => { if (active) setError(message(reason)); })
