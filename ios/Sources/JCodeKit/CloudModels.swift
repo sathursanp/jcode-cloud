@@ -820,3 +820,30 @@ public struct CloudGraphResponse: Codable, Equatable, Sendable {
         trimmed = c.value(Bool.self, forKey: .trimmed, default: false)
     }
 }
+
+public struct CloudSessionAttachment: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var size: Int
+    public var mimeType: String
+    public var state: String
+
+    private enum CodingKeys: String, CodingKey { case id, name, size, mimeType = "mime_type", state }
+
+    public init(id: String, name: String, size: Int, mimeType: String, state: String = "pending") {
+        self.id = id
+        self.name = name
+        self.size = size
+        self.mimeType = mimeType
+        self.state = state
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.value(String.self, forKey: .id, default: "")
+        name = c.value(String.self, forKey: .name, default: "")
+        size = c.value(Int.self, forKey: .size, default: 0)
+        mimeType = c.value(String.self, forKey: .mimeType, default: "application/octet-stream")
+        state = c.value(String.self, forKey: .state, default: "")
+    }
+}

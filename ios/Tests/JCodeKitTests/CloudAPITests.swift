@@ -11,6 +11,7 @@ private final class CloudMockState: @unchecked Sendable {
     private let lock = NSLock()
     private var handler: ((URLRequest) -> (Int, Data))?
     private var lastRequest: URLRequest?
+    private var lastBodyData: Data?
 
     func setHandler(_ handler: @escaping (URLRequest) -> (Int, Data)) {
         lock.lock()
@@ -22,13 +23,34 @@ private final class CloudMockState: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         lastRequest = request
+        lastBodyData = request.httpBody ?? Self.drain(request.httpBodyStream)
         return handler?(request)
+    }
+
+    private static func drain(_ stream: InputStream?) -> Data? {
+        guard let stream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count <= 0 { break }
+            data.append(buffer, count: count)
+        }
+        return data
     }
 
     func lastURL() -> URL? {
         lock.lock()
         defer { lock.unlock() }
         return lastRequest?.url
+    }
+
+    func lastBody() -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastBodyData
     }
 }
 
@@ -57,6 +79,39 @@ private final class CloudMockURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+private final class AttachmentMockURLProtocol: URLProtocol {
+    static let state = CloudMockState()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let (status, data) = Self.state.response(for: request),
+            let url = request.url,
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private func attachmentMockSession() -> URLSession {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [AttachmentMockURLProtocol.self]
+    return URLSession(configuration: configuration)
 }
 
 private func mockSession() -> URLSession {
@@ -405,4 +460,82 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     }
 
     session.invalidateAndCancel()
+}
+
+private func lastBodyString(_ data: Data?) -> String {
+    String(decoding: data ?? Data(), as: UTF8.self)
+}
+
+@Test func multipartUploadBodyCarriesOneFilePartWithBytes() throws {
+    let bytes = Data([0x89, 0x50, 0x4E, 0x47, 0x00, 0xFF])
+    let body = CloudAPIClient.multipartBody(
+        boundary: "BOUNDARY123", filename: "x.png", mimeType: "image/png", data: bytes
+    )
+    let text = String(decoding: body, as: UTF8.self)
+    #expect(text.hasPrefix("--BOUNDARY123\r\n"))
+    #expect(text.contains("Content-Disposition: form-data; name=\"file\"; filename=\"x.png\"\r\n"))
+    #expect(text.contains("Content-Type: image/png\r\n\r\n"))
+    #expect(text.hasSuffix("\r\n--BOUNDARY123--\r\n"))
+    #expect(body.range(of: bytes) != nil)
+
+    let hostile = CloudAPIClient.multipartBody(
+        boundary: "B", filename: "a\"b\r\nc.txt", mimeType: "text/plain", data: Data()
+    )
+    let hostileText = String(decoding: hostile, as: UTF8.self)
+    #expect(hostileText.contains("filename=\"a_b__c.txt\""))
+}
+
+@Suite(.serialized) struct CloudAttachmentTransportTests {
+@Test func uploadAttachmentPostsMultipartAndDecodesRecord() async throws {
+    AttachmentMockURLProtocol.state.setHandler { _ in
+        (201, Data(#"{"id":"attachment_\#(String(repeating: "a", count: 32))","name":"x.png","size":6,"mime_type":"image/png","state":"pending"}"#.utf8))
+    }
+    let client = CloudAPIClient(baseURL: URL(string: "http://127.0.0.1:8081")!, session: attachmentMockSession())
+    let uploaded = try await client.uploadAttachment(
+        sessionID: "session_abc", data: Data([1, 2, 3, 4, 5, 6]), filename: "x.png", mimeType: "image/png"
+    )
+    #expect(uploaded.id == "attachment_" + String(repeating: "a", count: 32))
+    #expect(uploaded.size == 6)
+    #expect(uploaded.mimeType == "image/png")
+    #expect(uploaded.state == "pending")
+    #expect(AttachmentMockURLProtocol.state.lastURL()?.path == "/api/v2/sessions/session_abc/attachments")
+    let body = lastBodyString(AttachmentMockURLProtocol.state.lastBody())
+    #expect(body.contains("name=\"file\"; filename=\"x.png\""))
+    #expect(body.contains("Content-Type: image/png"))
+}
+
+@Test func sessionActionIncludesAttachmentIDsOnlyWhenNonEmpty() async throws {
+    AttachmentMockURLProtocol.state.setHandler { _ in
+        (200, Data(#"{"ok":true,"session_id":"session_abc","action":"message","delivery":"queued"}"#.utf8))
+    }
+    let client = CloudAPIClient(baseURL: URL(string: "http://127.0.0.1:8081")!, session: attachmentMockSession())
+
+    _ = try await client.performSessionAction(sessionID: "session_abc", action: "message", content: "hi")
+    let without = try #require(JSONSerialization.jsonObject(with: AttachmentMockURLProtocol.state.lastBody() ?? Data()) as? [String: Any])
+    #expect(without["attachment_ids"] == nil)
+
+    let ids = ["attachment_" + String(repeating: "b", count: 32)]
+    _ = try await client.performSessionAction(
+        sessionID: "session_abc", action: "message", content: "hi", attachmentIDs: ids
+    )
+    let with = try #require(JSONSerialization.jsonObject(with: AttachmentMockURLProtocol.state.lastBody() ?? Data()) as? [String: Any])
+    #expect(with["attachment_ids"] as? [String] == ids)
+    #expect(with["content"] as? String == "hi")
+}
+
+@Test func decodesCloudSessionAttachmentRecord() throws {
+    let attachment = try decode(
+        CloudSessionAttachment.self,
+        #"{"id":"attachment_0123456789abcdef0123456789abcdef","name":"notes.pdf","size":2048,"mime_type":"application/pdf","state":"sent","future":true}"#
+    )
+    #expect(attachment.id == "attachment_0123456789abcdef0123456789abcdef")
+    #expect(attachment.name == "notes.pdf")
+    #expect(attachment.size == 2048)
+    #expect(attachment.mimeType == "application/pdf")
+    #expect(attachment.state == "sent")
+
+    let sparse = try decode(CloudSessionAttachment.self, #"{"id":"attachment_x"}"#)
+    #expect(sparse.size == 0)
+    #expect(sparse.name == "")
+}
 }

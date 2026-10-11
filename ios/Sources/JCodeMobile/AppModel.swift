@@ -15,6 +15,9 @@ final class AppModel {
     var inspectingWorker: CloudSwarmWorker?
     var parentSessionID: String?
     var workerTranscript: [TranscriptEntry] = []
+    var draftAttachments: [DraftAttachment] = []
+    var attachmentPayloads: [UUID: DraftAttachmentPayload] = [:]
+    let dictation = DictationController()
 
     let store: any CredentialStore
     let cloudState = CloudState()
