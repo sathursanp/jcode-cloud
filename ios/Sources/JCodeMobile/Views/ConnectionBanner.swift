@@ -5,22 +5,57 @@ import SwiftUI
 ///
 /// The automatic reconnect loop keeps running underneath; the button just
 /// short-circuits the backoff wait for impatient humans.
+///
+/// Brief drops do not show the banner: a non-connected phase must last
+/// `ConnectionBannerDebounce.delay` seconds before it appears. Failures show
+/// immediately, and the banner disappears as soon as the phase is connected.
 struct ConnectionBanner: View {
     let phase: ConnectionPhase
     let onRetry: () -> Void
 
+    /// True once the current non-connected spell has lasted long enough.
+    @State private var debounceElapsed = false
+
     var body: some View {
-        BannerStrip(
-            icon: "wifi.slash",
-            tint: Theme.warning,
-            message: label,
-            lineLimit: 2
-        ) {
-            InlineActionButton(title: "Retry", tint: Theme.accent, action: onRetry)
-                .accessibilityLabel("Retry connection")
-                .accessibilityHint("Reconnects to the server now")
+        Group {
+            if showsBanner {
+                BannerStrip(
+                    icon: "wifi.slash",
+                    tint: Theme.warning,
+                    message: label,
+                    lineLimit: 2
+                ) {
+                    InlineActionButton(title: "Retry", tint: Theme.accent, action: onRetry)
+                        .accessibilityLabel("Retry connection")
+                        .accessibilityHint("Reconnects to the server now")
+                }
+                .padding(.horizontal, 16)
+            }
         }
-        .padding(.horizontal, 16)
+        .task(id: isDown) {
+            guard isDown else {
+                debounceElapsed = false
+                return
+            }
+            let downSince = Date()
+            try? await Task.sleep(nanoseconds: UInt64(ConnectionBannerDebounce.delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            debounceElapsed = ConnectionBannerDebounce.shouldShowReconnectBanner(
+                since: downSince, now: Date())
+        }
+    }
+
+    private var isDown: Bool {
+        if case .connected = phase { return false }
+        return true
+    }
+
+    private var showsBanner: Bool {
+        switch phase {
+        case .connected: false
+        case .failed: true
+        case .connecting, .disconnected, .reconnecting: debounceElapsed
+        }
     }
 
     private var label: String {
