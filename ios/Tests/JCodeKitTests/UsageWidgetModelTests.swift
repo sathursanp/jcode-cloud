@@ -172,3 +172,14 @@ private func days(_ count: Int, input: Int = 10, output: Int = 0, cacheRead: Int
     #expect(UsageWidgetModel.groupedCaption(window("Claude and GPT models", nil)) == "Claude/GPT")
     #expect(UsageWidgetModel.groupedCaption(window(nil, "5h")) == nil)
 }
+
+@Test func geminiGroupedWindowsMatchFiveHourAndWeeklyLabels() throws {
+    let antigravity = try decodeWidgetPayload(
+        CloudUsageProvider.self,
+        #"{"id":"antigravity","name":"Antigravity","windows":[{"label":"Gemini 5-hour","percent_used":5,"percent_left":95,"group":"Gemini Models","window":"5h"},{"label":"Gemini weekly","percent_used":20,"percent_left":80,"group":"Gemini Models","window":"weekly"}]}"#
+    )
+    #expect(UsageWidgetModel.window(.fiveHour, in: antigravity)?.label == "Gemini 5-hour")
+    #expect(UsageWidgetModel.window(.weekly, in: antigravity)?.label == "Gemini weekly")
+    #expect(!UsageWidgetModel.isChartProvider(antigravity))
+    #expect(UsageWidgetModel.isGroupedProvider(antigravity))
+}

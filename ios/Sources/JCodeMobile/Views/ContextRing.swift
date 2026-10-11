@@ -52,13 +52,15 @@ struct ContextUsage: Equatable {
     }
 }
 
-/// Usage provider id (chatgpt, claude, zai, deepseek) for the session's model, or nil.
-/// Order: a proxy route (antigravity / cliproxy) is never the user's subscription; then the catalog
-/// provider key; then the model id family. `sessionProvider` is only used when the model id is empty.
+/// Usage provider id (chatgpt, claude, deepseek, antigravity) for the session's model, or nil.
+/// Order: an antigravity / cliproxy route maps to the Antigravity quota (Google AI Pro) whatever the model
+/// family, since that is the only quota the user tracks there. Then the catalog provider key, then the
+/// model id family (Gemini ids map to antigravity). Providers without a usage card (e.g. zai) give nil.
+/// `sessionProvider` is only used when the model id is empty.
 func usageProviderID(catalogProvider: String?, modelName: String?, sessionProvider: String?) -> String? {
     let model = (modelName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let catalog = (catalogProvider ?? "").lowercased()
-    if isProxyRoute(catalog) || isProxyRoute(model) { return nil }
+    if isProxyRoute(catalog) || isProxyRoute(model) { return "antigravity" }
     if !catalog.isEmpty, let mapped = providerKeyID(catalog) { return mapped }
     if model.isEmpty {
         return providerKeyID((sessionProvider ?? "").lowercased())
@@ -66,7 +68,7 @@ func usageProviderID(catalogProvider: String?, modelName: String?, sessionProvid
     let short = chatShortModelName(model)
     if short.hasPrefix("claude-") { return "claude" }
     if short.hasPrefix("gpt-") || short.hasPrefix("codex") { return "chatgpt" }
-    if short.hasPrefix("glm") { return "zai" }
+    if short.hasPrefix("gemini") { return "antigravity" }
     if short.hasPrefix("deepseek") { return "deepseek" }
     return nil
 }
@@ -75,11 +77,10 @@ private func isProxyRoute(_ text: String) -> Bool {
     text.contains("antigravity") || text.contains("cliproxy")
 }
 
-/// Provider key (catalog or session) to usage id. Nil for unknown providers.
+/// Provider key (catalog or session) to usage id. Nil for providers without a usage card.
 private func providerKeyID(_ key: String) -> String? {
     if key.contains("openai") || key.contains("chatgpt") { return "chatgpt" }
     if key.contains("claude") || key.contains("anthropic") { return "claude" }
-    if key.contains("zai") || key.contains("z.ai") { return "zai" }
     if key.contains("deepseek") { return "deepseek" }
     return nil
 }
