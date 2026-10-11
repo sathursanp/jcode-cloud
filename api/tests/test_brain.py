@@ -173,3 +173,11 @@ def test_backlinks_alias_form_and_graph_shape(brain_client):
     assert ("index", "Plans/jcode-cloud") in links
     assert ("Notes/reference", "Plans/jcode-cloud") in links
     assert len(links) == len(body["links"])
+
+
+def test_trim_snippet_never_splits_mark_tag():
+    assert brain._trim_snippet("abc <mark>x</mark> def") == "abc <mark>x</mark> def"
+    assert brain._trim_snippet("a" * 150 + " <mark") == "a" * 150 + " "
+    assert brain._trim_snippet("a" * 158 + "</") == "a" * 158
+    assert brain._trim_snippet("remark") == "remark"
+    assert brain._trim_snippet("x" * 200)[:160] == "x" * 160

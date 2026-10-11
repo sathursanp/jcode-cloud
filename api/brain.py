@@ -320,6 +320,14 @@ def _compact_snippet(content: str, start: int, end: int, limit: int = 160) -> st
     return snippet[:limit]
 
 
+def _trim_snippet(s: str, limit: int = 160) -> str:
+    """Cut a search snippet to ``limit`` chars without splitting a <mark>/</mark> tag."""
+    trimmed = s[:limit]
+    if trimmed.endswith(("<mark>", "</mark>")):
+        return trimmed
+    return re.sub(r"</?m?a?r?k?$", "", trimmed)
+
+
 def _page_index() -> tuple[list[_Page], dict[str, _Page], dict[str, list[_Page]]]:
     pages = _load_pages()
     by_path = {page.path: page for page in pages}
@@ -667,7 +675,7 @@ def search_pages(q: str = Query("")) -> list[dict[str, str]]:
         return []
     finally:
         connection.close()
-    return [{"path": path, "snippet": str(snippet)[:160]} for path, snippet in rows]
+    return [{"path": path, "snippet": _trim_snippet(str(snippet))} for path, snippet in rows]
 
 
 @router.get("/backlinks/{path:path}")
