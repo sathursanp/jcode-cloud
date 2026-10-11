@@ -1696,7 +1696,15 @@ def _gateway_url() -> str:
 
 
 def _gateway_connect(timeout: float = 8) -> GatewayWebSocket:
-    return GatewayWebSocket.connect(_gateway_url(), timeout)
+    # The jcode gateway restarts for a few seconds at a time; retry refused or reset connects.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            return GatewayWebSocket.connect(_gateway_url(), timeout)
+        except (ConnectionRefusedError, ConnectionResetError):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
 
 
 def _gateway_error(event: dict) -> str | None:

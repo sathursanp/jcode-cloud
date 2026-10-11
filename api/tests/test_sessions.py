@@ -2167,3 +2167,65 @@ default_model = "claude:claude-opus-5-5"
 
     assert selected["provider"] == "claude"
     assert selected["available"] is True
+
+
+class _FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def _patch_gateway_connect(monkeypatch, outcomes):
+    clock = _FakeClock()
+    attempts = []
+
+    def fake_connect(url, timeout):
+        attempts.append(url)
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(sessions, "_gateway_url", lambda: "ws://127.0.0.1:7643/ws")
+    monkeypatch.setattr(sessions.GatewayWebSocket, "connect", staticmethod(fake_connect))
+    monkeypatch.setattr(sessions.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(sessions.time, "sleep", clock.sleep)
+    return clock, attempts
+
+
+def test_gateway_connect_retries_while_jcode_server_restarts(monkeypatch):
+    gateway = object()
+    clock, attempts = _patch_gateway_connect(
+        monkeypatch,
+        [ConnectionRefusedError(), ConnectionRefusedError(), gateway],
+    )
+
+    assert sessions._gateway_connect(timeout=3) is gateway
+    assert len(attempts) == 3
+    assert clock.now == 1000.0 + 1.0
+
+
+def test_gateway_connect_gives_up_after_deadline(monkeypatch):
+    clock, attempts = _patch_gateway_connect(
+        monkeypatch,
+        [ConnectionRefusedError() for _ in range(100)],
+    )
+
+    with pytest.raises(ConnectionRefusedError):
+        sessions._gateway_connect()
+    assert clock.now == 1000.0 + 10.0
+    assert len(attempts) == 21
+
+
+def test_gateway_connect_does_not_retry_other_errors(monkeypatch):
+    clock, attempts = _patch_gateway_connect(monkeypatch, [OSError("x")])
+
+    with pytest.raises(OSError, match="x"):
+        sessions._gateway_connect()
+    assert len(attempts) == 1
+    assert clock.now == 1000.0
