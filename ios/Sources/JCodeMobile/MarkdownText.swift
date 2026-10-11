@@ -1,10 +1,9 @@
+import JCodeKit
 import SwiftUI
 
-/// Lightweight markdown renderer for assistant messages.
-///
-/// Handles fenced code blocks as monospaced cards and renders everything else
-/// through SwiftUI's native AttributedString markdown (bold, italics, inline
-/// code, links). Deliberately not a full CommonMark implementation.
+/// Renders an assistant message as Claude-style blocks: headings, lists, quotes, rules,
+/// tables and fenced code. The block structure comes from `MarkdownBlocks.parse`; inline
+/// emphasis, code spans and links are styled per text run. A fenced ```plan block renders as a plan card.
 struct MarkdownText: View {
     let text: String
 
@@ -13,103 +12,51 @@ struct MarkdownText: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                switch segment {
-                case .prose(let prose):
-                    Text(attributed(prose))
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.textPrimary)
-                        .tint(Theme.accent)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                case .code(let code, let language):
-                    CodeBlock(code: code, language: language)
-                case .plan(let content):
-                    PlanCardView(content: content)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        MarkdownBlockList(blocks: MarkdownBlocks.parse(text))
+    }
+}
+
+/// Inline markdown (bold, italic, `code`, links) with whitespace and soft breaks preserved.
+func markdownInline(_ string: String) -> AttributedString {
+    var result = (try? AttributedString(
+        markdown: string,
+        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+    )) ?? AttributedString(string)
+    let codeRanges = result.runs.compactMap { run in
+        run.inlinePresentationIntent?.contains(.code) == true ? run.range : nil
+    }
+    for range in codeRanges {
+        result[range].font = Theme.mono(13)
+        result[range].backgroundColor = Theme.surfaceElevated
+    }
+    return result
+}
+
+/// One inline-styled, selectable text run.
+struct InlineText: View {
+    let text: String
+    var font: Font = .subheadline
+    var color: Color = Theme.textPrimary
+
+    init(_ text: String, font: Font = .subheadline, color: Color = Theme.textPrimary) {
+        self.text = text
+        self.font = font
+        self.color = color
     }
 
-    private enum Segment {
-        case prose(String)
-        case code(String, language: String?)
-        case plan(String)
-    }
-
-    private var segments: [Segment] {
-        var result: [Segment] = []
-        var prose: [String] = []
-        var code: [String] = []
-        var language: String?
-        var inCode = false
-
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.hasPrefix("```") {
-                if inCode {
-                    let contents = code.joined(separator: "\n")
-                    if language?.lowercased() == "plan" {
-                        result.append(.plan(contents))
-                    } else {
-                        result.append(.code(contents, language: language))
-                    }
-                    code = []
-                    inCode = false
-                } else {
-                    let joined = prose.joined(separator: "\n")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !joined.isEmpty {
-                        result.append(.prose(joined))
-                    }
-                    prose = []
-                    let name = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                    language = name.isEmpty ? nil : name
-                    inCode = true
-                }
-            } else if inCode {
-                code.append(String(line))
-            } else {
-                prose.append(String(line))
-            }
-        }
-        if inCode {
-            let contents = code.joined(separator: "\n")
-            if language?.lowercased() == "plan" {
-                result.append(.plan(contents))
-            } else {
-                result.append(.code(contents, language: language))
-            }
-        } else {
-            let joined = prose.joined(separator: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !joined.isEmpty {
-                result.append(.prose(joined))
-            }
-        }
-        return result
-    }
-
-    private func attributed(_ string: String) -> AttributedString {
-        var result = (try? AttributedString(
-            markdown: string,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(string)
-        let codeRanges = result.runs.compactMap { run in
-            run.inlinePresentationIntent?.contains(.code) == true ? run.range : nil
-        }
-        for range in codeRanges {
-            result[range].font = Theme.mono(13)
-            result[range].backgroundColor = Theme.surfaceElevated
-        }
-        return result
+    var body: some View {
+        Text(markdownInline(text))
+            .font(font)
+            .foregroundStyle(color)
+            .tint(Theme.accent)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
     }
 }
 
 /// Fenced code block: surfaceElevated card, 1px border, `Radius.medium`. Head row is 34pt with a
 /// lowercase language label and a Copy action; body is mono 12 and scrolls horizontally.
-private struct CodeBlock: View {
+struct CodeBlock: View {
     let code: String
     let language: String?
 
@@ -141,7 +88,7 @@ private struct CodeBlock: View {
                     .font(Theme.mono(12))
                     .foregroundStyle(Theme.textPrimary)
                     .padding(.vertical, 12)
-                    .padding(.horizontal, 13)
+                    .padding(.horizontal, 12)
                     .textSelection(.enabled)
             }
         }
@@ -164,9 +111,7 @@ struct PlanCardView: View {
                 Text("⛭")
                     .font(Theme.icon(17, weight: .semibold))
                     .foregroundStyle(Theme.accent)
-                Text("Plan")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.textPrimary)
+                Eyebrow("Plan", color: Theme.accent)
                 Text("PLAN-ONLY")
                     .font(Theme.mono(9, weight: .bold))
                     .foregroundStyle(Theme.accent)
@@ -185,12 +130,7 @@ struct PlanCardView: View {
                 .buttonStyle(.plain)
                 .accessibilityHint("Copies the full plan to the clipboard")
             }
-            Text((try? AttributedString(markdown: content)) ?? AttributedString(content))
-                .font(.subheadline)
-                .foregroundStyle(Theme.textPrimary)
-                .tint(Theme.accent)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
+            MarkdownBlockList(blocks: MarkdownBlocks.parse(content))
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
