@@ -1,117 +1,189 @@
+import PhotosUI
 import SwiftUI
 
+/// Chat composer: one rounded card holding the attachment strip, the field and a control row
+/// (+, model pill, dictation, send). Slash suggestions sit directly above the card.
 struct Composer: View {
     @Environment(\.compactEdgePads) private var edgePads
     @FocusState private var isFocused: Bool
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showFileImporter = false
+
     @Binding var draft: String
     let isProcessing: Bool
-    let isConnected: Bool
-    let modelLabel: String
+    let canSend: Bool
+    let attachments: [DraftAttachment]
+    let modelName: String
+    let effort: String?
+    let dictation: DictationController
     let onModelTap: () -> Void
     let onSend: () -> Void
     let onInterrupt: () -> Void
+    let onAddFile: (Data, String, String) -> Void
+    let onRemoveAttachment: (UUID) -> Void
+    let onRetryAttachment: (UUID) -> Void
 
-    private let commands = ["/plan", "/continue", "/compact", "/new"]
+    private static let cardRadius: CGFloat = 28
+
+    private var hasContent: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+    }
+
+    private var sendMode: ComposerSendButton.Mode {
+        guard isProcessing else { return .send }
+        return hasContent ? .queue : .stop
+    }
+
+    private var sendEnabled: Bool { sendMode == .stop || canSend }
+
+    /// Shown while the first word is being typed, e.g. "/" or "/pl".
+    private var suggestions: [ComposerCommand] {
+        guard draft.hasPrefix("/"), !draft.contains(where: \.isWhitespace) else { return [] }
+        return ComposerCommand.all.filter { $0.name.hasPrefix(draft) }
+    }
 
     var body: some View {
         VStack(spacing: 8) {
-            chipRow
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(commands, id: \.self) { command in
-                        Button(command) {
-                            draft = command
-                            isFocused = true
-                        }
-                        .font(Theme.mono(11))
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                        .overlay { Capsule().stroke(Theme.border, lineWidth: 1) }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Adds \(command) to the message")
-                    }
-                }
+            if !suggestions.isEmpty { suggestionList }
+            if let dictationError = dictation.errorMessage {
+                Text(dictationError)
+                    .font(Theme.sans(12))
+                    .foregroundStyle(Theme.error)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
             }
-            .frame(height: 30)
-            messageField
-            actionRow
+            card
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, edgePads.bottom)
         .background(alignment: .top) {
-            ZStack(alignment: .top) {
-                Theme.background
-                Rectangle().fill(Theme.borderSoft).frame(height: 1)
+            Theme.background.ignoresSafeArea(edges: .bottom)
+        }
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            photoItems = []
+            let add = onAddFile
+            Task {
+                for file in await ComposerImport.photos(items) {
+                    add(file.data, file.filename, file.mimeType)
+                }
             }
-            .ignoresSafeArea(edges: .bottom)
         }
     }
 
-    /// Model·effort chip (opens the picker). Token totals live in the Usage sheet.
-    private var chipRow: some View {
-        HStack(spacing: 6) {
-            Button(action: onModelTap) {
-                Text(modelLabel)
-                    .font(Theme.sans(11))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .overlay { Capsule().stroke(Theme.border, lineWidth: 1) }
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
+    private var card: some View {
+        let shape = RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous)
+        return VStack(spacing: 0) {
+            if !attachments.isEmpty {
+                ComposerAttachmentStrip(
+                    attachments: attachments,
+                    onRemove: onRemoveAttachment,
+                    onRetry: onRetryAttachment
+                )
             }
-            .buttonStyle(.plain)
-            .accessibilityHint("Opens model and reasoning effort options")
-            Spacer(minLength: 0)
-            if draft.hasPrefix("/") {
-                Text("SLASH COMMANDS")
-                    .font(Theme.mono(9, weight: .semibold))
-                    .tracking(0.7)
-                    .foregroundStyle(Theme.accent)
+            messageField
+            controlRow
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+        .background(Theme.surfaceElevated, in: shape)
+        .overlay { shape.strokeBorder(Theme.border, lineWidth: 1) }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            guard case .success(let urls) = result else { return }
+            let add = onAddFile
+            Task {
+                for file in await ComposerImport.files(urls) {
+                    add(file.data, file.filename, file.mimeType)
+                }
             }
         }
     }
 
     private var messageField: some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
-        return TextField(isProcessing ? "Queue a message..." : "Message", text: $draft, axis: .vertical)
+        TextField(isProcessing ? "Queue a message…" : "Type / for commands", text: $draft, axis: .vertical)
             .lineLimit(1...6)
-            .font(.subheadline)
+            .font(Theme.sans(17))
             .foregroundStyle(Theme.textPrimary)
             .tint(Theme.accent)
             .focused($isFocused)
             .accessibilityIdentifier("composer_field")
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(Theme.surfaceElevated, in: shape)
-            .overlay {
-                shape.stroke(isFocused ? Theme.accent : Theme.border, lineWidth: isFocused ? 2 : 1)
-            }
+            .padding(.horizontal, 6)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
     }
 
-    /// Stop (quiet) while a turn runs, then the white pill send. Both sit right-aligned under the field.
-    private var actionRow: some View {
-        HStack(spacing: 10) {
+    private var controlRow: some View {
+        HStack(spacing: 8) {
+            ComposerPlusMenu(
+                photoItems: $photoItems,
+                onFiles: { showFileImporter = true },
+                onCommand: insertCommand
+            )
+            ComposerModelPill(modelName: modelName, effort: effort, action: onModelTap)
             Spacer(minLength: 0)
-            if isProcessing {
-                Button("Stop", action: onInterrupt)
-                    .buttonStyle(.quiet)
-                    .accessibilityLabel("Stop")
-            }
-            Button(action: onSend) {
-                Text(isProcessing ? "Interrupt + send ↗" : "Send")
-            }
-            .buttonStyle(.pill)
-            .disabled(!canSend)
-            .accessibilityLabel(isProcessing ? "Queue message" : "Send message")
+            ComposerMicButton(isListening: dictation.isListening, action: toggleDictation)
+            ComposerSendButton(mode: sendMode, enabled: sendEnabled, action: sendTapped)
         }
     }
 
-    private var canSend: Bool {
-        isConnected && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var suggestionList: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous)
+        return VStack(spacing: 0) {
+            ForEach(suggestions) { command in
+                Button { insertCommand(command) } label: {
+                    HStack(spacing: 8) {
+                        Text(command.name)
+                            .font(Theme.mono(14, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
+                        Text(command.hint)
+                            .font(Theme.sans(13))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(command.name)
+                .accessibilityHint(command.hint)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surfaceElevated, in: shape)
+        .overlay { shape.strokeBorder(Theme.border, lineWidth: 1) }
+    }
+
+    private func insertCommand(_ command: ComposerCommand) {
+        draft = command.name + " "
+        isFocused = true
+    }
+
+    /// Dictation appends to whatever was typed before it started.
+    private func toggleDictation() {
+        let base: String
+        if draft.isEmpty || draft.hasSuffix(" ") || draft.hasSuffix("\n") {
+            base = draft
+        } else {
+            base = draft + " "
+        }
+        let target = $draft
+        dictation.toggle { transcript in
+            target.wrappedValue = base + transcript
+        }
+    }
+
+    private func sendTapped() {
+        if sendMode == .stop {
+            onInterrupt()
+        } else {
+            onSend()
+        }
     }
 }

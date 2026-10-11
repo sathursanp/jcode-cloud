@@ -101,7 +101,7 @@ final class TabSweepUITests: XCTestCase {
         XCTAssertTrue(usageRing.isHittable, "The context ring should be tappable in Chat")
         capture("chat_restored_session", app)
 
-        let composer = app.textFields["Message"]
+        let composer = app.textFields["composer_field"]
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "Chat composer should be available")
         composer.tap()
         let keyboard = app.keyboards.firstMatch

@@ -60,7 +60,7 @@ final class KeyboardUITests: XCTestCase {
         composer.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
         composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5))
-        XCTAssertEqual(composer.value as? String, "Message", "Clearing the draft should restore the composer placeholder")
+        XCTAssertEqual(composer.value as? String, "Type / for commands", "Clearing the draft should restore the composer placeholder")
         composer.typeText("first line\nsecond line\nthird line")
         XCTAssertEqual(composer.value as? String, "first line\nsecond line\nthird line")
         XCTAssertTrue(composer.isHittable)

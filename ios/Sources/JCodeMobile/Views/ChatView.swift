@@ -85,11 +85,17 @@ struct ChatView: View {
             Composer(
                 draft: $model.draft,
                 isProcessing: isProcessing,
-                isConnected: model.isConnected,
-                modelLabel: modelChipLabel,
+                canSend: model.canSendDraft,
+                attachments: model.draftAttachments,
+                modelName: modelShortName,
+                effort: model.session.reasoningEffort,
+                dictation: model.dictation,
                 onModelTap: { showModelPicker = true },
                 onSend: { sendCount += 1; model.sendDraft() },
-                onInterrupt: model.interrupt
+                onInterrupt: model.interrupt,
+                onAddFile: { model.addAttachment(data: $0, filename: $1, mimeType: $2) },
+                onRemoveAttachment: model.removeAttachment,
+                onRetryAttachment: model.retryAttachment
             )
             .background {
                 GeometryReader { proxy in
@@ -150,10 +156,8 @@ struct ChatView: View {
         keyboardOverlap = 0
     }
 
-    private var modelChipLabel: String {
-        let name = chatShortModelName(model.session.modelName ?? model.modelCatalog?.selectedModel ?? "Choose model")
-        guard let effort = model.session.reasoningEffort, !effort.isEmpty else { return name }
-        return "\(name) · \(effort)"
+    private var modelShortName: String {
+        chatShortModelName(model.session.modelName ?? model.modelCatalog?.selectedModel ?? "Choose model")
     }
 
     private func goBack() {
