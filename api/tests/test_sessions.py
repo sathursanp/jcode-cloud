@@ -2229,3 +2229,63 @@ def test_gateway_connect_does_not_retry_other_errors(monkeypatch):
         sessions._gateway_connect()
     assert len(attempts) == 1
     assert clock.now == 1000.0
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "expected"),
+    [
+        ("antigravity-cliproxy", "gemini-3.8-flash-high", 1_048_576),
+        ("claude", "claude-sonnet-4-6", 200_000),
+        ("claude", "claude-sonnet-4-6[1m]", 1_000_000),
+        ("claude", "claude-opus-5-5", 1_000_000),
+        ("claude", "claude-fable-5", 1_000_000),
+        ("claude", "claude-haiku-4-5-20251001", 200_000),
+        ("openai-oauth", "gpt-6-luna", 1_050_000),
+        ("openai-oauth", "gpt-5.5", 400_000),
+        ("deepseek", "deepseek-chat", None),
+    ],
+)
+def test_default_context_window_by_family(provider, model, expected):
+    assert sessions._default_context_window(provider, model) == expected
+
+
+def test_model_option_omits_context_window_when_no_rule_matches(monkeypatch):
+    monkeypatch.setattr(sessions, "MODEL_CONTEXT_WINDOWS", {})
+    option = sessions._model_option("deepseek", "deepseek-chat")
+
+    assert "context_window" not in option
+    assert "context_window_source" not in option
+
+
+def test_model_option_default_sets_source_default(monkeypatch):
+    monkeypatch.setattr(sessions, "MODEL_CONTEXT_WINDOWS", {})
+    option = sessions._model_option("claude", "claude-sonnet-4-6")
+
+    assert option["context_window"] == 200_000
+    assert option["context_window_source"] == "default"
+
+
+def test_model_option_configured_value_beats_default(monkeypatch):
+    monkeypatch.setattr(sessions, "MODEL_CONTEXT_WINDOWS", {"claude:claude-sonnet-4-6": 999_000})
+    option = sessions._model_option("claude", "claude-sonnet-4-6", context_window=123_456)
+
+    assert option["context_window"] == 123_456
+    assert option["context_window_source"] == "configured"
+
+
+def test_model_option_invalid_configured_value_is_ignored(monkeypatch):
+    monkeypatch.setattr(sessions, "MODEL_CONTEXT_WINDOWS", {})
+    option = sessions._model_option("claude", "claude-sonnet-4-6", context_window=0)
+
+    assert option["context_window"] == 200_000
+    assert option["context_window_source"] == "default"
+
+
+def test_model_context_windows_beats_default(monkeypatch):
+    monkeypatch.setattr(
+        sessions, "MODEL_CONTEXT_WINDOWS", {"claude:claude-sonnet-4-6": 500_000}
+    )
+    option = sessions._model_option("claude", "claude-sonnet-4-6")
+
+    assert option["context_window"] == 500_000
+    assert option["context_window_source"] == "configured"
