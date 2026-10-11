@@ -10,6 +10,7 @@ import { PillButton } from "@/components/shell/PillButton";
 import { QuietButton } from "@/components/shell/QuietButton";
 import { PanelHeader } from "@/components/shell/panel-header";
 import { Reveal } from "@/components/shell/Reveal";
+import { useIsClient } from "@/lib/use-is-client";
 import { ChatTranscript } from "./ChatTranscript";
 import { SwarmInspector } from "./SwarmInspector";
 import { useSessionChat } from "./use-session-chat";
@@ -65,9 +66,13 @@ export function ChatWorkspace() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsError, setSessionsError] = useState("");
-  const [locationReady, setLocationReady] = useState(false);
+  const locationReady = useIsClient();
+  const [urlSynced, setUrlSynced] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [fetchingSessionsKey, setFetchingSessionsKey] = useState<string | null>(null);
   const [workerHint, setWorkerHint] = useState<SessionSummary | null>(null);
+  // Placeholder "last active" time for a session not yet in the list; set when a session is chosen.
+  const [placeholderAt, setPlaceholderAt] = useState(() => Date.now());
   const [search, setSearch] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -136,24 +141,34 @@ export function ChatWorkspace() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [renameOpen]);
 
+  // Read the deep-link session once on the client (adjusting state during render).
+  if (locationReady && !urlSynced) {
+    setUrlSynced(true);
+    setSessionId(new URLSearchParams(window.location.search).get("session"));
+  }
+
   useEffect(() => {
-    const initial = new URLSearchParams(window.location.search).get("session");
-    setSessionId(initial);
     const onPopState = () => {
       const id = new URLSearchParams(window.location.search).get("session");
       setWorkerHint(null);
+      setPlaceholderAt(Date.now());
       setSessionId(id);
     };
     window.addEventListener("popstate", onPopState);
-    setLocationReady(true);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  // A new session list request starts loading (adjusting state during render).
+  const sessionsRequestKey = `${searchQuery}\u0000${sessionId ?? ""}`;
+  if (locationReady && fetchingSessionsKey !== sessionsRequestKey) {
+    setFetchingSessionsKey(sessionsRequestKey);
+    setSessionsLoading(true);
+  }
 
   useEffect(() => {
     if (!locationReady) return;
     let active = true;
     const sequence = ++sessionsRequestRef.current;
-    setSessionsLoading(true);
     const query = searchQuery.trim();
     void api.sessions(query ? SEARCH_LIMIT : SESSION_LIMIT, false, query).then((response) => {
       if (!active || sequence !== sessionsRequestRef.current) return;
@@ -188,11 +203,11 @@ export function ChatWorkspace() {
       working_dir: "/home/ubuntu",
       status: "Loading",
       alive: true,
-      last_active_at: Date.now(),
+      last_active_at: placeholderAt,
       created_at: null,
       is_internal: false,
     };
-  }, [sessions, sessionId, workerHint]);
+  }, [sessions, sessionId, workerHint, placeholderAt]);
   const chat = useSessionChat(sessionId, selectedSummary);
   const session = chat.session ?? selectedSummary;
   const isSending = sendingSessionId === sessionId && sendingSessionId !== null;
@@ -200,9 +215,12 @@ export function ChatWorkspace() {
   const title = session ? sessionTitle(session) : "Chat";
   const name = session ? session.short_name || shortId(session.id) : "No session";
 
-  useEffect(() => {
-    if (chat.session?.title && sessionId) setSessions((current) => current.map((item) => item.id === sessionId ? { ...item, title: chat.session!.title } : item));
-  }, [chat.session?.title, sessionId]);
+  // The live title of the open session overrides its entry in the list.
+  const liveTitle = chat.session?.title;
+  const listedSessions = useMemo(
+    () => liveTitle && sessionId ? sessions.map((item) => item.id === sessionId ? { ...item, title: liveTitle } : item) : sessions,
+    [liveTitle, sessionId, sessions],
+  );
 
   useEffect(() => {
     const wasProcessing = priorProcessingRef.current;
@@ -228,14 +246,19 @@ export function ChatWorkspace() {
     return () => window.clearInterval(timer);
   }, [isWorking, startedAt]);
 
-  useEffect(() => {
+  // Clear the reasoning override when the session or its default changes (adjusting state during render).
+  const effortScope = `${sessionId}\u0000${chat.defaultEffort ?? ""}`;
+  const [seenEffortScope, setSeenEffortScope] = useState(effortScope);
+  if (seenEffortScope !== effortScope) {
+    setSeenEffortScope(effortScope);
     setEffortOverride(null);
-  }, [sessionId, chat.defaultEffort]);
+  }
 
+  const lastMessageContent = chat.messages.at(-1)?.content;
   useEffect(() => {
     const node = transcriptRef.current;
     if (node && pinnedRef.current) node.scrollTop = node.scrollHeight;
-  }, [chat.messages.length, chat.isProcessing, chat.messages.at(-1)?.content, notice]);
+  }, [chat.messages.length, chat.isProcessing, lastMessageContent, notice]);
 
   const refreshSessions = useCallback(async (query = searchQuery) => {
     const sequence = ++sessionsRequestRef.current;
@@ -254,12 +277,13 @@ export function ChatWorkspace() {
 
   const selectSession = useCallback((id: string, hint?: SessionSummary) => {
     setWorkerHint(hint ?? null);
+    setPlaceholderAt(Date.now());
     setSessionId(id);
     setMobilePanel("chat");
     router.replace(`/chat?session=${encodeURIComponent(id)}`, { scroll: false });
   }, [router]);
 
-  const createSession = useCallback(async () => {
+  const createSession = async () => {
     if (creating) return;
     setCreating(true);
     try {
@@ -281,7 +305,7 @@ export function ChatWorkspace() {
     } catch (reason) {
       setSessionsError(reason instanceof Error ? reason.message : "Unable to create session");
     } finally { setCreating(false); }
-  }, [creating, refreshSessions, selectSession, session?.working_dir]);
+  };
 
   const closeMenu = () => { if (menuRef.current) menuRef.current.open = false; setMenuOpen(false); };
   const performAction = async (request: SessionActionRequest) => {
@@ -404,7 +428,6 @@ export function ChatWorkspace() {
   const selectedEffort = effortOverride ?? session?.reasoning_effort ?? chat.defaultEffort;
   const liveCount = chat.workers.filter((worker) => worker.alive).length;
   const statusLabel = processingAttachments ? "uploading files" : isSending ? "sending message" : chat.isProcessing ? chat.phase : "idle";
-  const visibleSessions = sessions;
 
   return <div className={`chat-page${inspectorOpen ? "" : " chat-page--inspector-hidden"}`}>
     <Reveal className="chat-page-intro">
@@ -412,7 +435,7 @@ export function ChatWorkspace() {
     </Reveal>
 
     <nav className="chat-mobile-switcher" aria-label="Chat workspace panels">
-      <button type="button" aria-pressed={mobilePanel === "sessions"} onClick={() => setMobilePanel("sessions")}>Sessions <span>{sessions.length}</span></button>
+      <button type="button" aria-pressed={mobilePanel === "sessions"} onClick={() => setMobilePanel("sessions")}>Sessions <span>{listedSessions.length}</span></button>
       <button type="button" aria-pressed={mobilePanel === "chat"} onClick={() => setMobilePanel("chat")}>Chat</button>
       <button type="button" aria-pressed={mobilePanel === "inspector"} onClick={() => { setInspectorOpen(true); setMobilePanel("inspector"); }}>Swarm <span>{liveCount}</span></button>
     </nav>
@@ -421,7 +444,7 @@ export function ChatWorkspace() {
       <Reveal className="chat-sidebar-reveal" delay={80}>
         <Panel className={`chat-sidebar${sidebarCollapsed ? " chat-sidebar--collapsed" : ""}${mobilePanel === "sessions" ? " chat-mobile-visible" : ""}`} aria-label="Sessions">
           <header className="chat-sidebar-head">
-            <div><p className="chat-eyebrow">session index</p><h2>Sessions <span>{sessions.length}</span></h2></div>
+            <div><p className="chat-eyebrow">session index</p><h2>Sessions <span>{listedSessions.length}</span></h2></div>
             <div className="chat-sidebar-head-actions">
               <button className="chat-new-button" type="button" onClick={() => void createSession()} disabled={creating} aria-label="Create a new session" title="Create session">{creating ? "…" : "+ New"}</button>
               <button className="chat-collapse-button" type="button" onClick={() => setSidebarCollapsed((value) => !value)} aria-label={sidebarCollapsed ? "Expand sessions" : "Collapse sessions"} aria-expanded={!sidebarCollapsed}>{sidebarCollapsed ? "›" : "‹"}</button>
@@ -430,14 +453,14 @@ export function ChatWorkspace() {
           <label className="chat-search"><span aria-hidden="true">⌕</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search every session" aria-label="Search sessions" /></label>
           {sessionsError ? <p className="chat-inline-error" role="alert">{sessionsError}</p> : null}
           <div className="chat-session-list">
-            {visibleSessions.map((item) => <button type="button" key={item.id} className={`chat-session-row${sessionId === item.id ? " is-selected" : ""}`} onClick={() => selectSession(item.id)} title={sessionTitle(item)}>
+            {listedSessions.map((item) => <button type="button" key={item.id} className={`chat-session-row${sessionId === item.id ? " is-selected" : ""}`} onClick={() => selectSession(item.id)} title={sessionTitle(item)}>
               <i className={`session-live-dot${item.alive ? " is-live" : ""}`} aria-label={item.alive ? "Live session" : "Inactive session"} />
               <span className="chat-session-copy"><strong>{sessionTitle(item)}</strong><span className="chat-session-meta"><span>{item.model || item.provider || "Model not set"}</span><time>{relativeTime(item.last_active_at)}</time></span><span className="chat-session-dir" title={item.working_dir}>{item.working_dir}</span></span>
             </button>)}
-            {!sessionsLoading && visibleSessions.length === 0 ? <p className="chat-sidebar-empty">{searchQuery ? "No sessions match that search." : "No sessions yet. Create one to begin."}</p> : null}
-            {sessionsLoading && visibleSessions.length === 0 ? <p className="chat-sidebar-empty" role="status">Loading sessions…</p> : null}
+            {!sessionsLoading && listedSessions.length === 0 ? <p className="chat-sidebar-empty">{searchQuery ? "No sessions match that search." : "No sessions yet. Create one to begin."}</p> : null}
+            {sessionsLoading && listedSessions.length === 0 ? <p className="chat-sidebar-empty" role="status">Loading sessions…</p> : null}
           </div>
-          <footer className="chat-sidebar-foot"><span>{sessions.filter((item) => item.alive).length} live</span><span>·</span><span>{sessions.length} shown</span></footer>
+          <footer className="chat-sidebar-foot"><span>{listedSessions.filter((item) => item.alive).length} live</span><span>·</span><span>{listedSessions.length} shown</span></footer>
         </Panel>
       </Reveal>
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type SessionAttachment } from "@/lib/api";
 import { randomId } from "@/lib/random-id";
 import { attachmentLimitError, uploadPendingAttachments, type DraftAttachment } from "./attachments";
@@ -9,21 +9,22 @@ export function useChatAttachments(sessionId: string | null) {
   // Session-scoped drafts also survive navigation between lead and worker sessions.
   const queues = useRef(new Map<string, DraftAttachment[]>());
   const uploading = useRef(new Set<string>());
-  const [, changed] = useReducer((value: number) => value + 1, 0);
+  // Render reads a snapshot of the refs; `changed` publishes a new one after each mutation.
+  const [snapshot, setSnapshot] = useState(() => ({ queues: new Map<string, DraftAttachment[]>(), uploading: new Set<string>() }));
+  const changed = useCallback(() => {
+    setSnapshot({ queues: new Map(queues.current), uploading: new Set(uploading.current) });
+  }, []);
   const [sentBySession, setSentBySession] = useState<Record<string, SessionAttachment[]>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const setError = useCallback((sid: string, error: string) => setErrors((current) => ({ ...current, [sid]: error })), []);
 
-  const refresh = useCallback(async (sid: string, signal?: AbortSignal) => {
-    try {
-      const response = await api.sessionAttachments(sid, signal);
-      if (signal?.aborted) return;
-      setSentBySession((current) => ({ ...current, [sid]: response.attachments }));
-      setError(sid, "");
-    } catch (reason) {
-      if (!signal?.aborted) setError(sid, reason instanceof Error ? reason.message : "Unable to load session files");
-    }
-  }, [setError]);
+  const refresh = useCallback((sid: string, signal?: AbortSignal) => api.sessionAttachments(sid, signal).then((response) => {
+    if (signal?.aborted) return;
+    setSentBySession((current) => ({ ...current, [sid]: response.attachments }));
+    setError(sid, "");
+  }, (reason: unknown) => {
+    if (!signal?.aborted) setError(sid, reason instanceof Error ? reason.message : "Unable to load session files");
+  }), [setError]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -43,7 +44,7 @@ export function useChatAttachments(sessionId: string | null) {
       uploading.current.delete(sid);
       changed();
     }
-  }, [setError]);
+  }, [changed, setError]);
 
   const addFiles = useCallback(async (files: File[]) => {
     if (!sessionId || !files.length) return;
@@ -57,7 +58,7 @@ export function useChatAttachments(sessionId: string | null) {
     queues.current.set(sessionId, [...queue, ...files.map((file): DraftAttachment => ({ localId: randomId(), file, state: "uploading" }))]);
     changed();
     await upload(sessionId);
-  }, [sessionId, setError, upload]);
+  }, [changed, sessionId, setError, upload]);
 
   const remove = (localId: string) => {
     if (!sessionId || uploading.current.has(sessionId)) return;
@@ -88,10 +89,10 @@ export function useChatAttachments(sessionId: string | null) {
   };
 
   return {
-    attachments: sessionId ? queues.current.get(sessionId) ?? [] : [],
+    attachments: sessionId ? snapshot.queues.get(sessionId) ?? [] : [],
     sentAttachments: sessionId ? sentBySession[sessionId] ?? [] : [],
     error: sessionId ? errors[sessionId] ?? "" : "",
-    isUploading: Boolean(sessionId && uploading.current.has(sessionId)),
+    isUploading: Boolean(sessionId && snapshot.uploading.has(sessionId)),
     addFiles,
     remove,
     retry: () => sessionId ? upload(sessionId) : Promise.resolve(),
