@@ -18,6 +18,7 @@ import {
 } from "@/lib/api";
 import { connectGateway, type GatewayConnection, type GatewayEvent, type GatewayStatus } from "@/lib/gateway";
 import { randomId } from "@/lib/random-id";
+import { serverMatchesLocalUser } from "./message-match";
 
 type ChatState = {
   detail: SessionDetailResponse | null;
@@ -73,7 +74,8 @@ function mergeMessages(previous: TranscriptMessage[], incoming: TranscriptMessag
   const local = previous.filter((message) => message.id.startsWith("local-"));
   const server = incoming.map((message) => ({ ...message }));
   const unmatchedLocal = local.filter((message) => !server.some((item) => item.role === message.role && (
-    item.content === message.content || message.role === "assistant" && (item.content.startsWith(message.content) || message.content.startsWith(item.content))
+    message.role === "user" ? serverMatchesLocalUser(item.content, message.content)
+      : item.content === message.content || item.content.startsWith(message.content) || message.content.startsWith(item.content)
   )));
   const byId = new Map<string, TranscriptMessage>();
   [...previous.filter((message) => !message.id.startsWith("local-")), ...server, ...unmatchedLocal].forEach((message) => byId.set(message.id, message));
