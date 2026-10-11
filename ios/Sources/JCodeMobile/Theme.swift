@@ -98,19 +98,84 @@ extension EnvironmentValues {
     }
 }
 
+/// Top-level panel: `surface`, 1px `border`, `Radius.large`, padding 20, `Theme.Shadow.panel`.
+/// No clipShape: a clip would also cut the background's shadow. The background shape already
+/// has the rounded corners, and the overlay stroke matches it.
+/// `PanelCard` is the contract name for the same view.
 struct Card<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous)
         content
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous)
-                    .stroke(Theme.border, lineWidth: 1)
+            .background {
+                shape.fill(Theme.surface).themeShadow(Theme.Shadow.panel)
             }
+            .overlay {
+                shape.stroke(Theme.border, lineWidth: 1)
+            }
+    }
+}
+
+typealias PanelCard<Content: View> = Card<Content>
+
+extension Theme {
+    /// Panel shadow spec. Apply with `.themeShadow(_:)`.
+    struct ShadowStyle {
+        let color: Color
+        let radius: CGFloat
+        let x: CGFloat
+        let y: CGFloat
+    }
+
+    enum Shadow {
+        static let panel = ShadowStyle(color: .black.opacity(0.4), radius: 1, x: 0, y: 1)
+        static let float = ShadowStyle(color: .black.opacity(0.6), radius: 20, x: 0, y: 12)
+    }
+
+    /// Font plus tracking. Font alone cannot carry letter-spacing, so use `.modifier(Theme.heroDisplay)`.
+    struct TypeStyle: ViewModifier {
+        let size: CGFloat
+        let weight: Font.Weight
+        let tracking: CGFloat
+
+        func body(content: Content) -> some View {
+            content
+                .font(Theme.sans(size, weight: weight))
+                .tracking(tracking)
+        }
+    }
+
+    static let heroDisplay = TypeStyle(size: 40, weight: .medium, tracking: -1.6)
+    static let pageTitle = TypeStyle(size: 32, weight: .medium, tracking: -1.0)
+    static let tileTitle = TypeStyle(size: 26, weight: .medium, tracking: -0.9)
+    static let sectionHeading = TypeStyle(size: 20, weight: .bold, tracking: -0.6)
+    static let cardTitle = TypeStyle(size: 17, weight: .semibold, tracking: -0.3)
+    static let eyebrow = TypeStyle(size: 11, weight: .medium, tracking: 0.9)
+
+    /// Off-grid sizes from the contract that the 4pt-grid lint would otherwise flag.
+    enum Metric {
+        static let pillVertical: CGFloat = 5
+        static let pillHorizontal: CGFloat = 9
+    }
+
+    /// Dark scrim over gradient tiles (web: rgba(9,9,9,.28)).
+    static let scrim = background.opacity(0.28)
+
+    /// Per-tone dark tinted bases behind a `GradientTile`.
+    static let tileBaseMagenta = Color(hex: 0x2A0F33)
+    static let tileBaseViolet = Color(hex: 0x1A1240)
+    static let tileBaseOrange = Color(hex: 0x2E140A)
+
+    /// Neutral dot for inactive `LiveDot`.
+    static let dotIdle = Color(hex: 0x3A3A3A)
+}
+
+extension View {
+    func themeShadow(_ style: Theme.ShadowStyle) -> some View {
+        shadow(color: style.color, radius: style.radius, x: style.x, y: style.y)
     }
 }
 
