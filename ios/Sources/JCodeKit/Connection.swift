@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Connection lifecycle reported to the UI.
 public enum ConnectionPhase: Equatable, Sendable {
@@ -18,11 +19,26 @@ public enum ConnectionOutput: Equatable, Sendable {
     case event(ServerEvent)
 }
 
+/// Decides when the "connection lost, retrying" banner may show.
+///
+/// A short reconnect (a few hundred milliseconds) should not flash the banner,
+/// so it only shows once the connection has been down for `delay` seconds.
+public enum ConnectionBannerDebounce {
+    public static let delay: TimeInterval = 2.5
+
+    /// `since` is when the connection last left `.connected`, or nil if it is up.
+    public static func shouldShowReconnectBanner(since: Date?, now: Date) -> Bool {
+        guard let since else { return false }
+        return now.timeIntervalSince(since) >= delay
+    }
+}
+
 /// Actor owning one WebSocket connection to a jcode server.
 ///
 /// Responsibilities:
 /// - connect, authenticate, subscribe
 /// - decode incoming NDJSON frames into `ServerEvent`s
+/// - keepalive pings while connected; a dead socket is closed and reconnected
 /// - automatic reconnect with capped exponential backoff
 /// - request-ID assignment
 ///
@@ -36,19 +52,29 @@ public actor Connection {
         public var maxReconnectAttempts: Int?
         /// Base backoff delay in seconds, doubled per attempt and capped at 30s.
         public var baseBackoffSeconds: Double
+        /// Seconds between keepalive pings while connected.
+        public var keepaliveIntervalSeconds: Double
+        /// A keepalive ping that takes longer than this closes the socket.
+        public var keepaliveTimeoutSeconds: Double
 
         public init(
             gateway: Gateway,
             authToken: String,
             maxReconnectAttempts: Int? = nil,
-            baseBackoffSeconds: Double = 1.0
+            baseBackoffSeconds: Double = 1.0,
+            keepaliveIntervalSeconds: Double = 20.0,
+            keepaliveTimeoutSeconds: Double = 10.0
         ) {
             self.gateway = gateway
             self.authToken = authToken
             self.maxReconnectAttempts = maxReconnectAttempts
             self.baseBackoffSeconds = baseBackoffSeconds
+            self.keepaliveIntervalSeconds = keepaliveIntervalSeconds
+            self.keepaliveTimeoutSeconds = keepaliveTimeoutSeconds
         }
     }
+
+    private static let log = Logger(subsystem: "com.jcode.cloud", category: "connection")
 
     private let configuration: Configuration
     private let makeTransport: @Sendable () -> any WebSocketTransport
@@ -105,7 +131,7 @@ public actor Connection {
             await transport.close()
         }
         transport = nil
-        continuation?.yield(.phase(.disconnected))
+        emitPhase(.disconnected)
         continuation?.finish()
         continuation = nil
     }
@@ -126,7 +152,7 @@ public actor Connection {
     private func runLoop() async {
         var attempt = 0
         while !Task.isCancelled && !stopped {
-            yield(.phase(attempt == 0 ? .connecting : .reconnecting(attempt: attempt)))
+            emitPhase(attempt == 0 ? .connecting : .reconnecting(attempt: attempt))
             let transport = makeTransport()
             do {
                 try await transport.connect(
@@ -134,35 +160,35 @@ public actor Connection {
                     authToken: configuration.authToken
                 )
                 self.transport = transport
-                yield(.phase(.connected))
+                emitPhase(.connected)
                 attempt = 0
                 try await subscribeAndSync()
-                try await receiveLoop(transport: transport)
+                try await receiveLoopWithKeepalive(transport: transport)
                 // Clean close: fall through to reconnect.
             } catch {
                 if Task.isCancelled || stopped { break }
                 if case TransportError.unauthorized = error {
                     // Retrying with the same token can never succeed.
                     self.transport = nil
-                    yield(
-                        .phase(
-                            .failed(
-                                reason:
-                                    "This device is no longer paired with the server. Re-pair to reconnect."
-                            )))
+                    await transport.close()
+                    emitPhase(
+                        .failed(
+                            reason:
+                                "This device is no longer paired with the server. Re-pair to reconnect."
+                        ))
                     return
                 }
             }
             self.transport = nil
+            await transport.close()
             if Task.isCancelled || stopped { break }
             if let reason = closeRequestedReason {
-                await transport.close()
-                yield(.phase(.failed(reason: reason)))
+                emitPhase(.failed(reason: reason))
                 return
             }
             attempt += 1
             if let max = configuration.maxReconnectAttempts, attempt > max {
-                yield(.phase(.failed(reason: "Could not reach server after \(max) attempts")))
+                emitPhase(.failed(reason: "Could not reach server after \(max) attempts"))
                 return
             }
             if expectServerReload {
@@ -183,6 +209,39 @@ public actor Connection {
         let workingDir = self.workingDir
         try await send { .subscribe(id: $0, workingDir: workingDir, targetSessionID: sessionID) }
         try await send { .getHistory(id: $0) }
+    }
+
+    /// Runs the receive loop with a keepalive task alongside it. If a ping
+    /// fails or times out, the keepalive closes the transport, which ends the
+    /// receive loop so `runLoop` reconnects.
+    private func receiveLoopWithKeepalive(transport: any WebSocketTransport) async throws {
+        let keepalive = Task { await keepaliveLoop(transport: transport) }
+        defer { keepalive.cancel() }
+        try await receiveLoop(transport: transport)
+    }
+
+    private func keepaliveLoop(transport: any WebSocketTransport) async {
+        let interval = configuration.keepaliveIntervalSeconds
+        let timeout = configuration.keepaliveTimeoutSeconds
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            let failure = await pingWithDeadline(seconds: timeout) { done in
+                Task {
+                    do {
+                        try await transport.ping()
+                        done(nil)
+                    } catch {
+                        done(error)
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            if failure != nil {
+                await transport.close()
+                return
+            }
+        }
     }
 
     private func receiveLoop(transport: any WebSocketTransport) async throws {
@@ -206,6 +265,21 @@ public actor Connection {
                     if closeRequestedReason != nil { return }
                 }
             }
+        }
+    }
+
+    private func emitPhase(_ phase: ConnectionPhase) {
+        Self.log.info("\(Self.logLine(for: phase), privacy: .public)")
+        yield(.phase(phase))
+    }
+
+    private static func logLine(for phase: ConnectionPhase) -> String {
+        switch phase {
+        case .disconnected: "phase=disconnected"
+        case .connecting: "phase=connecting"
+        case .connected: "phase=connected"
+        case .reconnecting(let attempt): "phase=reconnecting attempt=\(attempt)"
+        case .failed: "phase=failed"
         }
     }
 

@@ -13,7 +13,7 @@ struct RootView: View {
                 if model.activeServer == nil {
                     PairingView()
                 } else {
-                    appShell
+                    appShell(topInset: proxy.safeAreaInsets.top)
                 }
             }
             .environment(\.compactEdgePads, CompactEdgePads(safeArea: proxy.safeAreaInsets))
@@ -51,7 +51,9 @@ struct RootView: View {
         }
     }
 
-    private var appShell: some View {
+    /// Tab screens scroll under the status bar. An opaque `background` strip covers the top
+    /// safe-area inset so content never shows through the clock. Chat has its own header.
+    private func appShell(topInset: CGFloat) -> some View {
         Group {
             switch model.selectedTab {
             case .dashboard: DashboardView()
@@ -61,6 +63,15 @@ struct RootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if model.selectedTab != .chat {
+                Theme.background
+                    .frame(height: topInset)
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.selectedTab != .chat {
                 AppTabBar(selection: Binding(

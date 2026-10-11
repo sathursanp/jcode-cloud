@@ -6,10 +6,20 @@ final class TabSweepUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
+        let cloudConnect = app.buttons["Connect to Jcode Cloud"]
+        if cloudConnect.waitForExistence(timeout: 10) {
+            let cloudPreset = app.buttons.matching(
+                NSPredicate(format: "label CONTAINS %@ OR identifier CONTAINS %@", "100.69.126.47", "100.69.126.47")
+            ).firstMatch
+            XCTAssertTrue(cloudPreset.waitForExistence(timeout: 5), "Pairing should offer the 100.69.126.47 host preset")
+            cloudPreset.tap()
+            cloudConnect.tap()
+        }
+
         let dashboardTab = app.buttons["tab_Dashboard"]
         XCTAssertTrue(dashboardTab.waitForExistence(timeout: 20), "Dashboard should be the landing tab")
         XCTAssertTrue(app.buttons["tab_Chat"].exists, "Chat navigation is available outside Chat")
-        XCTAssertTrue(app.staticTexts["REMAINING QUOTA"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Usage"].waitForExistence(timeout: 10))
         let connectionStatus = app.descendants(matching: .any)["connection_status"]
         XCTAssertTrue(connectionStatus.waitForExistence(timeout: 30))
         let liveStatus = XCTNSPredicateExpectation(
@@ -25,6 +35,20 @@ final class TabSweepUITests: XCTestCase {
         )
         capture("dashboard", app)
 
+        let settingsButton = app.buttons["dashboard_settings"]
+        XCTAssertTrue(settingsButton.waitForExistence(timeout: 10), "Dashboard should expose Settings")
+        settingsButton.tap()
+        let settingsTitle = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@ AND identifier != %@", "Settings", "dashboard_settings")
+        ).firstMatch
+        XCTAssertTrue(settingsTitle.waitForExistence(timeout: 10), "Settings title should be visible")
+        let settingsDone = app.buttons["Done"]
+        XCTAssertTrue(settingsDone.waitForExistence(timeout: 5), "Settings should offer Done")
+        capture("settings", app)
+        settingsDone.tap()
+        XCTAssertTrue(settingsTitle.waitForNonExistence(timeout: 10), "Done should close Settings")
+        XCTAssertTrue(dashboardTab.waitForExistence(timeout: 10), "Done should return to the Dashboard")
+
         let tokenDay = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "token_day_")
         ).firstMatch
@@ -36,7 +60,7 @@ final class TabSweepUITests: XCTestCase {
         )
         let dashboardScroll = app.scrollViews.firstMatch
         dashboardScroll.swipeUp()
-        XCTAssertTrue(app.staticTexts["PROMPT INPUT"].isHittable, "Daily token details should be visible below the chart")
+        XCTAssertTrue(app.staticTexts["INPUT"].isHittable, "Daily token details should be visible below the chart")
         capture("token_day_detail", app)
         for _ in 0..<4 {
             if app.staticTexts["Recent sessions"].exists { break }
@@ -62,16 +86,22 @@ final class TabSweepUITests: XCTestCase {
         capture("brain_folders", app)
 
         app.buttons["tab_Graphs"].tap()
+        let graphNodeCount = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label MATCHES %@", "(?is).*(\\d[\\d,.]*\\s*[kKmM]?\\s*nodes?\\b|nodes?\\b(\\s*count)?\\s*:?\\s*\\d).*")
+        ).firstMatch
+        XCTAssertTrue(graphNodeCount.waitForExistence(timeout: 20), "Graphs should show the live node count")
         capture("graphs", app)
 
         app.buttons["tab_Chat"].tap()
         let backToDashboard = app.buttons["chat_back_dashboard"]
         XCTAssertTrue(backToDashboard.waitForExistence(timeout: 10), "Chat navigation must remain reachable")
         XCTAssertFalse(app.buttons["tab_Chat"].exists, "The floating tab bar is hidden in Chat")
-        XCTAssertEqual(connectionStatus.value as? String, "live")
+        let usageRing = app.buttons["chat_usage_ring"]
+        XCTAssertTrue(usageRing.waitForExistence(timeout: 10), "Chat header should show the context ring")
+        XCTAssertTrue(usageRing.isHittable, "The context ring should be tappable in Chat")
         capture("chat_restored_session", app)
 
-        let composer = app.textFields["Message"]
+        let composer = app.textFields["composer_field"]
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "Chat composer should be available")
         composer.tap()
         let keyboard = app.keyboards.firstMatch
@@ -84,7 +114,7 @@ final class TabSweepUITests: XCTestCase {
             keyboard.frame.minY,
             "Composer should sit above the software keyboard"
         )
-        XCTAssertEqual(connectionStatus.value as? String, "live")
+        XCTAssertTrue(usageRing.exists, "The context ring should remain in Chat with the keyboard open")
         capture("chat_keyboard_composer", app)
         backToDashboard.tap()
         XCTAssertTrue(dashboardTab.waitForExistence(timeout: 5))

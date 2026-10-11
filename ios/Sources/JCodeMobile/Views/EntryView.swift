@@ -1,12 +1,14 @@
 import JCodeKit
 import SwiftUI
+import UIKit
 
-/// Friendly placeholder for a fresh session, centered in the canvas.
-///
-/// Beyond the affordance text, it offers one-tap starter prompts so the first
-/// interaction costs a single tap instead of composing from scratch.
+/// Empty session: magenta GradientTile with eyebrow, title and one muted line; then quiet starter chips.
+/// Chips stay as one-tap prompts that fill the composer. The whole area (outside the chips) dismisses the
+/// keyboard, and the content scrolls above the lifted composer via `bottomInset`.
 struct EmptyTranscript: View {
     var onSuggestion: ((String) -> Void)? = nil
+    /// Composer overlap while the keyboard is up; the scroll content keeps clear of it.
+    var bottomInset: CGFloat = 0
 
     private static let suggestions = [
         "What's the state of this repo?",
@@ -15,50 +17,44 @@ struct EmptyTranscript: View {
     ]
 
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "terminal")
-                .font(Theme.icon(30, weight: .regular))
-                .foregroundStyle(Theme.mint)
-                .frame(width: 72, height: 72)
-                .background(Theme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(Theme.border, lineWidth: 1)
-                )
-                .accessibilityHidden(true)
-            Text("Ready when you are")
-                .font(Theme.mono(17, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-            Text("Send a message to start driving this session.")
-                .font(.subheadline)
-                .foregroundStyle(Theme.textSecondary)
-                .multilineTextAlignment(.center)
-            if let onSuggestion {
-                VStack(spacing: 8) {
-                    ForEach(Self.suggestions, id: \.self) { suggestion in
-                        Button {
-                            onSuggestion(suggestion)
-                        } label: {
-                            Text(suggestion)
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.textPrimary)
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: 44)
-                                .background(Theme.surface)
-                                .clipShape(Capsule())
-                                .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Fills the composer with this prompt")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                GradientTile(tone: .magenta) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Eyebrow("Jcode / Workspace", color: Theme.textPrimary)
+                        Text("Start a new thread.")
+                            .modifier(Theme.tileTitle)
+                            .foregroundStyle(Theme.textPrimary)
+                        Text("Ready when you are")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textPrimary.opacity(0.8))
                     }
                 }
-                .padding(.top, 8)
+                if let onSuggestion {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Eyebrow("Try")
+                        ForEach(Self.suggestions, id: \.self) { suggestion in
+                            Button(suggestion) {
+                                onSuggestion(suggestion)
+                            }
+                            .buttonStyle(.quiet)
+                            .accessibilityHint("Fills the composer with this prompt")
+                        }
+                    }
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 20)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: dismissKeyboard)
         }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityElement(children: .combine)
+        .contentMargins(.bottom, bottomInset + 24, for: .scrollContent)
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 }
 
@@ -70,23 +66,9 @@ struct EntryView: View {
         switch entry.role {
         case .user:
             HStack {
-                Spacer(minLength: 40)
+                Spacer(minLength: 64)
                 VStack(alignment: .trailing, spacing: 5) {
-                    Text(entry.text)
-                        .font(.body)
-                        .foregroundStyle(Theme.textPrimary)
-                        .multilineTextAlignment(.leading)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Theme.userBubble)
-                        .clipShape(
-                            RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous)
-                                .stroke(Theme.mint.opacity(0.22), lineWidth: 1)
-                        )
-                        .textSelection(.enabled)
+                    UserBubble(text: entry.text)
                         .copyContextMenu(entry.text)
                     if entry.isQueued {
                         Label("queued", systemImage: "clock")

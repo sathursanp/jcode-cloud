@@ -1,95 +1,92 @@
 import JCodeKit
 import SwiftUI
 
+/// Usage as a horizontal pager of provider cards: "All providers" first, then one card per provider.
+/// Page dots sit under the pager. `selectedProvider` is lifted to the Dashboard (nil = All) so the
+/// Token flow panel can follow the card in view.
 struct UsagePanel: View {
     let response: CloudUsageResponse?
+    let tokens: CloudTokensResponse?
+    @Binding var selectedProvider: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Scroll id of the first page. Provider pages use the provider name.
+    static let allPageID = "__all_providers__"
+
+    private var providers: [CloudUsageProvider] { response?.providers ?? [] }
+    private var pageIDs: [String] { [Self.allPageID] + providers.map(\.name) }
+    private var activeID: String { selectedProvider ?? Self.allPageID }
+
+    /// Maps the pager's scroll id to the lifted selection. The All page is nil.
+    private var pageSelection: Binding<String?> {
+        Binding(
+            get: { activeID },
+            set: { newValue in
+                selectedProvider = (newValue == nil || newValue == Self.allPageID) ? nil : newValue
+            }
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PanelHeading(title: "Provider usage", detail: "Remaining quota")
-            if let providers = response?.providers, !providers.isEmpty {
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(spacing: 10) {
-                        ForEach(providers) { provider in UsageProviderCard(provider: provider) }
-                    }
+            DashboardSectionHeading(title: "Usage") {
+                Eyebrow("Swipe · \(providers.count) providers")
+            }
+            if providers.isEmpty {
+                PanelCard {
+                    EmptyPanel(message: "Usage data is not available yet.")
                 }
-                .frame(maxHeight: 240)
             } else {
-                EmptyPanel(message: "Usage data is not available yet.")
+                pager
+                pageDots
             }
         }
-        .padding(16)
-        .background(Theme.surfaceElevated.opacity(0.55))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
-}
 
-private struct UsageProviderCard: View {
-    let provider: CloudUsageProvider
-
-    private var extraRows: [[String]] {
-        provider.extraInfo.filter {
-            $0.first?.caseInsensitiveCompare("Last used") != .orderedSame
+    private var pager: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 10) {
+                AllProvidersCard(providers: providers)
+                    .id(Self.allPageID)
+                ForEach(providers) { provider in
+                    UsageProviderCard(provider: provider, tokens: tokens)
+                        .id(provider.name)
+                }
+            }
+            .scrollTargetLayout()
         }
+        .scrollTargetBehavior(.viewAligned)
+        .scrollPosition(id: pageSelection)
+        .contentMargins(.horizontal, 16)
+        .scrollIndicators(.hidden)
+        // Bleed to the screen edges so the next card peeks past the 16pt page margin.
+        .padding(.horizontal, -16)
+        .accessibilityIdentifier("usage_pager")
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(provider.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                    if !provider.providerName.isEmpty {
-                        Text(provider.providerName).font(Theme.mono(9)).foregroundStyle(Theme.textTertiary)
+    private var pageDots: some View {
+        HStack(spacing: 0) {
+            ForEach(pageIDs, id: \.self) { id in
+                let isActive = id == activeID
+                Button {
+                    withAnimation(reduceMotion ? nil : .smooth) {
+                        pageSelection.wrappedValue = id
                     }
+                } label: {
+                    Capsule()
+                        .fill(isActive ? Theme.textPrimary : Theme.dotIdle)
+                        .frame(width: isActive ? 16 : 6, height: 6)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                Spacer()
-                Text(provider.kind.uppercased()).font(Theme.mono(9)).foregroundStyle(Theme.textTertiary)
-            }
-            ForEach(Array(provider.windows.enumerated()), id: \.offset) { _, window in
-                let remaining = window.remainingPercent
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(window.label).font(.caption).foregroundStyle(Theme.textSecondary)
-                            Spacer()
-                            Text("\(Int(remaining.rounded()))% remaining")
-                                .font(Theme.mono(11, weight: .semibold))
-                                .foregroundStyle(quotaTint(remaining))
-                        }
-                        ProgressView(value: min(max(remaining / 100, 0), 1))
-                            .tint(quotaTint(remaining))
-                    }
-                    if let reset = window.resetIn, !reset.isEmpty {
-                        Text(reset).font(Theme.mono(9)).foregroundStyle(Theme.textTertiary)
-                    }
-                }
-            }
-            if provider.windows.isEmpty {
-                if extraRows.isEmpty {
-                    Text("No usage details available.").font(.caption).foregroundStyle(Theme.textTertiary)
-                } else {
-                    ForEach(Array(extraRows.enumerated()), id: \.offset) { _, row in
-                        HStack {
-                            Text(row.first ?? "").foregroundStyle(Theme.textSecondary)
-                            Spacer()
-                            Text(row.dropFirst().joined(separator: " ")).foregroundStyle(Theme.textPrimary)
-                        }
-                        .font(.caption)
-                    }
-                }
-            }
-            if let lastUsed = provider.lastUsed, !lastUsed.isEmpty {
-                Text("Last used · \(lastUsed)")
-                    .font(Theme.mono(9))
-                    .foregroundStyle(Theme.textTertiary)
+                .buttonStyle(.plain)
+                .accessibilityLabel(id == Self.allPageID ? "All providers" : id)
+                .accessibilityHint("Shows this page of usage")
+                .accessibilityAddTraits(isActive ? .isSelected : [])
             }
         }
-        .padding(12)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium))
-    }
-
-    private func quotaTint(_ remaining: Double) -> Color {
-        remaining <= 10 ? Theme.error : (remaining <= 30 ? Theme.warning : Theme.accent)
+        .frame(maxWidth: .infinity)
+        .animation(reduceMotion ? nil : .smooth, value: activeID)
     }
 }

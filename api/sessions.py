@@ -1373,14 +1373,52 @@ def _internal_model(model: str) -> bool:
     return re.match(r"^(?:chat_\d+|tab_)", model) is not None
 
 
+_CLAUDE_MAJOR_RE = re.compile(r"^claude-[a-z]+-(\d+)(?:[-.]|$)")
+_GPT_MAJOR_RE = re.compile(r"(?<![a-z0-9])gpt-([56])(?![0-9])")
+
+
+def _default_context_window(provider: str, model: str) -> int | None:
+    """Family-based context window used when neither config nor MODEL_CONTEXT_WINDOWS sets one.
+
+    Matches on the lowercased model id. The provider is accepted for signature
+    parity but no current rule needs it, so it does not change the result.
+    """
+    del provider  # no current rule depends on provider
+    name = str(model or "").lower()
+    if name.endswith("[1m]"):
+        return 1_000_000
+    claude = _CLAUDE_MAJOR_RE.match(name)
+    if claude:
+        major = int(claude.group(1))
+        if major >= 5:
+            return 1_000_000
+        if major == 4:
+            return 200_000
+    if "gemini" in name:
+        return 1_048_576
+    gpt = _GPT_MAJOR_RE.search(name)
+    if gpt:
+        return 1_050_000 if gpt.group(1) == "6" else 400_000
+    return None
+
+
 def _model_option(
     provider: str,
     model: str,
     available: bool = True,
     context_window: Any = None,
 ) -> dict:
-    if type(context_window) is not int or context_window <= 0:
+    source = None
+    if type(context_window) is int and context_window > 0:
+        source = "configured"
+    else:
         context_window = MODEL_CONTEXT_WINDOWS.get(f"{provider}:{model}")
+        if type(context_window) is int and context_window > 0:
+            source = "configured"
+        else:
+            context_window = _default_context_window(provider, model)
+            if type(context_window) is int and context_window > 0:
+                source = "default"
     option = {
         "id": f"{provider}:{model}",
         "model": model,
@@ -1389,8 +1427,9 @@ def _model_option(
         "label": _model_label(model),
         "available": bool(available),
     }
-    if type(context_window) is int and context_window > 0:
+    if source is not None:
         option["context_window"] = context_window
+        option["context_window_source"] = source
     return option
 
 

@@ -95,7 +95,12 @@ extension AppModel {
             let stream = await socket.start(resumeSessionID: sessionID, workingDir: workingDir)
             for await output in stream {
                 guard let self else { return }
+                let wasProcessing = self.session.isProcessing
                 self.session = SessionReducer.reduce(self.session, output)
+                // Turn ended: refresh cumulative token_totals from the server.
+                if wasProcessing, !self.session.isProcessing, let finishedID = self.session.sessionID {
+                    Task { await self.refreshSessionMeta(sessionID: finishedID) }
+                }
                 if self.parentSessionID == nil, let sessionID = self.session.sessionID {
                     self.rememberSession(sessionID)
                 }

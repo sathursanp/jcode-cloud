@@ -34,6 +34,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 IOS = HERE.parent
-BUNDLE = "com.jcode.mobile"
+BUNDLE = "com.jcode.cloud"  # matches ios/project.yml PRODUCT_BUNDLE_IDENTIFIER
 APP = IOS / ".build-ios/Build/Products/Debug-iphonesimulator/JCodeMobile.app"
 PORT = 7643
 TOKEN = "mocktoken0123456789abcdef"
@@ -56,13 +57,15 @@ DEFAULT_CONTENT_SIZE = "large"          # iOS default Dynamic Type category
 DEFAULT_A11Y_SIZE = "accessibility-large"
 
 # App background token (mirrors Theme.swift) used for first-frame detection.
-APP_BG = (0x0F, 0x0F, 0x14)
+APP_BG = (0x09, 0x09, 0x09)
 # A frame "is the app" once this fraction of pixels sits near the background.
 FIRST_FRAME_BG_FRAC = 0.30
 # Give the app this long (total, from launch) before giving up on first frame.
 FIRST_FRAME_TIMEOUT_S = 12.0
 # Keep total post-launch settle constant so screenshots stay comparable.
 SETTLE_TOTAL_S = 5.0
+# udid -> simulator name, filled by resolve_device (scale and report use names).
+NAMES = {}
 
 sys.path.insert(0, str(HERE))
 import ui_metrics  # noqa: E402
@@ -72,12 +75,30 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, shell=True, text=True, capture_output=True, **kw)
 
 
+def sim_dest(device):
+    """xcodebuild destination. Names can be ambiguous ("iPhone 17" exists on both
+    iOS 26.1 and 26.5), so a UDID is passed as id=; plain names stay name=."""
+    udid = re.fullmatch(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", device)
+    return f"platform=iOS Simulator,{'id' if udid else 'name'}={device}"
+
+
+def resolve_device(spec):
+    """Map a UDID or an unambiguous simulator name to a UDID. Ambiguous names fail loudly."""
+    data = json.loads(sh("xcrun simctl list devices available -j").stdout)
+    hits = [d for devs in data["devices"].values() for d in devs
+            if spec in (d["udid"], d["name"])]
+    if len(hits) != 1:
+        raise SystemExit(f"simulator '{spec}' matched {len(hits)} devices; pass its UDID")
+    NAMES[hits[0]["udid"]] = hits[0]["name"]
+    return hits[0]["udid"]
+
+
 def build_app(device):
     sh("xcodegen generate", cwd=IOS)
     r = sh(
         "xcodebuild build -project JCodeMobile.xcodeproj -scheme JCodeMobile "
-        f"-destination 'platform=iOS Simulator,name={device}' "
-        "-derivedDataPath .build-ios",
+        f"-destination '{sim_dest(device)}' "
+        "-derivedDataPath .build-ios CODE_SIGNING_ALLOWED=NO",
         cwd=IOS,
     )
     if "BUILD SUCCEEDED" not in r.stdout:
@@ -159,6 +180,8 @@ def seed_and_launch(device, collect_perf=True):
     container = sh(
         f'xcrun simctl get_app_container "{device}" {BUNDLE} data'
     ).stdout.strip()
+    if not container:  # never fall back to a relative path (would write into cwd)
+        raise SystemExit(f"{BUNDLE} is not installed on {device}; cannot seed credential")
     appsup = Path(container) / "Library/Application Support"
     appsup.mkdir(parents=True, exist_ok=True)
     (appsup / "jcode-servers.json").write_text(CRED + "\n")
@@ -212,7 +235,7 @@ def run_matrix(devices, scenarios, out_dir, a11y_size=DEFAULT_A11Y_SIZE,
         if device not in booted:
             boot(device)
             booted.add(device)
-        scale = device_scale(device)
+        scale = device_scale(NAMES.get(device, device))
         size_ok = set_content_size(device, content_size)
         if content_size != DEFAULT_CONTENT_SIZE and not size_ok:
             print(f"skipping {device} @ {content_size} (unsupported)",
@@ -222,12 +245,13 @@ def run_matrix(devices, scenarios, out_dir, a11y_size=DEFAULT_A11Y_SIZE,
             gw = start_gateway(scenario)
             try:
                 runtime = seed_and_launch(device, collect_perf=collect_perf)
-                shot = out_dir / (f"{slug(device)}__{slug(content_size)}"
+                shot = out_dir / (f"{slug(NAMES.get(device, device))}__{slug(content_size)}"
                                   f"__{scenario}.png")
                 screenshot(device, str(shot))
                 card = ui_metrics.analyze(str(shot), scale=scale)
                 row = {
-                    "device": device, "scenario": scenario,
+                    "device": NAMES.get(device, device), "udid": device,
+                    "scenario": scenario,
                     "content_size": content_size,
                     "scale": scale,
                     "shot": str(shot),
@@ -305,7 +329,7 @@ def main():
         print(f"delta     {'+' if bm >= am else ''}{bm - am:.1f}")
         sys.exit(0 if bm >= am - 0.5 else 1)
 
-    devices = [d.strip() for d in args.devices.split(",") if d.strip()]
+    devices = [resolve_device(d.strip()) for d in args.devices.split(",") if d.strip()]
     scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
     out_dir = Path(args.out)
     results = run_matrix(devices, scenarios, out_dir,

@@ -1,125 +1,193 @@
+import PhotosUI
 import SwiftUI
 
+/// Chat composer: one rounded card holding the attachment strip, the field and a control row
+/// (+, model pill, dictation, send). Slash suggestions sit directly above the card.
 struct Composer: View {
-    @Environment(\.compactEdgePads) private var edgePads
     @FocusState private var isFocused: Bool
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showFileImporter = false
+
     @Binding var draft: String
     let isProcessing: Bool
-    let isConnected: Bool
+    let canSend: Bool
+    let attachments: [DraftAttachment]
+    /// Raw model id; the pill derives its display name and tier from it.
+    let modelID: String
+    let effort: String?
+    let dictation: DictationController
+    let onModelTap: () -> Void
     let onSend: () -> Void
     let onInterrupt: () -> Void
+    let onAddFile: (Data, String, String) -> Void
+    let onRemoveAttachment: (UUID) -> Void
+    let onRetryAttachment: (UUID) -> Void
 
-    private let commands = ["/plan", "/continue", "/compact", "/new"]
+    private static let cardRadius: CGFloat = 28
+    /// Gap between the card and the keyboard, or the home indicator when the keyboard is down.
+    private static let bottomGap: CGFloat = 10
+
+    private var hasContent: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+    }
+
+    private var sendMode: ComposerSendButton.Mode {
+        guard isProcessing else { return .send }
+        return hasContent ? .queue : .stop
+    }
+
+    private var sendEnabled: Bool { sendMode == .stop || canSend }
+
+    /// Shown while the first word is being typed, e.g. "/" or "/pl".
+    private var suggestions: [ComposerCommand] {
+        guard draft.hasPrefix("/"), !draft.contains(where: \.isWhitespace) else { return [] }
+        return ComposerCommand.all.filter { $0.name.hasPrefix(draft) }
+    }
 
     var body: some View {
         VStack(spacing: 8) {
-            tokenReadout
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(commands, id: \.self) { command in
-                        Button(command) {
-                            draft = command
-                            isFocused = true
-                        }
-                        .font(Theme.mono(10, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Theme.surfaceElevated)
-                        .clipShape(Capsule())
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Adds \(command) to the message")
-                    }
-                }
+            if !suggestions.isEmpty { suggestionList }
+            if let dictationError = dictation.errorMessage {
+                Text(dictationError)
+                    .font(Theme.sans(12))
+                    .foregroundStyle(Theme.error)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
             }
-            .frame(height: 30)
-            messageRow
+            card
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
-        .padding(.bottom, edgePads.bottom)
+        .padding(.bottom, Self.bottomGap)
         .background(alignment: .top) {
-            ZStack(alignment: .top) { Theme.background; Hairline() }
-                .ignoresSafeArea(edges: .bottom)
+            Theme.background.ignoresSafeArea(edges: .bottom)
         }
-    }
-
-    private var tokenReadout: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "number")
-            Text("\(compact(modelTokenInput)) in")
-            Text("·").foregroundStyle(Theme.textTertiary)
-            Text("\(compact(modelTokenOutput)) out")
-            Spacer()
-            if draft.hasPrefix("/") {
-                Text("SLASH COMMANDS")
-                    .font(Theme.mono(9, weight: .semibold))
-                    .tracking(0.7)
-                    .foregroundStyle(Theme.accent)
-            }
-        }
-        .font(Theme.mono(10))
-        .foregroundStyle(Theme.textTertiary)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var messageRow: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField(isProcessing ? "Queue a message..." : "Message", text: $draft, axis: .vertical)
-                .lineLimit(1...6)
-                .font(.body)
-                .foregroundStyle(Theme.textPrimary)
-                .tint(Theme.accent)
-                .focused($isFocused)
-                .accessibilityIdentifier("composer_field")
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(Theme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous)
-                        .stroke(isFocused ? Theme.accent.opacity(0.45) : Theme.border, lineWidth: 1)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            photoItems = []
+            let add = onAddFile
+            Task {
+                for file in await ComposerImport.photos(items) {
+                    add(file.data, file.filename, file.mimeType)
                 }
-            if isProcessing {
-                Button(action: onInterrupt) {
-                    Image(systemName: "stop.fill")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 40, height: 40)
-                        .background(Theme.surface)
-                        .clipShape(Circle())
-                        .overlay { Circle().stroke(Theme.border, lineWidth: 1) }
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("Stop")
             }
-            Button(action: onSend) {
-                Image(systemName: isProcessing ? "arrow.up.to.line" : "arrow.up")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(canSend ? Theme.background : Theme.textTertiary)
-                    .frame(width: 40, height: 40)
-                    .background(canSend ? Theme.textPrimary : Theme.surfaceElevated)
-                    .clipShape(Circle())
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(PressableButtonStyle())
-            .disabled(!canSend)
-            .accessibilityLabel(isProcessing ? "Queue message" : "Send message")
         }
     }
 
-    private var canSend: Bool {
-        isConnected && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var card: some View {
+        let shape = RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous)
+        return VStack(spacing: 0) {
+            if !attachments.isEmpty {
+                ComposerAttachmentStrip(
+                    attachments: attachments,
+                    onRemove: onRemoveAttachment,
+                    onRetry: onRetryAttachment
+                )
+            }
+            messageField
+            controlRow
+                .padding(.bottom, 6)
+        }
+        .padding(.horizontal, 12)
+        .background(Theme.surfaceElevated, in: shape)
+        .overlay { shape.strokeBorder(Theme.border, lineWidth: 1) }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            guard case .success(let urls) = result else { return }
+            let add = onAddFile
+            Task {
+                for file in await ComposerImport.files(urls) {
+                    add(file.data, file.filename, file.mimeType)
+                }
+            }
+        }
     }
-    private var modelTokenInput: UInt64 { model.session.tokenInput }
-    private var modelTokenOutput: UInt64 { model.session.tokenOutput }
 
-    private func compact(_ count: UInt64) -> String {
-        if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }
-        if count >= 1_000 { return String(format: "%.1fK", Double(count) / 1_000) }
-        return String(count)
+    private var messageField: some View {
+        TextField(isProcessing ? "Queue a message…" : "Type / for commands", text: $draft, axis: .vertical)
+            .lineLimit(1...6)
+            .font(Theme.sans(17))
+            .foregroundStyle(Theme.textPrimary)
+            .tint(Theme.accent)
+            .focused($isFocused)
+            .accessibilityIdentifier("composer_field")
+            .padding(.horizontal, 6)
+            .padding(.top, 16)
+            // Controls keep a 44 pt hit frame around 36 pt visuals (4 pt each side), so the
+            // field-to-visual gap is 6 + 4 = 10 pt.
+            .padding(.bottom, 6)
     }
 
-    @Environment(AppModel.self) private var model
+    private var controlRow: some View {
+        HStack(spacing: 8) {
+            ComposerPlusMenu(
+                photoItems: $photoItems,
+                onFiles: { showFileImporter = true },
+                onCommand: insertCommand
+            )
+            ComposerModelPill(modelID: modelID, effort: effort, action: onModelTap)
+            Spacer(minLength: 0)
+            ComposerMicButton(isListening: dictation.isListening, action: toggleDictation)
+            ComposerSendButton(mode: sendMode, enabled: sendEnabled, action: sendTapped)
+        }
+    }
+
+    private var suggestionList: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous)
+        return VStack(spacing: 0) {
+            ForEach(suggestions) { command in
+                Button { insertCommand(command) } label: {
+                    HStack(spacing: 8) {
+                        Text(command.name)
+                            .font(Theme.mono(14, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
+                        Text(command.hint)
+                            .font(Theme.sans(13))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(command.name)
+                .accessibilityHint(command.hint)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surfaceElevated, in: shape)
+        .overlay { shape.strokeBorder(Theme.border, lineWidth: 1) }
+    }
+
+    private func insertCommand(_ command: ComposerCommand) {
+        draft = command.name + " "
+        isFocused = true
+    }
+
+    /// Dictation appends to whatever was typed before it started.
+    private func toggleDictation() {
+        let base: String
+        if draft.isEmpty || draft.hasSuffix(" ") || draft.hasSuffix("\n") {
+            base = draft
+        } else {
+            base = draft + " "
+        }
+        let target = $draft
+        dictation.toggle { transcript in
+            target.wrappedValue = base + transcript
+        }
+    }
+
+    private func sendTapped() {
+        if sendMode == .stop {
+            onInterrupt()
+        } else {
+            onSend()
+        }
+    }
 }

@@ -226,6 +226,62 @@ private func event(_ line: String) -> ConnectionOutput {
     #expect(state.transcript.isEmpty)
 }
 
+// MARK: - Context vs cumulative tokens
+
+@Test func tokensEventSetsContextAndLeavesTotalsUnchanged() {
+    var state = run([
+        event(#"{"type":"history","id":2,"session_id":"sess_1","messages":[],"total_tokens":[100,50]}"#)
+    ])
+    state = run([event(#"{"type":"tokens","input":1200,"output":340}"#)], from: state)
+    #expect(state.contextTokens == 1200)
+    #expect(state.tokenInput == 100)
+    #expect(state.tokenOutput == 50)
+}
+
+@Test func historySetsTotalsAndContextFromLastAssistantInputTokens() {
+    let history = """
+        {"type":"history","id":3,"session_id":"sess_1","messages":[\
+        {"role":"user","content":"q1"},\
+        {"role":"assistant","content":"a1","input_tokens":500},\
+        {"role":"user","content":"q2"},\
+        {"role":"assistant","content":"a2","input_tokens":900},\
+        {"role":"user","content":"q3"}\
+        ],"total_tokens":[1000,200]}
+        """
+    let state = run([event(history)])
+    #expect(state.tokenInput == 1000)
+    #expect(state.tokenOutput == 200)
+    #expect(state.contextTokens == 900)
+}
+
+@Test func historyWithoutAssistantInputTokensLeavesContextNil() {
+    let history = """
+        {"type":"history","id":4,"session_id":"sess_1","messages":[\
+        {"role":"user","content":"q"},\
+        {"role":"assistant","content":"a"}\
+        ],"total_tokens":[10,4]}
+        """
+    let state = run([event(history)])
+    #expect(state.contextTokens == nil)
+    #expect(state.tokenInput == 10)
+    #expect(state.tokenOutput == 4)
+}
+
+@Test func restTranscriptSetsContextFromLastAssistantInputTokens() throws {
+    let messages = try JSONDecoder().decode(
+        [CloudTranscriptMessage].self,
+        from: Data(
+            #"[{"id":"a1","role":"assistant","content":"x","input_tokens":300},{"id":"u2","role":"user","content":"y"},{"id":"a2","role":"assistant","content":"z"}]"#
+                .utf8)
+    )
+    let state = SessionReducer.replaceTranscript(
+        in: SessionState(), with: messages,
+        tokenTotals: CloudSessionTokenTotals(input: 700, output: 90))
+    #expect(state.contextTokens == 300)
+    #expect(state.tokenInput == 700)
+    #expect(state.tokenOutput == 90)
+}
+
 // MARK: - History sync
 
 @Test func historyReplacesTranscript() {

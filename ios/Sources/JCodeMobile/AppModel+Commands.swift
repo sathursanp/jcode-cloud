@@ -4,6 +4,10 @@ import JCodeKit
 @MainActor
 extension AppModel {
     func sendDraft() {
+        if !draftAttachments.isEmpty {
+            sendDraftWithAttachments()
+            return
+        }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         draft = ""

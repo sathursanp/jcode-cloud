@@ -1,7 +1,8 @@
 import JCodeKit
 import SwiftUI
 
-/// Collapsible tool call card with live status.
+/// Tool call as an activity pill row: status mark, name in `textPrimary`, mono argument summary.
+/// Tap expands input and output below the row.
 struct ToolCallCard: View {
     let call: TranscriptEntry.ToolCall
     var compact = false
@@ -10,7 +11,7 @@ struct ToolCallCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) {
                     expanded.toggle()
@@ -18,15 +19,15 @@ struct ToolCallCard: View {
             } label: {
                 HStack(spacing: 8) {
                     statusIcon
-                        .frame(width: 16, height: 16)
+                        .frame(width: 12, height: 12)
                     Text(call.name)
-                        .font(Theme.mono(13, weight: .medium))
+                        .font(Theme.sans(11))
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
                     if !expanded, let summary = inputSummary {
                         Text(summary)
-                            .font(Theme.mono(11))
-                            .foregroundStyle(Theme.textTertiary)
+                            .font(Theme.mono(10))
+                            .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                     }
                     if compact, case .failed = call.status {
@@ -36,10 +37,12 @@ struct ToolCallCard: View {
                     }
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.semibold))
+                        .font(Theme.icon(9, weight: .semibold))
                         .foregroundStyle(Theme.textTertiary)
                         .rotationEffect(.degrees(expanded ? 180 : 0))
                 }
+                .modifier(ActivityPillChrome(stroke: strokeColor))
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -58,23 +61,12 @@ struct ToolCallCard: View {
                 }
             }
         }
-        .padding(.horizontal, compact ? 8 : 12)
-        .padding(.vertical, compact ? 6 : 10)
-        .background(compact ? Theme.surface.opacity(0.7) : Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: compact ? Theme.Radius.small : Theme.Radius.medium, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: compact ? Theme.Radius.small : Theme.Radius.medium, style: .continuous)
-                .stroke(accent, lineWidth: 1)
-        )
     }
 
-    /// Border tint hints at status without shouting.
-    private var accent: Color {
-        switch call.status {
-        case .streamingInput, .running: Theme.mint.opacity(0.3)
-        case .failed: Theme.error.opacity(0.3)
-        case .succeeded: Theme.border
-        }
+    /// Failed calls get an error-tinted stroke; everything else keeps the soft border.
+    private var strokeColor: Color {
+        if case .failed = call.status { return Theme.error.opacity(0.4) }
+        return Theme.borderSoft
     }
 
     private var statusLabel: String {
@@ -113,29 +105,20 @@ struct ToolCallCard: View {
     private var statusIcon: some View {
         switch call.status {
         case .streamingInput, .running:
-            if compact {
-                Circle()
-                    .fill(Theme.mint)
-                    .frame(width: 6, height: 6)
-                    .shadow(color: Theme.mint.opacity(0.55), radius: 4)
-                    .opacity(reduceMotion ? 0.8 : pulse ? 1 : 0.45)
-                    .onAppear { pulse = true }
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.65).repeatForever(autoreverses: true), value: pulse)
-            } else {
-                ProgressView().controlSize(.mini).tint(Theme.mint)
-            }
+            Circle()
+                .fill(Theme.accent)
+                .frame(width: 6, height: 6)
+                .opacity(reduceMotion ? 0.8 : pulse ? 1 : 0.45)
+                .onAppear { pulse = true }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.65).repeatForever(autoreverses: true), value: pulse)
         case .succeeded:
-            if compact {
-                Circle().fill(Theme.mint).frame(width: 6, height: 6)
-            } else {
-                Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(Theme.mint)
-            }
+            Image(systemName: "checkmark")
+                .font(Theme.icon(9, weight: .bold))
+                .foregroundStyle(Theme.textSecondary)
         case .failed:
-            if compact {
-                Circle().fill(Theme.error).frame(width: 6, height: 6)
-            } else {
-                Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(Theme.error)
-            }
+            Image(systemName: "xmark")
+                .font(Theme.icon(9, weight: .bold))
+                .foregroundStyle(Theme.error)
         }
     }
 
@@ -163,16 +146,18 @@ struct ToolCallCard: View {
         }
     }
 
+    /// Surface card with a 1px border and `Radius.medium`, mono 12 body.
     private func codeBlock(_ text: String) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
+        return ScrollView(.horizontal, showsIndicators: false) {
             Text(text)
-                .font(Theme.mono(11))
+                .font(Theme.mono(12))
                 .foregroundStyle(Theme.textSecondary)
-                .padding(10)
+                .padding(12)
                 .textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.background)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
+        .background(Theme.surfaceElevated, in: shape)
+        .overlay { shape.stroke(Theme.border, lineWidth: 1) }
     }
 }

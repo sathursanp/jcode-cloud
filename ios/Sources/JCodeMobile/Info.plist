@@ -58,6 +58,10 @@
     </dict>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Dictate messages to jcode.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Turn your speech into message text.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Connects to jcode servers on your local network or tailnet.</string>
 </dict>

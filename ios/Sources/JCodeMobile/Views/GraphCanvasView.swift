@@ -13,6 +13,7 @@ struct GraphCanvasView: View {
     private var visibleNodes: [CloudGraphNode] { Array(nodes.prefix(700)) }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous)
         GeometryReader { proxy in
             let points = positions(size: proxy.size)
             Canvas { context, size in
@@ -30,12 +31,18 @@ struct GraphCanvasView: View {
                 for node in visibleNodes {
                     let id = String(describing: node.id)
                     guard let point = lookup[id] else { continue }
-                    let size = min(8, max(3, 3 + Double(node.degree).squareRoot() * 0.5))
-                    let rect = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
+                    let isSelected = node.id == selectedNode?.id
+                    let diameter = isSelected ? 12 : min(8, max(3, 3 + Double(node.degree).squareRoot() * 0.5))
+                    let rect = CGRect(x: point.x - diameter / 2, y: point.y - diameter / 2, width: diameter, height: diameter)
                     context.fill(Path(ellipseIn: rect), with: .color(color(for: node)))
+                    if isSelected {
+                        let ringRadius: CGFloat = 10
+                        let ring = CGRect(x: point.x - ringRadius, y: point.y - ringRadius, width: ringRadius * 2, height: ringRadius * 2)
+                        context.stroke(Path(ellipseIn: ring), with: .color(Theme.accent), lineWidth: 2)
+                    }
                 }
             }
-            .background(Theme.background)
+            .background(Theme.surfaceElevated)
             .contentShape(Rectangle())
             .gesture(SpatialTapGesture().onEnded { value in
                 selectedNode = nearestNode(at: value.location, points: points, size: proxy.size)
@@ -46,12 +53,13 @@ struct GraphCanvasView: View {
             .simultaneousGesture(MagnificationGesture().onChanged { value in
                 zoom = min(max(baseZoom * value, 0.45), 3)
             }.onEnded { _ in baseZoom = zoom })
-            .overlay(alignment: .topLeading) {
+            .overlay(alignment: .bottomLeading) {
                 Text("DRAG TO PAN · PINCH TO ZOOM")
-                    .font(Theme.mono(8, weight: .medium))
-                    .tracking(0.6)
+                    .font(Theme.sans(10, weight: .medium))
+                    .tracking(0.9)
                     .foregroundStyle(Theme.textTertiary)
-                    .padding(10)
+                    .padding(.leading, 12)
+                    .padding(.bottom, 10)
                     .allowsHitTesting(false)
             }
             .overlay {
@@ -60,7 +68,9 @@ struct GraphCanvasView: View {
                 }
             }
         }
-        .frame(minHeight: 360)
+        .frame(minHeight: 300)
+        .clipShape(shape)
+        .overlay { shape.stroke(Theme.border, lineWidth: 1) }
         .accessibilityLabel("Interactive graph canvas. Drag to pan and pinch to zoom.")
     }
 
@@ -101,7 +111,7 @@ struct GraphCanvasView: View {
 
     private func color(for node: CloudGraphNode) -> Color {
         let community = node.community
-        let colors = [Theme.accent, Theme.graphBlue, Theme.graphSky, Theme.graphTeal, Theme.graphViolet]
+        let colors = [Theme.graphViolet, Theme.graphMagenta, Theme.graphOrange, Theme.graphCoral]
         let index = Int(community.utf8.first ?? 0) % colors.count
         return colors[index]
     }

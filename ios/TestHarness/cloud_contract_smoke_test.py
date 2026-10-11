@@ -268,7 +268,7 @@ def pick_api_base(explicit):
     for base in candidates:
         try:
             health = api_json(base, "/api/v2/health")
-            require(health.get("status") == "ok", "health status is not ok")
+            require(health.get("status") == "live", "health status is not live")
             print(f"PASS  GET {base.rstrip('/')}/api/v2/health")
             return base.rstrip("/"), health
         except Exception as exc:

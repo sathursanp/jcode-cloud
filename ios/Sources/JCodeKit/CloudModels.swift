@@ -570,10 +570,13 @@ public struct CloudModelOption: Codable, Equatable, Sendable, Identifiable {
     public var label: String
     public var available: Bool
     public var contextWindow: Int?
+    /// "configured" or "default" (a fallback estimate). Nil when the server omits it.
+    public var contextWindowSource: String?
 
     private enum CodingKeys: String, CodingKey {
         case id, model, provider, providerLabel = "provider_label", label, available
         case contextWindow = "context_window"
+        case contextWindowSource = "context_window_source"
     }
 
     public init(from decoder: Decoder) throws {
@@ -585,6 +588,7 @@ public struct CloudModelOption: Codable, Equatable, Sendable, Identifiable {
         label = c.value(String.self, forKey: .label, default: "")
         available = c.value(Bool.self, forKey: .available, default: true)
         contextWindow = c.integerOrNil(forKey: .contextWindow)
+        contextWindowSource = c.optional(String.self, forKey: .contextWindowSource)
     }
 }
 
@@ -814,5 +818,32 @@ public struct CloudGraphResponse: Codable, Equatable, Sendable {
         totalNodes = c.value(Int.self, forKey: .totalNodes, default: nodes.count)
         totalLinks = c.value(Int.self, forKey: .totalLinks, default: links.count)
         trimmed = c.value(Bool.self, forKey: .trimmed, default: false)
+    }
+}
+
+public struct CloudSessionAttachment: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var size: Int
+    public var mimeType: String
+    public var state: String
+
+    private enum CodingKeys: String, CodingKey { case id, name, size, mimeType = "mime_type", state }
+
+    public init(id: String, name: String, size: Int, mimeType: String, state: String = "pending") {
+        self.id = id
+        self.name = name
+        self.size = size
+        self.mimeType = mimeType
+        self.state = state
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.value(String.self, forKey: .id, default: "")
+        name = c.value(String.self, forKey: .name, default: "")
+        size = c.value(Int.self, forKey: .size, default: 0)
+        mimeType = c.value(String.self, forKey: .mimeType, default: "application/octet-stream")
+        state = c.value(String.self, forKey: .state, default: "")
     }
 }

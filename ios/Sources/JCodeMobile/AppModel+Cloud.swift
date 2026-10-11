@@ -72,6 +72,10 @@ extension AppModel {
             let meta = try await client.fetchSessionMeta(sessionID: id)
             cloudState.sessionTodos = meta.todos
             cloudState.swarmWorkers = meta.swarmWorkers
+            if session.sessionID == id {
+                session.tokenInput = UInt64(max(0, meta.tokenTotals.input))
+                session.tokenOutput = UInt64(max(0, meta.tokenTotals.output))
+            }
             cloudState.errorMessage = nil
         } catch {
             cloudState.errorMessage = error.localizedDescription

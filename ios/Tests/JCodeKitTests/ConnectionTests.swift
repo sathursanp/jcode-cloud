@@ -13,6 +13,9 @@ actor FakeTransport: WebSocketTransport {
 
     let behavior: Behavior
     private(set) var sentLines: [String] = []
+    private(set) var connectCount = 0
+    private(set) var pingCount = 0
+    private var pingFailuresRemaining = 0
     private var incoming: [String] = []
     private var waiters: [CheckedContinuation<String?, Never>] = []
     private var closed = false
@@ -28,6 +31,9 @@ actor FakeTransport: WebSocketTransport {
         if behavior == .unauthorized {
             throw TransportError.unauthorized
         }
+        // A new socket: the fake accepts again after a previous close.
+        connectCount += 1
+        closed = false
     }
 
     func send(text: String) async throws {
@@ -45,12 +51,26 @@ actor FakeTransport: WebSocketTransport {
         }
     }
 
+    func ping() async throws {
+        if closed { throw TransportError.notConnected }
+        pingCount += 1
+        if pingFailuresRemaining > 0 {
+            pingFailuresRemaining -= 1
+            throw TransportError.pingTimeout
+        }
+    }
+
     func close() async {
         closed = true
         for waiter in waiters {
             waiter.resume(returning: nil)
         }
         waiters.removeAll()
+    }
+
+    /// Test helper: make the next `count` pings fail.
+    func failNextPings(_ count: Int) {
+        pingFailuresRemaining = count
     }
 
     /// Test helper: push a server frame to the client.

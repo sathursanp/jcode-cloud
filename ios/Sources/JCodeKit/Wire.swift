@@ -116,10 +116,12 @@ public struct HistoryMessage: Equatable, Sendable {
     public var toolData: ToolCallRecord?
     public var displayRole: String?
     public var isMachine: Bool
+    /// Context size at this assistant turn (input tokens), when the server sends it.
+    public var inputTokens: Int?
 
     public init(
         role: String, content: String, toolCalls: [String] = [], toolData: ToolCallRecord? = nil,
-        displayRole: String? = nil, isMachine: Bool = false
+        displayRole: String? = nil, isMachine: Bool = false, inputTokens: Int? = nil
     ) {
         self.role = role
         self.content = content
@@ -127,6 +129,7 @@ public struct HistoryMessage: Equatable, Sendable {
         self.toolData = toolData
         self.displayRole = displayRole
         self.isMachine = isMachine
+        self.inputTokens = inputTokens
     }
 }
 
@@ -357,7 +360,8 @@ public enum ServerEvent: Equatable, Sendable {
                 toolCalls: msg.stringArray("tool_calls"),
                 toolData: toolData,
                 displayRole: msg.optionalString("display_role"),
-                isMachine: msg.bool("is_machine")
+                isMachine: msg.bool("is_machine"),
+                inputTokens: msg.optionalInt("input_tokens")
             )
         }
         var totals: HistoryPayload.TokenTotals?

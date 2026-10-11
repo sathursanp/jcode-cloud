@@ -115,8 +115,13 @@ public struct SessionState: Equatable, Sendable {
     public var availableModels: [String]
     public var reasoningEffort: String?
     public var serverVersion: String?
+    /// Cumulative session input tokens (server `token_totals`).
     public var tokenInput: UInt64
+    /// Cumulative session output tokens (server `token_totals`).
     public var tokenOutput: UInt64
+    /// Current context size: input tokens of the latest provider call. Nil
+    /// until a live `tokens` event or a history window carries one.
+    public var contextTokens: UInt64?
     public var statusDetail: String?
     /// Live turn-level provider phase (e.g. "authenticating", "waiting").
     public var serverPhase: String?
@@ -151,6 +156,7 @@ public struct SessionState: Equatable, Sendable {
         serverVersion = nil
         tokenInput = 0
         tokenOutput = 0
+        contextTokens = nil
         statusDetail = nil
         serverPhase = nil
         errorBanner = nil
@@ -272,6 +278,11 @@ public enum SessionReducer {
         if let tokenTotals {
             state.tokenInput = UInt64(max(0, tokenTotals.input))
             state.tokenOutput = UInt64(max(0, tokenTotals.output))
+        }
+        if let latest = messages.last(where: {
+            $0.role.lowercased() == "assistant" && ($0.inputTokens ?? -1) >= 0
+        }), let context = latest.inputTokens {
+            state.contextTokens = UInt64(context)
         }
         return state
     }
@@ -439,9 +450,10 @@ public enum SessionReducer {
                 state.errorBanner = message
             }
 
-        case .tokenUsage(let input, let output):
-            state.tokenInput = input
-            state.tokenOutput = output
+        case .tokenUsage(let input, _):
+            // Live per-call usage: input is the current context size. It never
+            // touches the cumulative totals, which come from token_totals.
+            state.contextTokens = input
 
         case .statusDetail(let detail):
             state.statusDetail = detail
@@ -547,6 +559,11 @@ public enum SessionReducer {
         if let totals = payload.totalTokens {
             state.tokenInput = totals.input
             state.tokenOutput = totals.output
+        }
+        if let latest = payload.messages.last(where: {
+            $0.role.lowercased() == "assistant" && ($0.inputTokens ?? -1) >= 0
+        }), let context = latest.inputTokens {
+            state.contextTokens = UInt64(context)
         }
 
         // History replaces the transcript wholesale: it is the server's

@@ -32,12 +32,12 @@ from PIL import Image, ImageDraw
 
 # --- Design tokens (must mirror Sources/JCodeMobile/Theme.swift) -------------
 TOKENS = {
-    "background": 0x0F0F14,
-    "surface": 0x1A1A1F,
-    "surfaceElevated": 0x242429,
-    "mint": 0x4DD9A6,
-    "warning": 0xF59E0B,
-    "error": 0xD94D59,
+    "background": 0x090909,
+    "surface": 0x141414,
+    "surfaceElevated": 0x1C1C1C,
+    "mint": 0x0099FF,
+    "warning": 0xF7C873,
+    "error": 0xFF5577,
 }
 
 # iPhone status bar / home indicator are OS chrome, not our UI. Trim them so we

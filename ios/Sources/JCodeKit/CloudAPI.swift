@@ -90,7 +90,8 @@ public struct CloudAPIClient: Sendable {
         model: String? = nil,
         effort: String? = nil,
         urgent: Bool? = nil,
-        clientOpId: String? = nil
+        clientOpId: String? = nil,
+        attachmentIDs: [String] = []
     ) async throws -> CloudSessionActionResponse {
         var body: [String: Any] = ["action": action]
         if let content { body["content"] = content }
@@ -98,7 +99,39 @@ public struct CloudAPIClient: Sendable {
         if let effort { body["effort"] = effort }
         if let urgent { body["urgent"] = urgent }
         if let clientOpId { body["client_op_id"] = clientOpId }
+        if !attachmentIDs.isEmpty { body["attachment_ids"] = attachmentIDs }
         return try await send(["sessions", sessionID, "messages"], method: "POST", body: body)
+    }
+
+    public func uploadAttachment(
+        sessionID: String,
+        data: Data,
+        filename: String,
+        mimeType: String
+    ) async throws -> CloudSessionAttachment {
+        let boundary = "jcode-\(UUID().uuidString)"
+        let body = Self.multipartBody(boundary: boundary, filename: filename, mimeType: mimeType, data: data)
+        var request = URLRequest(url: try url(["sessions", sessionID, "attachments"], query: []))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 120
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        return try await perform(request)
+    }
+
+    /// Builds a multipart/form-data body with exactly one part, named `file`.
+    static func multipartBody(boundary: String, filename: String, mimeType: String, data: Data) -> Data {
+        let unsafe: Set<Unicode.Scalar> = ["\"", "\\", "\r", "\n"]
+        let safeName = String(String.UnicodeScalarView(filename.unicodeScalars.map { unsafe.contains($0) ? "_" : $0 }))
+        let safeType = String(String.UnicodeScalarView(mimeType.unicodeScalars.filter { $0 != "\r" && $0 != "\n" }))
+        var body = Data()
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".utf8))
+        body.append(Data("Content-Type: \(safeType)\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        return body
     }
 
     public func fetchBrainPages() async throws -> [CloudBrainPageSummary] {
@@ -163,7 +196,13 @@ public struct CloudAPIClient: Sendable {
             do { request.httpBody = try JSONSerialization.data(withJSONObject: body) }
             catch { throw CloudAPIError.invalidResponse }
         }
+        return try await perform(request, staleRevisionOnConflict: staleRevisionOnConflict)
+    }
 
+    private func perform<T: Decodable>(
+        _ request: URLRequest,
+        staleRevisionOnConflict: Bool = false
+    ) async throws -> T {
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw CloudAPIError.invalidResponse }
         guard (200..<300).contains(response.statusCode) else {
