@@ -1,26 +1,22 @@
 import JCodeKit
 import SwiftUI
 
-/// Settings sheet: model picker, reasoning effort, sessions, servers, info.
+/// Settings sheet: servers, model + reasoning effort, session, info.
+/// Native `List` restyled to tokens: `background` canvas, `surface` rows, `border` separators, eyebrow headers.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State var renameDraft = ""
     @State var showRename = false
     @State var showPairNew = false
-
-    /// Reasoning effort levels offered when the provider exposes the knob.
-    static let reasoningEfforts = ["none", "low", "medium", "high", "xhigh"]
+    @State private var showModelPicker = false
 
     var body: some View {
         NavigationStack {
             List {
-                modelSection
-                if model.session.reasoningEffort != nil {
-                    reasoningSection
-                }
-                SettingsSessionsSection(renameDraft: $renameDraft, showRename: $showRename)
                 SettingsServersSection(showPairNew: $showPairNew)
+                modelSection
+                SettingsSessionsSection(renameDraft: $renameDraft, showRename: $showRename)
                 SettingsInfoSection()
             }
             .scrollContentBackground(.hidden)
@@ -33,6 +29,8 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                        .font(Theme.sans(17, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
                 }
             }
         }
@@ -51,72 +49,69 @@ struct SettingsView: View {
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Cancel") { showPairNew = false }
+                                .foregroundStyle(Theme.accent)
                         }
                     }
             }
             .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showModelPicker) {
+            ModelEffortPickerSheet()
+                .presentationDetents([.medium, .large])
+                .presentationBackground(Theme.surface)
+                .preferredColorScheme(.dark)
         }
         .onChange(of: model.activeServer?.id) {
             showPairNew = false
         }
     }
 
+    /// Model and reasoning effort rows. Each shows its current value with a chevron and opens the picker.
     private var modelSection: some View {
-        Section("Model") {
-            ForEach(model.session.availableModels, id: \.self) { name in
-                let isActive = name == model.session.modelName
-                Button {
-                    model.setModel(name)
-                } label: {
-                    HStack {
-                        Text(name)
-                            .font(Theme.mono(13))
-                            .foregroundStyle(Theme.textPrimary)
-                            .lineLimit(1)
-                        Spacer()
-                        if isActive {
-                            Image(systemName: "checkmark")
-                                .font(.caption)
-                                .foregroundStyle(Theme.mint)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                }
-                .listRowBackground(Theme.surface)
-                .accessibilityLabel("Model \(name)")
-                .accessibilityValue(isActive ? "Selected" : "")
-                .accessibilityHint("Selects this model")
-                .accessibilityAddTraits(isActive ? [.isSelected] : [])
+        Section {
+            settingsRow(
+                title: "Model",
+                value: model.modelCatalog?.selectedModel ?? model.session.modelName ?? "Not set",
+                hint: "Opens model and reasoning effort options"
+            )
+            if let effort = model.session.reasoningEffort {
+                settingsRow(
+                    title: "Reasoning effort",
+                    value: effort,
+                    hint: "Opens model and reasoning effort options"
+                )
             }
+        } header: {
+            Eyebrow("Model")
         }
     }
 
-    private var reasoningSection: some View {
-        Section("Reasoning effort") {
-            ForEach(Self.reasoningEfforts, id: \.self) { effort in
-                let isActive = effort == model.session.reasoningEffort
-                Button {
-                    model.setReasoningEffort(effort)
-                } label: {
-                    HStack {
-                        Text(effort)
-                            .font(Theme.mono(13))
-                            .foregroundStyle(Theme.textPrimary)
-                        Spacer()
-                        if isActive {
-                            Image(systemName: "checkmark")
-                                .font(.caption)
-                                .foregroundStyle(Theme.mint)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                }
-                .listRowBackground(Theme.surface)
-                .accessibilityLabel("Reasoning effort \(effort)")
-                .accessibilityValue(isActive ? "Selected" : "")
-                .accessibilityHint("Sets how much the model reasons before answering")
-                .accessibilityAddTraits(isActive ? [.isSelected] : [])
+    private func settingsRow(title: String, value: String, hint: String) -> some View {
+        Button {
+            showModelPicker = true
+        } label: {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer(minLength: 8)
+                Text(value)
+                    .font(Theme.mono(12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.right")
+                    .font(Theme.icon(12, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+                    .accessibilityHidden(true)
             }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .listRowBackground(Theme.surface)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+        .accessibilityHint(hint)
     }
 }

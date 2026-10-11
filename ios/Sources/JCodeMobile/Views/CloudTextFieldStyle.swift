@@ -1,16 +1,21 @@
 import SwiftUI
 
+/// Input field: `surfaceElevated`, 1px `border`, `Radius.medium`, 44pt minimum height,
+/// `textPrimary` text, `accent` tint (cursor and selection).
 struct CloudTextFieldStyle: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .font(Theme.mono(16))
+            .font(Theme.mono(15))
             .foregroundStyle(Theme.textPrimary)
             .tint(Theme.accent)
-            .padding(12)
-            .background(Theme.surfaceElevated)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small))
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(
+                Theme.surfaceElevated,
+                in: RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
+            )
             .overlay {
-                RoundedRectangle(cornerRadius: Theme.Radius.small)
+                RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
                     .stroke(Theme.border, lineWidth: 1)
             }
     }

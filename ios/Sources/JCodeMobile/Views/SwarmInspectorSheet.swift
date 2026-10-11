@@ -1,6 +1,7 @@
 import JCodeKit
 import SwiftUI
 
+/// Swarm sheet: live workers (bordered rows with live dot) and session todos (16pt status circles).
 struct SwarmInspectorSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -10,57 +11,68 @@ struct SwarmInspectorSheet: View {
     private var endedWorkers: [CloudSwarmWorker] { model.swarmWorkers.filter { !$0.alive } }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                VStack(alignment: .leading, spacing: 8) {
                     if liveWorkers.isEmpty {
                         Text("No live workers for this session.")
                             .font(.subheadline)
                             .foregroundStyle(Theme.textSecondary)
-                            .listRowBackground(Theme.surface)
                     } else {
                         ForEach(liveWorkers) { worker in workerRow(worker) }
                     }
-                } header: { Label("Live workers", systemImage: "circle.fill").foregroundStyle(Theme.accent) }
-                Section {
-                    DisclosureGroup("Ended (\(endedWorkers.count))", isExpanded: $showEnded) {
-                        ForEach(endedWorkers) { worker in workerRow(worker) }
-                    }
-                    .foregroundStyle(Theme.textSecondary)
-                    .listRowBackground(Theme.surface)
-                }
-                Section("Session todos") {
-                    if model.sessionTodos.isEmpty {
-                        Text("No todos yet.").foregroundStyle(Theme.textTertiary).listRowBackground(Theme.surface)
-                    } else {
-                        ForEach(model.sessionTodos) { todo in
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: isDone(todo.status) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(isDone(todo.status) ? Theme.accent : Theme.textTertiary)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(todo.content).font(.subheadline).foregroundStyle(Theme.textPrimary)
-                                    Text(todo.status.uppercased())
-                                        .font(Theme.mono(9, weight: .medium))
-                                        .foregroundStyle(Theme.textTertiary)
-                                }
-                            }
-                            .padding(.vertical, 4)
-                            .listRowBackground(Theme.surface)
+                    if !endedWorkers.isEmpty {
+                        endedToggle
+                        if showEnded {
+                            ForEach(endedWorkers) { worker in workerRow(worker) }
                         }
                     }
                 }
+                todosSection
             }
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            .listStyle(.insetGrouped)
-            .navigationTitle("Swarm and todos")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
         }
-        .preferredColorScheme(.dark)
+        .background(Theme.surface)
         .task { await model.refreshSessionMeta() }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 4) {
+                Eyebrow("Swarm · Lead \(model.session.sessionTitle ?? "session")")
+                Text("Live workers")
+                    .modifier(Theme.sectionHeading)
+                    .foregroundStyle(Theme.textPrimary)
+            }
+            Spacer()
+            Button("Done") { dismiss() }
+                .font(Theme.sans(17, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .frame(minHeight: 44)
+        }
+    }
+
+    private var endedToggle: some View {
+        Button {
+            showEnded.toggle()
+        } label: {
+            HStack {
+                Text("Ended (\(endedWorkers.count))")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+                Spacer()
+                Image(systemName: showEnded ? "chevron.up" : "chevron.down")
+                    .font(Theme.icon(11, weight: .bold))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(showEnded ? "Expanded" : "Collapsed")
     }
 
     private func workerRow(_ worker: CloudSwarmWorker) -> some View {
@@ -68,27 +80,108 @@ struct SwarmInspectorSheet: View {
             model.inspectWorker(worker)
             dismiss()
         } label: {
-            HStack(spacing: 10) {
-                Circle().fill(worker.alive ? Theme.accent : Theme.textTertiary).frame(width: 8, height: 8)
+            HStack(alignment: .top, spacing: 12) {
+                LiveDot(active: worker.alive)
+                    .padding(.top, 6)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(worker.label.isEmpty ? worker.shortName : worker.label)
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                    Text("\(worker.status) · \(worker.todosCompleted)/\(worker.todosTotal) todos")
-                        .font(.caption).foregroundStyle(Theme.textTertiary)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(worker.label.isEmpty ? worker.shortName : worker.label)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(worker.status)
+                            .font(Theme.sans(11))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    Text("\(worker.todosCompleted)/\(worker.todosTotal) todos")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                    Text("\(worker.model) · \(worker.provider)")
+                        .font(Theme.mono(10))
+                        .foregroundStyle(Theme.textTertiary)
                         .lineLimit(1)
                 }
-                Spacer()
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.textTertiary)
             }
-            .padding(.vertical, 4)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Theme.surfaceElevated,
+                in: RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
+                    .stroke(Theme.border, lineWidth: 1)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowBackground(Theme.surface)
         .accessibilityHint("Inspects this worker's live transcript")
+    }
+
+    private var todosSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Eyebrow("Session todos")
+            VStack(spacing: 0) {
+                if model.sessionTodos.isEmpty {
+                    Text("No todos yet.")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.horizontal, 12)
+                } else {
+                    ForEach(Array(model.sessionTodos.enumerated()), id: \.element.id) { index, todo in
+                        todoRow(todo)
+                        if index < model.sessionTodos.count - 1 {
+                            Rectangle()
+                                .fill(Theme.borderSoft)
+                                .frame(height: 1)
+                        }
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
+                    .stroke(Theme.border, lineWidth: 1)
+            }
+        }
+    }
+
+    private func todoRow(_ todo: CloudTodoItem) -> some View {
+        let done = isDone(todo.status)
+        let inProgress = isInProgress(todo.status)
+        return HStack(spacing: 12) {
+            Circle()
+                .fill(done ? Theme.accent : (inProgress ? Theme.accentTint : Color.clear))
+                .overlay {
+                    Circle()
+                        .strokeBorder(
+                            done || inProgress ? Theme.accent : Theme.textTertiary,
+                            lineWidth: 1.5
+                        )
+                }
+                .frame(width: 16, height: 16)
+                .accessibilityHidden(true)
+            Text(todo.content)
+                .font(.subheadline)
+                .foregroundStyle(done ? Theme.textTertiary : Theme.textPrimary)
+                .strikethrough(done, color: Theme.textTertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(done ? "Done" : (inProgress ? "In progress" : "To do"))
     }
 
     private func isDone(_ status: String) -> Bool {
         ["done", "completed", "complete"].contains(status.lowercased())
+    }
+
+    private func isInProgress(_ status: String) -> Bool {
+        ["in_progress", "in progress", "doing", "active", "running"].contains(status.lowercased())
     }
 }
