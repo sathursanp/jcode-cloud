@@ -5,15 +5,17 @@ ROOT=/home/ubuntu/jcode-ui-v2
 LOCK_FILE=/home/ubuntu/.jcode/ui-build.lock
 check_only=false
 no_restart=false
+allow_dirty=false
 
 usage() {
-  printf 'Usage: %s [--check-only] [--no-restart]\n' "$0" >&2
+  printf 'Usage: %s [--check-only] [--no-restart] [--allow-dirty]\n' "$0" >&2
 }
 
 while (($#)); do
   case "$1" in
     --check-only) check_only=true ;;
     --no-restart) no_restart=true ;;
+    --allow-dirty) allow_dirty=true ;;
     *) usage; exit 2 ;;
   esac
   shift
@@ -26,6 +28,14 @@ flock -x 9
 
 export API_ORIGIN="${API_ORIGIN:-http://127.0.0.1:8081}"
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=2048}"
+
+if [[ "$allow_dirty" != true ]]; then
+  dirty=$(git -C "$ROOT" status --porcelain -- api web)
+  if [[ -n "$dirty" ]]; then
+    printf 'Refusing to deploy with uncommitted changes under api/ or web/ (pass --allow-dirty to override):\n%s\n' "$dirty" >&2
+    exit 1
+  fi
+fi
 
 (
   cd "$ROOT/api"

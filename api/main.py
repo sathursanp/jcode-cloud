@@ -3,7 +3,9 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import subprocess
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
@@ -83,9 +85,27 @@ def _host_header_hostname(host: str) -> str:
     return value
 
 
+def _live_commit() -> str | None:
+    repo_root = Path(__file__).resolve().parent.parent
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    return result.stdout.strip()
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="jcode API", version=API_VERSION)
     app.state.started_at = time.monotonic()
+    app.state.commit = _live_commit()
 
     @app.middleware("http")
     async def tailnet_request_guard(request: Request, call_next):
@@ -116,6 +136,7 @@ def create_app() -> FastAPI:
             "status": "live",
             "version": API_VERSION,
             "uptime_secs": max(0.0, time.monotonic() - request.app.state.started_at),
+            "commit": request.app.state.commit,
         }
 
     @router.get("/usage", response_model=UsageResponse)

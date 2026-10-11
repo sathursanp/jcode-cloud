@@ -34,6 +34,7 @@ class HealthResponse(APIModel):
     status: Literal["live"]
     version: str
     uptime_secs: float
+    commit: str | None = None
 
 
 class UsageWindow(APIModel):
