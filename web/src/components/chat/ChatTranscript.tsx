@@ -10,7 +10,7 @@ import { splitAttachmentContent, type DraftAttachment } from "./attachments";
 type MachineItem = { id: string; label: string; detail: string; silentGate?: boolean };
 type Turn = { id: string; userMessage?: TranscriptMessage; startUserMessage?: TranscriptMessage; assistantMessages: Array<TranscriptMessage & { afterSilentGate?: boolean }>; machineMessages: MachineItem[]; attachmentIds?: string[] };
 
-function isMachineUserMessage(message: TranscriptMessage) {
+export function isMachineUserMessage(message: TranscriptMessage) {
   if (Boolean(message.is_machine) || message.display_role === "system" || message.display_role === "background_task") return true;
   const content = message.content.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "").trim();
   const lower = content.toLowerCase();

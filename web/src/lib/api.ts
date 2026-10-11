@@ -422,8 +422,8 @@ const mockGraphs: Partial<Record<GraphName, GraphResponse>> = {
 };
 const mockCreatedSessions = new Map<string, SessionSummary>();
 
-/** Default transcript window. The API clamps larger requests to its own page maximum. */
-export const DEFAULT_MESSAGE_WINDOW = 25;
+/** Default transcript window. Matches the API page maximum (100), as iOS does. */
+export const DEFAULT_MESSAGE_WINDOW = 100;
 
 /** Mocks serve a single window with no cursors, so nothing pretends to paginate offline. */
 function mockMessagesWindow(sessionId: string, limit: number): SessionMessagesResponse {
