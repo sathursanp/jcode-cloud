@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// Chat header: back chevron (context menu: Dashboard, Brain, Graphs, Settings), eyebrow over the
-/// session title (taps open the model picker), swarm count, and the context ring at the far right.
+/// session title (taps open the rename alert), swarm count, and the context ring at the far right.
 /// Style only; actions come from `ChatView`.
 struct ChatHeader: View {
     let title: String
@@ -12,7 +12,7 @@ struct ChatHeader: View {
     let contextUsage: ContextUsage?
     let onBack: () -> Void
     let onNavigate: (AppTab) -> Void
-    let onModel: () -> Void
+    let onRename: () -> Void
     let onSwarm: () -> Void
     let onSettings: () -> Void
     let onUsage: () -> Void
@@ -37,7 +37,7 @@ struct ChatHeader: View {
                 Button("Graphs", systemImage: AppTab.graphs.symbol) { onNavigate(.graphs) }
                 Button("Settings", systemImage: "gearshape", action: onSettings)
             }
-            Button(action: onModel) {
+            Button(action: onRename) {
                 VStack(alignment: .leading, spacing: 2) {
                     Eyebrow("Workspace / Live sessions")
                     Text(title)
@@ -49,7 +49,8 @@ struct ChatHeader: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Opens model and reasoning effort options")
+            .accessibilityHint("Renames this session")
+            .accessibilityIdentifier("chat_title")
             Button(action: onSwarm) {
                 HStack(spacing: 4) {
                     Image(systemName: "person.2")

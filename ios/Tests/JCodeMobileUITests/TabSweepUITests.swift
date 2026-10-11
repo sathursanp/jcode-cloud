@@ -101,6 +101,16 @@ final class TabSweepUITests: XCTestCase {
         XCTAssertTrue(usageRing.isHittable, "The context ring should be tappable in Chat")
         capture("chat_restored_session", app)
 
+        let chatTitle = app.buttons["chat_title"]
+        XCTAssertTrue(chatTitle.waitForExistence(timeout: 5), "Chat title should be tappable")
+        chatTitle.tap()
+        let renameAlert = app.alerts["Rename session"]
+        XCTAssertTrue(renameAlert.waitForExistence(timeout: 5), "Tapping the chat title should open Rename session")
+        XCTAssertTrue(renameAlert.textFields["Title"].exists, "Rename alert should offer a title field")
+        capture("chat_rename", app)
+        renameAlert.buttons["Cancel"].tap()
+        XCTAssertTrue(renameAlert.waitForNonExistence(timeout: 5), "Cancel should dismiss the rename alert")
+
         let composer = app.textFields["composer_field"]
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "Chat composer should be available")
         composer.tap()
