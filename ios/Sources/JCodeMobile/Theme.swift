@@ -50,6 +50,10 @@ enum Theme {
         static let large: CGFloat = 15
         static let bubble: CGFloat = 14
         static let pill: CGFloat = 999
+        /// Usage pager cards (widget scale, above the panel's `large`).
+        static let widget: CGFloat = 22
+        /// Provider glyph tiles in the Usage pager.
+        static let glyph: CGFloat = 7
     }
 
     static func sans(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
@@ -171,6 +175,12 @@ extension Theme {
 
     /// Neutral dot for inactive `LiveDot`.
     static let dotIdle = Color(hex: 0x3A3A3A)
+
+    /// Provider brand hues for Usage glyph tiles. Z.AI reuses `graphViolet`.
+    static let brandClaude = Color(hex: 0xD97757)
+    static let brandOpenAI = Color(hex: 0x10A37F)
+    static let brandGemini = Color(hex: 0x4C7CF5)
+    static let brandDeepSeek = Color(hex: 0x4D6BFE)
 }
 
 extension View {

@@ -19,7 +19,7 @@ final class TabSweepUITests: XCTestCase {
         let dashboardTab = app.buttons["tab_Dashboard"]
         XCTAssertTrue(dashboardTab.waitForExistence(timeout: 20), "Dashboard should be the landing tab")
         XCTAssertTrue(app.buttons["tab_Chat"].exists, "Chat navigation is available outside Chat")
-        XCTAssertTrue(app.staticTexts["REMAINING QUOTA"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Usage"].waitForExistence(timeout: 10))
         let connectionStatus = app.descendants(matching: .any)["connection_status"]
         XCTAssertTrue(connectionStatus.waitForExistence(timeout: 30))
         let liveStatus = XCTNSPredicateExpectation(
@@ -60,7 +60,7 @@ final class TabSweepUITests: XCTestCase {
         )
         let dashboardScroll = app.scrollViews.firstMatch
         dashboardScroll.swipeUp()
-        XCTAssertTrue(app.staticTexts["PROMPT INPUT"].isHittable, "Daily token details should be visible below the chart")
+        XCTAssertTrue(app.staticTexts["INPUT"].isHittable, "Daily token details should be visible below the chart")
         capture("token_day_detail", app)
         for _ in 0..<4 {
             if app.staticTexts["Recent sessions"].exists { break }

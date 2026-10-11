@@ -1,131 +1,92 @@
 import JCodeKit
 import SwiftUI
 
+/// Usage as a horizontal pager of provider cards: "All providers" first, then one card per provider.
+/// Page dots sit under the pager. `selectedProvider` is lifted to the Dashboard (nil = All) so the
+/// Token flow panel can follow the card in view.
 struct UsagePanel: View {
     let response: CloudUsageResponse?
+    let tokens: CloudTokensResponse?
+    @Binding var selectedProvider: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Scroll id of the first page. Provider pages use the provider name.
+    static let allPageID = "__all_providers__"
+
+    private var providers: [CloudUsageProvider] { response?.providers ?? [] }
+    private var pageIDs: [String] { [Self.allPageID] + providers.map(\.name) }
+    private var activeID: String { selectedProvider ?? Self.allPageID }
+
+    /// Maps the pager's scroll id to the lifted selection. The All page is nil.
+    private var pageSelection: Binding<String?> {
+        Binding(
+            get: { activeID },
+            set: { newValue in
+                selectedProvider = (newValue == nil || newValue == Self.allPageID) ? nil : newValue
+            }
+        )
+    }
 
     var body: some View {
-        PanelCard {
-            VStack(alignment: .leading, spacing: 14) {
-                DashboardSectionHeading(title: "Usage") {
-                    Eyebrow("REMAINING QUOTA")
-                }
-                if let providers = response?.providers, !providers.isEmpty {
-                    ForEach(providers) { provider in
-                        UsageProviderCard(provider: provider)
-                    }
-                } else {
+        VStack(alignment: .leading, spacing: 12) {
+            DashboardSectionHeading(title: "Usage") {
+                Eyebrow("Swipe · \(providers.count) providers")
+            }
+            if providers.isEmpty {
+                PanelCard {
                     EmptyPanel(message: "Usage data is not available yet.")
                 }
+            } else {
+                pager
+                pageDots
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .accessibilityElement(children: .contain)
-    }
-}
-
-private struct UsageProviderCard: View {
-    let provider: CloudUsageProvider
-
-    private var extraRows: [[String]] {
-        provider.extraInfo.filter {
-            $0.first?.caseInsensitiveCompare("Last used") != .orderedSame
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    var body: some View {
-        NestedCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(provider.name)
-                        .modifier(Theme.cardTitle)
-                        .foregroundStyle(Theme.textPrimary)
-                    Spacer(minLength: 8)
-                    if let plan = planBadge {
-                        Text(plan)
-                            .font(Theme.sans(11))
-                            .foregroundStyle(Theme.textSecondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .overlay { Capsule().stroke(Theme.border, lineWidth: 1) }
+    private var pager: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 10) {
+                AllProvidersCard(providers: providers)
+                    .id(Self.allPageID)
+                ForEach(providers) { provider in
+                    UsageProviderCard(provider: provider, tokens: tokens)
+                        .id(provider.name)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.viewAligned)
+        .scrollPosition(id: pageSelection)
+        .contentMargins(.horizontal, 16)
+        .scrollIndicators(.hidden)
+        // Bleed to the screen edges so the next card peeks past the 16pt page margin.
+        .padding(.horizontal, -16)
+        .accessibilityIdentifier("usage_pager")
+    }
+
+    private var pageDots: some View {
+        HStack(spacing: 0) {
+            ForEach(pageIDs, id: \.self) { id in
+                let isActive = id == activeID
+                Button {
+                    withAnimation(reduceMotion ? nil : .smooth) {
+                        pageSelection.wrappedValue = id
                     }
-                }
-                ForEach(Array(provider.windows.enumerated()), id: \.offset) { _, window in
-                    windowRow(window)
-                }
-                if provider.windows.isEmpty {
-                    if extraRows.isEmpty {
-                        Text("No usage details available.")
-                            .font(.caption)
-                            .foregroundStyle(Theme.textTertiary)
-                    } else {
-                        ForEach(Array(extraRows.enumerated()), id: \.offset) { _, row in
-                            HStack {
-                                Text(row.first ?? "").foregroundStyle(Theme.textSecondary)
-                                Spacer()
-                                Text(row.dropFirst().joined(separator: " "))
-                                    .foregroundStyle(Theme.textPrimary)
-                                    .monospacedDigit()
-                            }
-                            .font(Theme.sans(13))
-                        }
-                    }
-                }
-                if let lastUsed = provider.lastUsed, !lastUsed.isEmpty {
-                    Text("Last used · \(lastUsed)")
-                        .font(Theme.sans(13))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-        }
-    }
-
-    /// Plan from the provider's "Plan" extra-info row when present, else the short provider kind.
-    /// Never the account label (it can carry an email).
-    private var planBadge: String? {
-        let plan = provider.extraInfo.first { $0.first?.caseInsensitiveCompare("Plan") == .orderedSame }
-            .map { $0.dropFirst().joined(separator: " ") }
-        let text = (plan?.isEmpty == false ? plan! : provider.kind).trimmingCharacters(in: .whitespaces)
-        return text.isEmpty ? nil : text.lowercased()
-    }
-
-    /// Accent fill by default. Low quota switches to the warning or error tokens so it still stands out.
-    private func fillTint(_ remaining: Double) -> Color {
-        remaining <= 10 ? Theme.error : (remaining <= 30 ? Theme.warning : Theme.accent)
-    }
-
-    private func windowRow(_ window: CloudUsageWindow) -> some View {
-        let remaining = min(max(window.remainingPercent, 0), 100)
-        let fraction = remaining / 100
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(window.label)
-                    .font(Theme.sans(13))
-                    .foregroundStyle(Theme.textSecondary)
-                Spacer(minLength: 8)
-                Text("\(Int(remaining.rounded()))% remaining")
-                    .font(Theme.sans(13))
-                    .foregroundStyle(Theme.textPrimary)
-                    .monospacedDigit()
-            }
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.border)
+                } label: {
                     Capsule()
-                        .fill(fillTint(remaining))
-                        .frame(width: proxy.size.width * fraction)
+                        .fill(isActive ? Theme.textPrimary : Theme.dotIdle)
+                        .frame(width: isActive ? 16 : 6, height: 6)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-            }
-            .frame(height: 6)
-            .accessibilityElement()
-            .accessibilityLabel("\(window.label) remaining")
-            .accessibilityValue("\(Int(remaining.rounded())) percent")
-            if let reset = window.resetIn, !reset.isEmpty {
-                Text("Resets in \(reset)")
-                    .font(Theme.sans(11))
-                    .foregroundStyle(Theme.textTertiary)
-                    .monospacedDigit()
+                .buttonStyle(.plain)
+                .accessibilityLabel(id == Self.allPageID ? "All providers" : id)
+                .accessibilityHint("Shows this page of usage")
+                .accessibilityAddTraits(isActive ? .isSelected : [])
             }
         }
+        .frame(maxWidth: .infinity)
+        .animation(reduceMotion ? nil : .smooth, value: activeID)
     }
 }

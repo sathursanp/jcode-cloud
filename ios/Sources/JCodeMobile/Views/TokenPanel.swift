@@ -1,145 +1,128 @@
 import JCodeKit
 import SwiftUI
 
+/// Token flow for the provider card in view (nil = all). Shows one week at a time with a minimal
+/// week stepper. Totals are input + output. cache_read is only shown as a hit rate.
 struct TokenPanel: View {
     let response: CloudTokensResponse?
+    let selectedProvider: String?
+
+    @State private var weekOffset = 0
     @State private var selectedDay: String?
 
-    private var points: [CloudTokenSeriesPoint] { Array(response?.series.suffix(7) ?? []) }
-    private var todayPoint: CloudTokenSeriesPoint? { points.last }
-    private var selectedPoint: CloudTokenSeriesPoint? {
-        points.first { $0.day == (selectedDay ?? points.last?.day) }
+    private var series: [TokenDay] {
+        response.map { UsageWidgetModel.series(for: selectedProvider, in: $0) } ?? []
     }
+    private var maxOffset: Int { UsageWidgetModel.maxWeekOffset(series) }
+    private var offset: Int { min(weekOffset, maxOffset) }
+    private var week: [TokenDay] { UsageWidgetModel.week(series, offset: offset) }
+    /// The selected day when it is in the visible week, else the last day of the week.
+    private var activeDay: TokenDay? { week.first { $0.day == selectedDay } ?? week.last }
 
     var body: some View {
         PanelCard {
             VStack(alignment: .leading, spacing: 14) {
                 DashboardSectionHeading(title: "Token flow") {
-                    Eyebrow("Last 7 days")
+                    providerChip
                 }
-                if let totals = response?.totals {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(compact(totals.inputPlusOutput))
-                            .modifier(Theme.tileTitle)
-                            .foregroundStyle(Theme.textPrimary)
-                            .monospacedDigit()
-                        Text("input + output")
-                            .font(Theme.sans(13))
-                            .foregroundStyle(Theme.textSecondary)
+                if response != nil {
+                    weekStepper
+                    totalRow
+                    TokenAreaChart(days: week, selectedDay: activeDay?.day) { selectedDay = $0 }
+                    if let activeDay {
+                        DailyTokenDetailCard(day: activeDay)
                     }
-                    TokenBars(points: points, selectedDay: selectedDay ?? points.last?.day) {
-                        selectedDay = $0
-                    }
-                    if let today = todayPoint {
-                        todayReadout(today)
-                    }
-                    if let selectedPoint { DailyTokenDetailCard(point: selectedPoint) }
                 } else {
                     EmptyPanel(message: "Token telemetry is not available yet.")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .onAppear { selectedDay = selectedDay ?? points.last?.day }
-        .onChange(of: points.map(\.day)) {
-            if !points.contains(where: { $0.day == selectedDay }) {
-                selectedDay = points.last?.day
-            }
+        .onChange(of: selectedProvider) {
+            weekOffset = 0
+            selectedDay = nil
+        }
+        .onChange(of: weekOffset) {
+            selectedDay = nil
         }
     }
 
-    /// Today / Output / Cache hit readout. Token figures are input + output; cache_read is never added.
-    private func todayReadout(_ today: CloudTokenSeriesPoint) -> some View {
-        NestedCard {
-            HStack(alignment: .top, spacing: 8) {
-                readoutMetric("TODAY", compact(today.inputPlusOutput))
-                readoutMetric("OUTPUT", compact(today.output))
-                readoutMetric("CACHE HIT", String(format: "%.0f%%", today.cacheHitPercent))
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func readoutMetric(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(Theme.sans(10, weight: .medium))
-                .tracking(0.9)
+    /// Name of the card in view, with its glyph. Identifier `token_flow_provider`.
+    private var providerChip: some View {
+        HStack(spacing: 6) {
+            ProviderGlyph(name: selectedProvider, size: 18)
+            Text(selectedProvider ?? "All providers")
+                .font(Theme.sans(12))
                 .foregroundStyle(Theme.textSecondary)
-            Text(value)
-                .font(Theme.mono(13))
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(selectedProvider ?? "All providers")
+        .accessibilityIdentifier("token_flow_provider")
+    }
+
+    /// Eyebrow range on the left, two bare chevrons on the right. Back is capped at the series length.
+    private var weekStepper: some View {
+        HStack(spacing: 8) {
+            Eyebrow(weekLabel)
+                .accessibilityIdentifier("token_week_label")
+            Spacer(minLength: 8)
+            stepButton("chevron.left", label: "Previous week", id: "token_week_prev", enabled: offset < maxOffset) {
+                weekOffset = min(offset + 1, maxOffset)
+            }
+            stepButton("chevron.right", label: "Next week", id: "token_week_next", enabled: offset > 0) {
+                weekOffset = max(offset - 1, 0)
+            }
+        }
+    }
+
+    private func stepButton(
+        _ systemName: String,
+        label: String,
+        id: String,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(Theme.icon(13, weight: .semibold))
+                .foregroundStyle(enabled ? Theme.textSecondary : Theme.dotIdle)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
+    }
+
+    private var weekLabel: String {
+        guard let first = week.first?.day, let last = week.last?.day else { return "No data" }
+        let range = "\(TokenDayFormat.shortDate(first)) – \(TokenDayFormat.shortDate(last))"
+        let when: String
+        switch offset {
+        case 0: when = "This week"
+        case 1: when = "Last week"
+        default: when = "\(offset) weeks ago"
+        }
+        return "\(range) · \(when)"
+    }
+
+    /// Week total (input + output) with the change against the week before.
+    private var totalRow: some View {
+        let delta = UsageWidgetModel.weekOverWeekDelta(series, offset: offset)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(UsageWidgetModel.compact(UsageWidgetModel.total(week)))
+                .font(Theme.mono(26, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
                 .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func compact<T: BinaryInteger>(_ value: T) -> String {
-        let count = Double(value)
-        if count >= 1_000_000 { return String(format: "%.1fM", count / 1_000_000) }
-        if count >= 1_000 { return String(format: "%.1fK", count / 1_000) }
-        return String(describing: value)
-    }
-}
-
-struct TokenBars: View {
-    let points: [CloudTokenSeriesPoint]
-    let selectedDay: String?
-    let onSelectDay: (String) -> Void
-
-    private var maximum: Double { max(points.map { Double($0.inputPlusOutput) }.max() ?? 1, 1) }
-
-    var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            ForEach(points) { point in
-                let isSelected = point.day == selectedDay
-                Button { onSelectDay(point.day) } label: {
-                    VStack(spacing: 6) {
-                        VStack {
-                            Spacer(minLength: 0)
-                            RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
-                                .fill(isSelected ? Theme.accent : Theme.border)
-                                .frame(height: barHeight(point))
-                        }
-                        .frame(height: 112)
-                        Text(weekdayInitial(point.day))
-                            .font(Theme.sans(11))
-                            .foregroundStyle(isSelected ? Theme.textPrimary : Theme.textTertiary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .accessibilityIdentifier("token_day_\(point.day)")
-                .accessibilityLabel("\(point.day), \(point.inputPlusOutput) tokens")
-                .accessibilityHint("Shows detailed token usage for \(point.day)")
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            if let delta {
+                Text(String(format: "%+.0f%% vs week before", delta))
+                    .font(Theme.sans(11))
+                    .foregroundStyle(delta >= 0 ? Theme.success : Theme.textSecondary)
+                    .monospacedDigit()
             }
         }
-        .frame(height: 140, alignment: .bottom)
-        .padding(.top, 4)
-    }
-
-    /// Fixed-geometry bar height. No GeometryReader, so the Button's hit area is a plain layout frame.
-    private func barHeight(_ point: CloudTokenSeriesPoint) -> CGFloat {
-        CGFloat(max(4, 112 * Double(point.inputPlusOutput) / maximum))
-    }
-
-    /// Narrow weekday letter (M, T, W...) for a `yyyy-MM-dd` day key. Falls back to the day-of-month.
-    private func weekdayInitial(_ day: String) -> String {
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.timeZone = TimeZone(identifier: "UTC")
-        parser.dateFormat = "yyyy-MM-dd"
-        guard let date = parser.date(from: day) else { return String(day.suffix(2)) }
-        let weekday = DateFormatter()
-        weekday.locale = Locale(identifier: "en_US_POSIX")
-        weekday.timeZone = TimeZone(identifier: "UTC")
-        weekday.dateFormat = "EEEEE"
-        return weekday.string(from: date)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

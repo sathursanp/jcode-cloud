@@ -1,77 +1,44 @@
 import JCodeKit
 import SwiftUI
 
-/// Detail for the tapped day. Shown inside a `NestedCard`. Token figures are input + output.
+/// Detail for the selected day, for the provider in view. Shown inside a `NestedCard`.
+/// Totals are input + output. Cache hit is cache_read / input and never enters a total.
 struct DailyTokenDetailCard: View {
-    let point: CloudTokenSeriesPoint
-    private let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+    let day: TokenDay
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
+
+    private var cacheHitPercent: Double {
+        day.input > 0 ? Double(day.cacheRead) / Double(day.input) * 100 : 0
+    }
 
     var body: some View {
         NestedCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text(point.day)
+                    Text(TokenDayFormat.shortDate(day.day))
                         .font(Theme.sans(15, weight: .semibold))
                         .foregroundStyle(Theme.textPrimary)
                     Spacer()
-                    Text("\(point.turns) turns")
+                    Text("\(day.turns.formatted()) turns")
                         .font(Theme.mono(11))
                         .foregroundStyle(Theme.textTertiary)
                         .monospacedDigit()
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(point.inputPlusOutput.formatted())
-                        .modifier(Theme.tileTitle)
-                        .foregroundStyle(Theme.textPrimary)
-                        .monospacedDigit()
-                    Text("\(compact(point.inputPlusOutput)) tokens processed")
-                        .font(Theme.sans(13))
-                        .foregroundStyle(Theme.textSecondary)
-                }
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
-                    TokenDetailMetric(title: "PROMPT INPUT", value: point.input.formatted())
-                    TokenDetailMetric(title: "GENERATED OUTPUT", value: point.output.formatted())
-                    TokenDetailMetric(
-                        title: "CACHE READ",
-                        value: point.cacheRead.formatted(),
-                        detail: String(format: "%.1f%% cache hit", point.cacheHitPercent)
-                    )
-                    TokenDetailMetric(title: "UNCACHED INPUT", value: point.uncachedInput.formatted())
-                }
-                if !point.byProvider.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Eyebrow("By provider")
-                        ForEach(point.byProvider) { provider in
-                            HStack {
-                                Text(provider.label)
-                                    .font(Theme.sans(13, weight: .medium))
-                                    .foregroundStyle(Theme.textPrimary)
-                                Spacer()
-                                Text("\((provider.input + provider.output).formatted()) · \(provider.turns) turns")
-                                    .font(Theme.mono(11))
-                                    .foregroundStyle(Theme.textSecondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
+                    TokenDetailMetric(title: "INPUT", value: UsageWidgetModel.compact(day.input))
+                    TokenDetailMetric(title: "OUTPUT", value: UsageWidgetModel.compact(day.output))
+                    TokenDetailMetric(title: "CACHE HIT", value: String(format: "%.0f%%", cacheHitPercent))
                 }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("daily_token_detail_card")
     }
-
-    private func compact(_ value: Int) -> String {
-        if value >= 1_000_000 { return String(format: "%.1fM", Double(value) / 1_000_000) }
-        if value >= 1_000 { return String(format: "%.1fK", Double(value) / 1_000) }
-        return String(value)
-    }
 }
 
 private struct TokenDetailMetric: View {
     let title: String
     let value: String
-    var detail: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -85,11 +52,6 @@ private struct TokenDetailMetric: View {
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-            if let detail {
-                Text(detail)
-                    .font(Theme.mono(10))
-                    .foregroundStyle(Theme.textTertiary)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)

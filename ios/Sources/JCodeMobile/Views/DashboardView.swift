@@ -4,6 +4,8 @@ struct DashboardView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showSettings = false
+    /// Provider card in view on the Usage pager. nil = All providers. Drives the Token flow panel.
+    @State private var selectedProvider: String?
 
     var body: some View {
         ScrollView {
@@ -18,9 +20,9 @@ struct DashboardView: View {
                     apiState: apiState
                 )
                 .entryRise(2, reduceMotion: reduceMotion)
-                UsagePanel(response: model.usage)
+                UsagePanel(response: model.usage, tokens: model.tokens, selectedProvider: $selectedProvider)
                     .entryRise(3, reduceMotion: reduceMotion)
-                TokenPanel(response: model.tokens)
+                TokenPanel(response: model.tokens, selectedProvider: selectedProvider)
                     .entryRise(4, reduceMotion: reduceMotion)
                 SessionsPanel()
                     .entryRise(5, reduceMotion: reduceMotion)
