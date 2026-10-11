@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   DEFAULT_MESSAGE_WINDOW,
+  isCursorStale,
   type ModelOption,
   type ModelsResponse,
   type SessionActionRequest,
@@ -19,6 +20,15 @@ import {
 import { connectGateway, type GatewayConnection, type GatewayEvent, type GatewayStatus } from "@/lib/gateway";
 import { randomId } from "@/lib/random-id";
 import { serverMatchesLocalUser } from "./message-match";
+import { isMachineUserMessage } from "./ChatTranscript";
+
+/** First load keeps pulling older pages (iOS parity) until this many human-typed user messages are present. */
+const BACKFILL_HUMAN_TURNS = 3;
+const BACKFILL_MAX_PAGES = 2;
+
+export function countHumanUserMessages(messages: TranscriptMessage[]): number {
+  return messages.filter((message) => message.role === "user" && !isMachineUserMessage(message)).length;
+}
 
 type ChatState = {
   detail: SessionDetailResponse | null;
@@ -159,29 +169,51 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
   const refreshRef = useRef<() => void>(() => undefined);
   const metaRef = useRef<{ todos: SessionTodoItem[]; swarm_workers: SwarmWorkerSummary[] } | null>(null);
   const olderCursorRef = useRef<string | null>(null);
+  const backfilledRef = useRef(false);
   const loadSequenceRef = useRef(0);
   const optimisticPendingRef = useRef(0);
   stateRef.current = state;
   sessionIdRef.current = sessionId;
 
-  const refresh = useCallback(async () => {
+  const loadTranscript = useCallback(async (retried: boolean): Promise<void> => {
     if (!sessionId) return;
     const sequence = ++loadSequenceRef.current;
+    const stale = () => sequence !== loadSequenceRef.current || sessionIdRef.current !== sessionId;
     try {
-      const window = await api.sessionMessages(sessionId, { limit: DEFAULT_MESSAGE_WINDOW });
-      if (sequence !== loadSequenceRef.current || sessionIdRef.current !== sessionId) return;
-      olderCursorRef.current = window.page.next_older;
+      const firstLoad = !backfilledRef.current;
+      const newest = await api.sessionMessages(sessionId, { limit: DEFAULT_MESSAGE_WINDOW });
+      if (stale()) return;
+      let incoming = newest.messages;
+      let cursor = newest.page.next_older;
+      if (firstLoad) {
+        for (let pages = 0; cursor && pages < BACKFILL_MAX_PAGES && countHumanUserMessages(incoming) < BACKFILL_HUMAN_TURNS; pages += 1) {
+          let older: SessionMessagesResponse | null = null;
+          try { older = await api.sessionMessages(sessionId, { limit: DEFAULT_MESSAGE_WINDOW, before: cursor }); } catch { older = null; }
+          if (stale()) return;
+          if (!older) break;
+          incoming = [...older.messages, ...incoming];
+          cursor = older.page.next_older;
+        }
+        olderCursorRef.current = cursor;
+        backfilledRef.current = true;
+      }
       setState((current) => {
-        const messages = mergeMessages(current.detail?.messages ?? [], window.messages);
-        const detail = detailFromWindow(window, current.detail, messages, metaRef.current);
+        const messages = mergeMessages(current.detail?.messages ?? [], incoming);
+        const detail = detailFromWindow(newest, current.detail, messages, metaRef.current);
         const activeTool = messages.some((message) => message.tool_calls?.some((call) => call.status === "running" || call.status === "streaming"));
-        const serverBusy = /processing|running|thinking|streaming/i.test(window.session.status) || messages.some((message) => message.isStreaming) || activeTool;
-        return { ...current, detail, error: "", hasOlder: window.page.next_older !== null, isProcessing: optimisticPendingRef.current ? current.isProcessing || serverBusy : serverBusy };
+        const serverBusy = /processing|running|thinking|streaming/i.test(newest.session.status) || messages.some((message) => message.isStreaming) || activeTool;
+        return { ...current, detail, error: "", hasOlder: olderCursorRef.current !== null, isProcessing: optimisticPendingRef.current ? current.isProcessing || serverBusy : serverBusy };
       });
     } catch (reason) {
+      if (isCursorStale(reason) && !retried) {
+        backfilledRef.current = false;
+        olderCursorRef.current = null;
+        return loadTranscript(true);
+      }
       if (sessionIdRef.current === sessionId) setState((current) => ({ ...current, error: reason instanceof Error ? reason.message : "Unable to load transcript" }));
     }
   }, [sessionId]);
+  const refresh = useCallback(() => loadTranscript(false), [loadTranscript]);
   refreshRef.current = () => { void refresh(); };
 
   const refreshMetadata = useCallback(async () => {
@@ -207,6 +239,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
     let active = true;
     setState({ ...INITIAL_STATE, connection: "connecting", metadataLoading: Boolean(sessionId) });
     olderCursorRef.current = null;
+    backfilledRef.current = false;
     metaRef.current = null;
     if (sessionId) {
       void refresh();
@@ -420,9 +453,16 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
         loadingOlder: false,
       } : { ...current, loadingOlder: false });
     } catch (reason) {
+      if (isCursorStale(reason)) {
+        backfilledRef.current = false;
+        olderCursorRef.current = null;
+        setState((current) => ({ ...current, loadingOlder: false }));
+        void refresh();
+        return;
+      }
       setState((current) => ({ ...current, loadingOlder: false, error: reason instanceof Error ? reason.message : "Unable to load older messages" }));
     }
-  }, [sessionId]);
+  }, [sessionId, refresh]);
 
   const runAction = useCallback(async (request: SessionActionRequest): Promise<SessionActionResponse | null> => {
     if (!sessionId) return null;
