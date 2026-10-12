@@ -344,6 +344,26 @@ private func subscribeObject(_ line: String) throws -> [String: Any]? {
     await connection.stop()
 }
 
+@Test func inboundMessageAfterSubscribeThenDropReconnects() async throws {
+    let transport = FakeTransport()
+    let connection = makeConnection(transport: transport)
+    let stream = await connection.start()
+
+    var iterator = stream.makeAsyncIterator()
+    #expect(await iterator.next() == .phase(.connecting))
+    #expect(await iterator.next() == .phase(.connected))
+    try await waitForSent(transport, count: 1)
+
+    // A non-done server message proves the gateway accepted the subscribe.
+    await transport.push(#"{"type":"session","session_id":"sess_7"}"#)
+    #expect(await iterator.next() == .event(.sessionID(sessionID: "sess_7")))
+    await transport.close()
+
+    #expect(await iterator.next() == .phase(.reconnecting(attempt: 1)))
+
+    await connection.stop()
+}
+
 @Test func acknowledgedSubscribeStillReconnectsAfterDrop() async throws {
     let transport = FakeTransport()
     let connection = makeConnection(transport: transport)

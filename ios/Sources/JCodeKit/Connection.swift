@@ -100,8 +100,13 @@ public actor Connection {
     private var takeoverPending = false
     /// Request ID of the subscribe sent on the current socket, if any.
     private var pendingSubscribeID: UInt64?
-    /// Set when the server answers the current subscribe with `done`.
-    private var subscribeAcknowledged = false
+    /// Set once any inbound frame arrives after the current subscribe was sent.
+    /// The gateway's silent refusal sends nothing, so only a close with this
+    /// still false is treated as a rejection.
+    private var serverAnsweredSubscribe = false
+    /// Set by the keepalive right before it closes a dead socket. A close we
+    /// caused is a network failure, never a gateway refusal.
+    private var closedByKeepalive = false
 
     public init(
         configuration: Configuration,
@@ -171,7 +176,8 @@ public actor Connection {
             emitPhase(attempt == 0 ? .connecting : .reconnecting(attempt: attempt))
             let transport = makeTransport()
             pendingSubscribeID = nil
-            subscribeAcknowledged = false
+            serverAnsweredSubscribe = false
+            closedByKeepalive = false
             do {
                 try await transport.connect(
                     url: configuration.gateway.webSocketURL,
@@ -207,7 +213,7 @@ public actor Connection {
             // The subscribe went out but the socket closed before its `done`:
             // the gateway refused it because another viewer owns the session.
             // Stop here. Retrying would loop against the owner.
-            if pendingSubscribeID != nil, !subscribeAcknowledged {
+            if pendingSubscribeID != nil, !serverAnsweredSubscribe, !closedByKeepalive {
                 emitPhase(.elsewhere)
                 return
             }
@@ -276,6 +282,7 @@ public actor Connection {
             }
             guard !Task.isCancelled else { return }
             if failure != nil {
+                closedByKeepalive = true
                 await transport.close()
                 return
             }
@@ -285,6 +292,8 @@ public actor Connection {
     private func receiveLoop(transport: any WebSocketTransport) async throws {
         while !Task.isCancelled && !stopped {
             guard let text = try await transport.receiveText() else { return }
+            // Any inbound frame after the subscribe proves the gateway accepted it.
+            if pendingSubscribeID != nil { serverAnsweredSubscribe = true }
             // A frame may contain multiple newline-delimited events.
             for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
                 if let event = try? ServerEvent.decode(line: String(line)) {
@@ -296,8 +305,6 @@ public actor Connection {
                     case .sessionCloseRequested(let reason):
                         closeRequestedReason =
                             reason.isEmpty ? "Server closed this session" : reason
-                    case .done(let id) where id == pendingSubscribeID:
-                        subscribeAcknowledged = true
                     default:
                         break
                     }
