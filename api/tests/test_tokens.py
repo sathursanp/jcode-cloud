@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -412,3 +412,59 @@ def test_get_tokens_deduplicates_identical_deepseek_rows(
     assert by_provider["Z.AI"]["input"] == 113
     assert by_provider["DeepSeek"]["input"] == 13
     assert by_provider["other/openai-compatible"]["input"] == 100
+
+
+def test_dashboard_counts_claude_prompt_and_keeps_inclusive_providers(monkeypatch, tmp_path):
+    """Claude input is the effective prompt (cache included); OpenAI-shaped input is unchanged."""
+    now = datetime.now(timezone.utc).isoformat()
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    (session_dir / "session_usage_1789000000000_ab.json").write_text(
+        json.dumps(
+            {
+                "provider_key": "claude",
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "timestamp": now,
+                        "token_usage": {
+                            "input_tokens": 5166,
+                            "output_tokens": 638,
+                            "cache_read_input_tokens": 277230,
+                            "cache_creation_input_tokens": 778,
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (session_dir / "session_usage_1789000000001_cd.json").write_text(
+        json.dumps(
+            {
+                "provider_key": "openai",
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "timestamp": now,
+                        "token_usage": {
+                            "input_tokens": 190781,
+                            "output_tokens": 9,
+                            "cache_read_input_tokens": 188312,
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(tokens, "SESSIONS_DIR", str(session_dir))
+
+    live = tokens._live_server_tokens()
+    day = datetime.now(tokens.USAGE_TZ).date().isoformat()
+
+    assert live[day]["claude"]["input"] == 283174
+    assert live[day]["claude"]["cache_read"] == 277230
+    assert live[day]["claude"]["output"] == 638
+    assert live[day]["openai"]["input"] == 190781
+    assert live[day]["openai"]["cache_read"] == 188312

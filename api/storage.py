@@ -35,6 +35,11 @@ try:
 except ImportError:  # pragma: no cover - supports `cd api` local imports
     from config import settings
 
+try:
+    from .usage_tokens import prompt_tokens_from_usage
+except ImportError:  # pragma: no cover - supports `cd api` local imports
+    from usage_tokens import prompt_tokens_from_usage
+
 
 DEFAULT_DB_ENV = "JCODE_SESSION_STORE_DB"
 SESSION_ID_RE = re.compile(r"session_[A-Za-z0-9_-]+")
@@ -192,6 +197,34 @@ def connect(db_path: str | None = None) -> sqlite3.Connection:
 def init_db(conn: sqlite3.Connection) -> None:
     with conn:
         conn.executescript(_SCHEMA)
+    stored_version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if stored_version < USAGE_RULE_VERSION:
+        _reindex_usage(conn)
+        with conn:
+            conn.execute(f"PRAGMA user_version = {int(USAGE_RULE_VERSION)}")
+
+
+def _reindex_usage(conn: sqlite3.Connection) -> None:
+    """Recompute stored per-message usage columns from the retained payload_json."""
+    rows = conn.execute("SELECT session_id, ordinal, payload_json FROM derived_messages").fetchall()
+    updates = []
+    for session_id, ordinal, payload in rows:
+        try:
+            item = json.loads(payload)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        input_tokens, output_tokens, cache_read = _usage_counts(
+            item.get("token_usage") if isinstance(item, dict) else None
+        )
+        updates.append((input_tokens, output_tokens, cache_read, session_id, ordinal))
+    if not updates:
+        return
+    with conn:
+        conn.executemany(
+            "UPDATE derived_messages SET input_tokens = ?, output_tokens = ?, cache_read = ?"
+            " WHERE session_id = ? AND ordinal = ?",
+            updates,
+        )
 
 
 def _sha256(data: bytes) -> str:
@@ -205,11 +238,18 @@ def _counter(value: Any) -> int:
         return 0
 
 
+# Bump when the stored input_tokens semantics change; init_db recomputes
+# derived_messages from payload_json for databases below this version.
+USAGE_RULE_VERSION = 2
+
+
 def _usage_counts(usage: Any) -> tuple[int | None, int | None, int | None]:
-    """Per-message usage; cache_read is a subset of input, never additive."""
+    """Per-message usage. Input is the effective prompt (cache included), so
+    cache_read is a subset of it and never additive. Claude's raw input_tokens
+    excludes cache, which prompt_tokens_from_usage accounts for."""
     if not isinstance(usage, dict):
         return None, None, None
-    input_tokens = _counter(usage.get("input_tokens"))
+    input_tokens = prompt_tokens_from_usage(usage) or 0
     return (
         input_tokens,
         _counter(usage.get("output_tokens")),

@@ -1650,6 +1650,34 @@ def test_transcript_messages_include_reported_input_token_usage():
     assert totals == {"input": 1234, "output": 21}
 
 
+def test_transcript_claude_usage_counts_cached_prompt_in_input_tokens():
+    messages, totals, _ = sessions._normalize_transcript(
+        [
+            {
+                "id": "claude-assistant",
+                "role": "assistant",
+                "content": "Answer",
+                "token_usage": {
+                    "input_tokens": 5166,
+                    "output_tokens": 638,
+                    "cache_read_input_tokens": 277230,
+                    "cache_creation_input_tokens": 778,
+                },
+            },
+            {
+                "id": "openai-assistant",
+                "role": "assistant",
+                "content": "Answer",
+                "token_usage": {"input_tokens": 190781, "output_tokens": 9, "cache_read_input_tokens": 188312},
+            },
+        ]
+    )
+
+    assert messages[0]["input_tokens"] == 283174
+    assert messages[1]["input_tokens"] == 190781
+    assert totals == {"input": 283174 + 190781, "output": 638 + 9}
+
+
 def test_handoff_action_posts_label_and_returns_thread_url(tmp_path, monkeypatch):
     session_dir = tmp_path / "sessions"
     session_dir.mkdir()
@@ -2235,11 +2263,18 @@ def test_gateway_connect_does_not_retry_other_errors(monkeypatch):
     ("provider", "model", "expected"),
     [
         ("antigravity-cliproxy", "gemini-3.8-flash-high", 1_048_576),
-        ("claude", "claude-sonnet-4-6", 200_000),
+        ("claude", "claude-sonnet-4-6", 1_000_000),
+        ("claude", "claude-opus-4-8", 1_000_000),
+        ("claude", "claude-opus-4-7", 1_000_000),
         ("claude", "claude-sonnet-4-6[1m]", 1_000_000),
         ("claude", "claude-opus-5-5", 1_000_000),
         ("claude", "claude-fable-5", 1_000_000),
+        ("claude", "claude-sonnet-4-5-20250929", 200_000),
+        ("claude", "claude-opus-4-5-20251101", 200_000),
+        ("claude", "claude-opus-4-20250514", 200_000),
         ("claude", "claude-haiku-4-5-20251001", 200_000),
+        ("antigravity-cliproxy", "claude-opus-4-6-thinking", 200_000),
+        ("antigravity-cliproxy", "claude-sonnet-4-6", 200_000),
         ("openai-oauth", "gpt-6-luna", 1_050_000),
         ("openai-oauth", "gpt-5.5", 400_000),
         ("deepseek", "deepseek-chat", None),
@@ -2259,10 +2294,26 @@ def test_model_option_omits_context_window_when_no_rule_matches(monkeypatch):
 
 def test_model_option_default_sets_source_default(monkeypatch):
     monkeypatch.setattr(sessions, "MODEL_CONTEXT_WINDOWS", {})
-    option = sessions._model_option("claude", "claude-sonnet-4-6")
+    option = sessions._model_option("claude", "claude-sonnet-4-5-20250929")
 
     assert option["context_window"] == 200_000
     assert option["context_window_source"] == "default"
+
+
+def test_claude_46_plus_context_window_is_1m_and_45_stays_200k(monkeypatch):
+    monkeypatch.setattr(sessions, "MODEL_CONTEXT_WINDOWS", {})
+
+    windows = {
+        model: sessions._model_option("claude", model)["context_window"]
+        for model in ("claude-opus-4-8", "claude-sonnet-4-6", "claude-sonnet-4-5-20250929", "claude-opus-5-5")
+    }
+
+    assert windows == {
+        "claude-opus-4-8": 1_000_000,
+        "claude-sonnet-4-6": 1_000_000,
+        "claude-sonnet-4-5-20250929": 200_000,
+        "claude-opus-5-5": 1_000_000,
+    }
 
 
 def test_model_option_configured_value_beats_default(monkeypatch):
@@ -2275,7 +2326,7 @@ def test_model_option_configured_value_beats_default(monkeypatch):
 
 def test_model_option_invalid_configured_value_is_ignored(monkeypatch):
     monkeypatch.setattr(sessions, "MODEL_CONTEXT_WINDOWS", {})
-    option = sessions._model_option("claude", "claude-sonnet-4-6", context_window=0)
+    option = sessions._model_option("claude", "claude-sonnet-4-5-20250929", context_window=0)
 
     assert option["context_window"] == 200_000
     assert option["context_window_source"] == "default"

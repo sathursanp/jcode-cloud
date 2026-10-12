@@ -23,6 +23,11 @@ try:
 except ImportError:  # pragma: no cover - supports `cd api` local imports
     from config import settings
 
+try:
+    from .usage_tokens import prompt_tokens_from_usage
+except ImportError:  # pragma: no cover - supports `cd api` local imports
+    from usage_tokens import prompt_tokens_from_usage
+
 
 SESSIONS_DIR = settings.sessions_dir
 ACTIVE_PIDS_DIR = settings.active_pids_dir
@@ -632,15 +637,11 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
         usage = raw.get("token_usage")
         message_input_tokens = None
         if isinstance(usage, dict):
-            for key, field in (("input_tokens", "input"), ("output_tokens", "output")):
-                try:
-                    totals[field] += max(0, int(usage.get(key) or 0))
-                except (TypeError, ValueError, OverflowError):
-                    pass
+            message_input_tokens = prompt_tokens_from_usage(usage)
+            if message_input_tokens is not None:
+                totals["input"] += message_input_tokens
             try:
-                value = usage.get("input_tokens")
-                if value is not None and not isinstance(value, bool):
-                    message_input_tokens = max(0, int(value))
+                totals["output"] += max(0, int(usage.get("output_tokens") or 0))
             except (TypeError, ValueError, OverflowError):
                 pass
 
@@ -1373,24 +1374,27 @@ def _internal_model(model: str) -> bool:
     return re.match(r"^(?:chat_\d+|tab_)", model) is not None
 
 
-_CLAUDE_MAJOR_RE = re.compile(r"^claude-[a-z]+-(\d+)(?:[-.]|$)")
+_CLAUDE_VERSION_RE = re.compile(r"^claude-[a-z]+-(\d+)(?:[-.](\d{1,2})(?!\d))?(?:[-.]|$)")
 _GPT_MAJOR_RE = re.compile(r"(?<![a-z0-9])gpt-([56])(?![0-9])")
 
 
 def _default_context_window(provider: str, model: str) -> int | None:
     """Family-based context window used when neither config nor MODEL_CONTEXT_WINDOWS sets one.
 
-    Matches on the lowercased model id. The provider is accepted for signature
-    parity but no current rule needs it, so it does not change the result.
+    Matches on the lowercased model id. The Claude 4.6+ rule applies only to the
+    native ``claude`` provider; Claude ids routed through other providers (e.g.
+    ``antigravity-cliproxy``) keep the family-major rule.
     """
-    del provider  # no current rule depends on provider
     name = str(model or "").lower()
     if name.endswith("[1m]"):
         return 1_000_000
-    claude = _CLAUDE_MAJOR_RE.match(name)
+    claude = _CLAUDE_VERSION_RE.match(name)
     if claude:
         major = int(claude.group(1))
-        if major >= 5:
+        minor = int(claude.group(2) or 0)
+        # 4.6+ is 1M only on the native claude provider; proxied ids keep 200K.
+        native = str(provider or "").lower() == "claude"
+        if major >= 5 or (native and major == 4 and minor >= 6):
             return 1_000_000
         if major == 4:
             return 200_000
