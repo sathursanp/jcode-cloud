@@ -78,6 +78,13 @@ struct ChatView: View {
                 NoticeStack(notices: model.session.notices, onDismiss: model.dismissNotice)
                     .padding(.bottom, 8)
             }
+            if model.inspectingWorker == nil, let goal = model.goal {
+                GoalPill(
+                    goal: goal,
+                    onPause: { Task { await model.pauseGoal() } },
+                    onResume: { Task { await model.resumeGoal() } }
+                )
+            }
             TranscriptView(
                 entries: entries,
                 isReasoning: model.inspectingWorker == nil && model.session.isReasoning,

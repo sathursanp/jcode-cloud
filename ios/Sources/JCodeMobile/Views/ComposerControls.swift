@@ -9,6 +9,7 @@ struct ComposerCommand: Identifiable, Equatable {
     var id: String { name }
 
     static let all: [ComposerCommand] = [
+        ComposerCommand(name: "/goal", hint: "Keep working until a judge says it's done"),
         ComposerCommand(name: "/plan", hint: "Plan before changing anything"),
         ComposerCommand(name: "/continue", hint: "Pick up interrupted work"),
         ComposerCommand(name: "/compact", hint: "Summarise the conversation"),

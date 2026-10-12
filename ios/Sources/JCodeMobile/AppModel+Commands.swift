@@ -101,6 +101,7 @@ extension AppModel {
         case "/rename": renameSession(argument)
         case "/model": if !argument.isEmpty { setModel(argument) }
         case "/effort": if !argument.isEmpty { setReasoningEffort(argument) }
+        case "/goal": await runGoalCommand(argument)
         default: sendMessage(input)
         }
     }

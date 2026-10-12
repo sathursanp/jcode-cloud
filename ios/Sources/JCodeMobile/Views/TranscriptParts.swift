@@ -22,6 +22,11 @@ struct TranscriptTurnView: View {
         return nonEmpty.reversed().first(where: { !$0.afterSilentGate }) ?? nonEmpty.last
     }
 
+    /// Images returned by this turn's tools, shown under the collapsed activity toggle.
+    private var toolImagePaths: [String] {
+        turn.assistantEntries.flatMap { $0.entry.toolCalls.flatMap(\.imagePaths) }
+    }
+
     private var answer: String { answerItem?.entry.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
 
     private var hasAssistantActivity: Bool {
@@ -53,6 +58,9 @@ struct TranscriptTurnView: View {
                         activityToggle
                         if activityOpen && (hasAssistantActivity || !turn.machineItems.isEmpty) {
                             activityDrawer
+                        }
+                        if !activityOpen {
+                            TranscriptImages(paths: toolImagePaths)
                         }
                     }
                 }
@@ -89,8 +97,11 @@ struct TranscriptTurnView: View {
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.trailing, 4)
 
-                UserBubble(text: entry.text)
-                    .copyContextMenu(entry.text)
+                TranscriptImages(paths: entry.imagePaths, style: .thumbnail)
+                if !entry.text.isEmpty || entry.imagePaths.isEmpty {
+                    UserBubble(text: entry.text)
+                        .copyContextMenu(entry.text)
+                }
             }
         }
     }

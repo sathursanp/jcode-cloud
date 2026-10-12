@@ -24,6 +24,9 @@ final class AppModel {
     var connection: Connection?
     var pumpTask: Task<Void, Never>?
     var workerPollTask: Task<Void, Never>?
+    /// The lead session's `/goal`, refreshed on hydrate and polled while active.
+    var goal: CloudGoal?
+    var goalPollTask: Task<Void, Never>?
     /// A send tapped while `.elsewhere`: it goes out once the takeover connects.
     var sendAfterTakeover = false
 

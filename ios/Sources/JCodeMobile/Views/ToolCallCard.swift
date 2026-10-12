@@ -59,6 +59,7 @@ struct ToolCallCard: View {
                         Text(message).font(Theme.mono(12)).foregroundStyle(Theme.error)
                     }
                 }
+                TranscriptImages(paths: call.imagePaths)
             }
         }
     }
