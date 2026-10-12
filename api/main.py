@@ -9,10 +9,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 try:
-    from . import attachments, brain, gateway_token, graphs, sessions, tokens, usage
+    from . import attachments, brain, gateway_token, goals, graphs, sessions, tokens, usage
     from .models import (
         CreateSessionRequest,
         CreateSessionResponse,
@@ -32,6 +32,7 @@ except ImportError:  # pragma: no cover - supports `cd api` local imports
     import attachments
     import brain
     import gateway_token
+    import goals
     import graphs
     import sessions
     import tokens
@@ -188,6 +189,24 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Session not found")
         return result
 
+    @router.get("/sessions/{session_id}/images/{message_index}/{block_index}")
+    def get_session_image(session_id: str, message_index: int, block_index: int):
+        if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
+            raise HTTPException(status_code=400, detail="Invalid session id")
+        image = sessions.get_transcript_image(session_id, message_index, block_index)
+        if image is None:
+            raise HTTPException(status_code=404, detail="Image not found")
+        data, media_type = image
+        return Response(
+            content=data,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": "inline",
+                "Cache-Control": "private, max-age=86400",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @router.get("/sessions/{session_id}/meta", response_model=SessionMetaResponse)
     def get_session_meta(session_id: str):
         if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
@@ -241,6 +260,7 @@ def create_app() -> FastAPI:
     router.include_router(attachments.router)
     router.include_router(brain.router)
     router.include_router(graphs.router)
+    router.include_router(goals.router)
 
     app.include_router(router)
     return app

@@ -1331,10 +1331,10 @@ def test_normalized_session_cache_hits_and_invalidates_for_snapshot_and_journal(
     normalize_calls = 0
     normalize = sessions._normalize_transcript
 
-    def recording_normalize(messages):
+    def recording_normalize(messages, session_id=""):
         nonlocal normalize_calls
         normalize_calls += 1
-        return normalize(messages)
+        return normalize(messages, session_id)
 
     monkeypatch.setattr(sessions, "_normalize_transcript", recording_normalize)
 
