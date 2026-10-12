@@ -328,6 +328,33 @@ def download_attachment(session_id: str, attachment_id: str):
     })
 
 
+@router.get("/sessions/{session_id}/attachments/{attachment_id}/inline")
+def inline_attachment(session_id: str, attachment_id: str):
+    """Serve an image attachment for <img>/AsyncImage; other files keep the download route."""
+    _validate_session(session_id)
+    try:
+        with _store(session_id) as directory:
+            record = _load_record(directory, attachment_id, session_id)
+            mime_type = str(record.get("mime_type") or "")
+            if mime_type not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+                raise HTTPException(415, "Attachment is not an inline image")
+            source = _open_blob(directory, record)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "Attachment not found") from exc
+
+    def chunks():
+        try:
+            while chunk := source.read(CHUNK_BYTES):
+                yield chunk
+        finally:
+            source.close()
+
+    return StreamingResponse(chunks(), media_type=mime_type, headers={
+        "Content-Disposition": "inline", "Content-Length": str(record["size"]),
+        "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
+    })
+
+
 def _delete_record(directory: int, record: dict) -> None:
     # unlink never follows a symlink. Only generated ID names can be removed.
     with suppress(FileNotFoundError):

@@ -47,6 +47,7 @@ extension AppModel {
                 session = hydrated
             }
             await refreshSessionMeta(sessionID: sessionID)
+            if inspectingWorker == nil { await refreshGoal() }
         } catch {
             cloudState.errorMessage = error.localizedDescription
         }

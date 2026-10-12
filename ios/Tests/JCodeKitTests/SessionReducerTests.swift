@@ -630,3 +630,38 @@ private func event(_ line: String) -> ConnectionOutput {
     #expect(state.errorBanner == nil)
     #expect(state.transcript.contains { $0.text == "hello" })
 }
+
+// MARK: - Transcript images and goals
+
+@Test func restTranscriptCarriesToolAndMessageImagePaths() throws {
+    let messages = try JSONDecoder().decode(
+        [CloudTranscriptMessage].self,
+        from: Data(
+            #"[{"id":"u1","role":"user","content":"whats this","images":[{"url":"/api/v2/sessions/s/images/0/0","media_type":"image/png"}]},{"id":"a1","role":"assistant","content":"","tool_calls":[{"id":"t1","name":"read","status":"succeeded","images":[{"url":"/api/v2/sessions/s/images/2/1","media_type":"image/png"}]}]}]"#
+                .utf8)
+    )
+    let state = SessionReducer.replaceTranscript(in: SessionState(), with: messages)
+    #expect(state.transcript.first?.imagePaths == ["/api/v2/sessions/s/images/0/0"])
+    #expect(state.transcript.last?.toolCalls.first?.imagePaths == ["/api/v2/sessions/s/images/2/1"])
+}
+
+@Test func transcriptWithoutImagesDecodesEmpty() throws {
+    let messages = try JSONDecoder().decode(
+        [CloudTranscriptMessage].self,
+        from: Data(#"[{"id":"a1","role":"assistant","content":"x","tool_calls":[{"id":"t1","name":"bash"}]}]"#.utf8)
+    )
+    #expect(messages[0].images.isEmpty)
+    #expect(messages[0].toolCalls[0].images.isEmpty)
+}
+
+@Test func goalDecodesAndNullMeansNoGoal() throws {
+    let goal = try JSONDecoder().decode(
+        CloudGoal?.self,
+        from: Data(#"{"session_id":"s","objective":"ship it","status":"active","turns":2,"max_turns":20,"last_verdict":"CONTINUE","last_reason":"run tests","judging":true}"#.utf8)
+    )
+    #expect(goal?.isActive == true)
+    #expect(goal?.maxTurns == 20)
+    #expect(goal?.lastReason == "run tests")
+    let none = try JSONDecoder().decode(CloudGoal?.self, from: Data("null".utf8))
+    #expect(none == nil)
+}

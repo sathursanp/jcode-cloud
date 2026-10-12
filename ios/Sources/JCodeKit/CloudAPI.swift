@@ -103,6 +103,34 @@ public struct CloudAPIClient: Sendable {
         return try await send(["sessions", sessionID, "messages"], method: "POST", body: body)
     }
 
+    public func goal(sessionID: String) async throws -> CloudGoal? {
+        try await get(["sessions", sessionID, "goal"])
+    }
+
+    public func setGoal(sessionID: String, objective: String, maxTurns: Int? = nil) async throws -> CloudGoal {
+        var body: [String: Any] = ["objective": objective]
+        if let maxTurns { body["max_turns"] = maxTurns }
+        return try await send(["sessions", sessionID, "goal"], method: "PUT", body: body)
+    }
+
+    public func pauseGoal(sessionID: String) async throws -> CloudGoal {
+        try await send(["sessions", sessionID, "goal", "pause"], method: "POST")
+    }
+
+    public func resumeGoal(sessionID: String) async throws -> CloudGoal {
+        try await send(["sessions", sessionID, "goal", "resume"], method: "POST")
+    }
+
+    public func clearGoal(sessionID: String) async throws {
+        let _: CloudGoalClearResponse = try await send(["sessions", sessionID, "goal"], method: "DELETE")
+    }
+
+    /// Resolves a root-relative transcript image path (`/api/v2/...`) against the Cloud host.
+    public func absoluteURL(forPath path: String) -> URL? {
+        guard path.hasPrefix("/") else { return nil }
+        return URL(string: path, relativeTo: baseURL)?.absoluteURL
+    }
+
     public func uploadAttachment(
         sessionID: String,
         data: Data,

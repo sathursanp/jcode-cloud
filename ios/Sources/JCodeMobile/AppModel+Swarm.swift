@@ -63,7 +63,8 @@ extension AppModel {
                         name: call.name,
                         input: call.input,
                         output: call.output,
-                        status: status
+                        status: status,
+                        imagePaths: call.images.map(\.url)
                     )
                 }
                 return TranscriptEntry(
@@ -71,7 +72,8 @@ extension AppModel {
                     role: role,
                     text: message.content,
                     reasoning: message.reasoning,
-                    toolCalls: toolCalls
+                    toolCalls: toolCalls,
+                    imagePaths: message.images.map(\.url)
                 )
             }
         } catch {
