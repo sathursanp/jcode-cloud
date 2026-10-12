@@ -53,8 +53,47 @@ def _counter(value: Any) -> int:
         return 0
 
 
-def _provider_label(provider_key: Any) -> str:
-    key = str(provider_key or "").lower()
+PROVIDER_MODEL_SEP = "|"
+
+
+def _provider_bucket(provider_key: Any, model: Any = "") -> str:
+    """Combined bucket key. Model-less buckets (Mac, legacy rows) keep the bare key."""
+    key = str(provider_key or "")
+    model = str(model or "").strip()
+    return f"{key}{PROVIDER_MODEL_SEP}{model}" if model else key
+
+
+def _provider_label(provider_key: Any, model: Any = None) -> str:
+    """Label a bucket from its provider key and, when known, its session model.
+
+    ``provider_key`` may be a combined ``"key|model"`` bucket; an explicit
+    ``model`` overrides the embedded one. The session model names what was
+    actually served, so it wins over the provider key (a key of ``openai`` with
+    a ``glm-*`` model is Z.AI, and ``claude`` with a ``gemini-*`` model is
+    Antigravity). Key-only buckets fall back to the key rules.
+    """
+    key, sep, embedded = str(provider_key or "").partition(PROVIDER_MODEL_SEP)
+    if model is None:
+        model = embedded if sep else ""
+    key = key.strip().lower()
+    model = str(model or "").strip().lower()
+
+    if model:
+        if model.startswith("gemini"):
+            return "Antigravity"
+        if model.startswith("claude"):
+            return "Claude"
+        if model.startswith("glm"):
+            return "Z.AI"
+        if "deepseek" in model:
+            return "DeepSeek"
+        if model.startswith("gpt"):
+            return "ChatGPT"
+
+    if "antigravity" in key:
+        return "Antigravity"
+    if key.startswith("claude"):
+        return "Claude"
     if "zai" in key or "zhipu" in key:
         return "Z.AI"
     if "deepseek" in key:
@@ -130,17 +169,67 @@ def _merge_tokens(*values: Any) -> dict:
     return _normalize_tokens(merged)
 
 
+def _bucket_base(bucket: str) -> str:
+    return bucket.partition(PROVIDER_MODEL_SEP)[0]
+
+
 def _dedupe_provider_rows(providers: dict) -> dict:
+    """Drop ``X:deepseek`` rows that duplicate ``X:zai`` (a known double-write).
+
+    Equality is checked per provider key, summed across that key's model
+    buckets, so split rows still match their sibling exactly as bare rows did.
+    """
     suffix = ":deepseek"
-    return {
-        provider: value
-        for provider, value in providers.items()
-        if not (
-            isinstance(provider, str)
-            and provider.lower().endswith(suffix)
-            and providers.get(f"{provider[:-len(suffix)]}:zai") == value
-        )
+    by_base: dict[str, list] = {}
+    for bucket, value in providers.items():
+        by_base.setdefault(_bucket_base(bucket), []).append(value)
+    totals = {base: _merge_tokens(*values) for base, values in by_base.items()}
+    drop = {
+        base
+        for base in totals
+        if base.lower().endswith(suffix)
+        and f"{base[:-len(suffix)]}:zai" in totals
+        and totals[f"{base[:-len(suffix)]}:zai"] == totals[base]
     }
+    return {
+        bucket: value
+        for bucket, value in providers.items()
+        if _bucket_base(bucket) not in drop
+    }
+
+
+def _reconcile_server_buckets(server: dict) -> dict:
+    """Expand one day's server rows into model-aware buckets without double counting.
+
+    Rollup rows written before model bucketing exist as bare keys (``key``)
+    covering all of that key's sessions. Model-split rows (``key|model``) now
+    cover the same sessions, so the bare row only contributes the part that the
+    split rows do not already account for (for example, sessions since pruned).
+    The result is ``max(bare, split_sum)`` per key, never their sum.
+    """
+    groups: dict[str, dict] = {}
+    for bucket, value in server.items():
+        if not isinstance(bucket, str):
+            continue
+        group = groups.setdefault(_bucket_base(bucket), {"bare": None, "splits": {}})
+        if PROVIDER_MODEL_SEP in bucket:
+            group["splits"][bucket] = _rollup_tokens(value)
+        else:
+            group["bare"] = _rollup_tokens(value)
+
+    result: dict[str, dict] = {}
+    for base, group in groups.items():
+        result.update(group["splits"])
+        if group["bare"] is None:
+            continue
+        split_sum = _merge_tokens(*group["splits"].values())
+        residual = {
+            field: max(0, group["bare"][field] - split_sum[field])
+            for field in ("input", "output", "cache_read", "turns")
+        }
+        if any(residual.values()):
+            result[base] = _rollup_tokens(residual)
+    return _dedupe_provider_rows(result)
 
 
 def _max_tokens(existing: Any, live: Any) -> dict:
@@ -194,6 +283,9 @@ def _live_server_tokens() -> dict:
         if not isinstance(messages, list):
             continue
         provider_key = str(session.get("provider_key") or "") if isinstance(session, dict) else ""
+        # Messages carry no model; the session-level model is the only source.
+        model = str(session.get("model") or "") if isinstance(session, dict) else ""
+        bucket = _provider_bucket(provider_key, model)
         for message in messages:
             if not isinstance(message, dict):
                 continue
@@ -205,7 +297,7 @@ def _live_server_tokens() -> dict:
             if not day:
                 continue
             target = live.setdefault(day, {}).setdefault(
-                provider_key, {"input": 0, "output": 0, "cache_read": 0, "turns": 0}
+                bucket, {"input": 0, "output": 0, "cache_read": 0, "turns": 0}
             )
             _add_raw_tokens(
                 target,
@@ -422,13 +514,16 @@ def _build_snapshot() -> dict:
     for day, sources in rollup_days.items():
         if not isinstance(sources, dict):
             continue
-        server = _dedupe_provider_rows(
+        # Server buckets may be model-split (key|model). Mac rows are model-less
+        # bare keys, so they merge by exact bucket name, as before.
+        buckets = _reconcile_server_buckets(
             sources.get("server") if isinstance(sources.get("server"), dict) else {}
         )
         mac = sources.get("mac") if isinstance(sources.get("mac"), dict) else {}
+        for bucket, value in mac.items():
+            buckets[bucket] = _merge_tokens(buckets.get(bucket), value)
         effective[day] = {
-            provider: _merge_tokens(server.get(provider), mac.get(provider))
-            for provider in set(server) | set(mac)
+            bucket: _merge_tokens(value) for bucket, value in buckets.items()
         }
     today = datetime.now(USAGE_TZ).date()
 

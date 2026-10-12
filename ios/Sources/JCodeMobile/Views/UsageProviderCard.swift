@@ -147,23 +147,40 @@ struct UsageProviderCard: View {
         }
     }
 
-    /// Antigravity-style providers: every window in API order, as a 2 x 2 grid of compact rings.
+    /// Antigravity-style providers: every window in API order. Two or fewer windows use the same full-size
+    /// row as Claude (66pt rings with reset lines). Three or more fall back to a 2 x 2 grid of compact rings.
+    @ViewBuilder
     private var groupedRingBody: some View {
-        LazyVGrid(
-            columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
-            alignment: .center,
-            spacing: 4
-        ) {
-            ForEach(provider.windows) { window in
-                QuotaRing(
-                    kind: window.window?.lowercased() == "5h" ? .fiveHour : .weekly,
-                    window: window,
-                    caption: UsageWidgetModel.groupedCaption(window),
-                    compact: true
-                )
+        if provider.windows.count <= 2 {
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(provider.windows) { window in
+                    Spacer(minLength: 0)
+                    QuotaRing(
+                        kind: window.window?.lowercased() == "5h" ? .fiveHour : .weekly,
+                        window: window,
+                        caption: UsageWidgetModel.groupedCaption(window)
+                    )
+                }
+                Spacer(minLength: 0)
             }
+            .frame(maxWidth: .infinity)
+        } else {
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                alignment: .center,
+                spacing: 4
+            ) {
+                ForEach(provider.windows) { window in
+                    QuotaRing(
+                        kind: window.window?.lowercased() == "5h" ? .fiveHour : .weekly,
+                        window: window,
+                        caption: UsageWidgetModel.groupedCaption(window),
+                        compact: true
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity)
     }
 
     private var pairRingBody: some View {
