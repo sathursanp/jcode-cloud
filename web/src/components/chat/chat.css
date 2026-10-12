@@ -45,6 +45,7 @@
 
 .chat-connection--connected i,
 .chat-connection--mock i,
+.chat-connection--elsewhere i,
 .turn-phase.is-busy > i,
 .session-live-dot.is-live {
   background: var(--accent);
@@ -1380,4 +1381,70 @@ pre.activity-pill-body,
   .chat-connection--connecting i,
   .working-dots i { opacity: 1; }
   .turn-activity-chevron { transition: none; }
+}
+
+.chat-elsewhere-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 16px 0;
+  padding: 11px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--hairline));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
+  color: var(--ink);
+}
+
+.chat-elsewhere-icon {
+  display: inline-flex;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+}
+
+.chat-elsewhere-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 220px;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chat-elsewhere-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.chat-elsewhere-copy small {
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.chat-elsewhere-reconnect {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chat-elsewhere-reconnect:hover {
+  background: var(--accent-hover);
+}
+
+.chat-elsewhere-reconnect:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 2px;
 }

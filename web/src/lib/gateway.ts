@@ -1,4 +1,5 @@
 import { api, mocksEnabled } from "@/lib/api";
+import { buildSubscribePayload, resolveSubscribeTarget } from "@/lib/gateway-subscribe";
 
 export type GatewayEvent = { type?: unknown; [key: string]: unknown };
 export type GatewayStatus = "connecting" | "connected" | "offline" | "mock";
@@ -7,6 +8,16 @@ export interface GatewayCallbacks {
   onEvent: (event: GatewayEvent) => void;
   onStatus?: (status: GatewayStatus) => void;
   onError?: (error: Error) => void;
+}
+
+export interface GatewayOptions {
+  /** Supersede a stale owner of the session. Use for user-initiated opens only; automatic retries leave it off. */
+  takeover?: boolean;
+  /**
+   * Session the id:1 subscribe attaches to. The token's session_id is the server's focused session, not the one
+   * the tab wants, so callers that know their session pass it here. Without it the token session is used.
+   */
+  targetSessionId?: string | null;
 }
 
 export interface GatewayConnection {
@@ -22,13 +33,15 @@ export interface GatewayConnection {
  * Browser WebSocket has no custom-header option, so the issued bearer token is sent
  * as the query token supported by the existing gateway protocol, not an Authorization header.
  */
-export async function connectGateway(callbacks: GatewayCallbacks, workingDir = "/home/ubuntu"): Promise<GatewayConnection> {
+export async function connectGateway(callbacks: GatewayCallbacks, workingDir = "/home/ubuntu", options: GatewayOptions = {}): Promise<GatewayConnection> {
   callbacks.onStatus?.("connecting");
   const credential = await api.gatewayToken();
 
+  const targetSessionId = resolveSubscribeTarget(options.targetSessionId, credential.session_id);
+
   if (mocksEnabled) {
     callbacks.onStatus?.("mock");
-    return { socket: null, sessionId: credential.session_id, close: () => undefined };
+    return { socket: null, sessionId: targetSessionId, close: () => undefined };
   }
 
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -37,15 +50,12 @@ export async function connectGateway(callbacks: GatewayCallbacks, workingDir = "
 
   const socket = new WebSocket(endpoint.toString());
   socket.addEventListener("open", () => {
-    const subscribe: Record<string, unknown> = {
-      type: "subscribe",
+    socket.send(JSON.stringify(buildSubscribePayload({
       id: 1,
-      working_dir: workingDir,
-      allow_session_takeover: false,
-      crash_on_disconnect: false,
-    };
-    if (credential.session_id) subscribe.target_session_id = credential.session_id;
-    socket.send(JSON.stringify(subscribe));
+      workingDir,
+      targetSessionId,
+      takeover: options.takeover,
+    })));
     callbacks.onStatus?.("connected");
   });
   socket.addEventListener("message", (message) => {
@@ -64,7 +74,7 @@ export async function connectGateway(callbacks: GatewayCallbacks, workingDir = "
 
   return {
     socket,
-    sessionId: credential.session_id,
+    sessionId: targetSessionId,
     close: () => socket.close(),
   };
 }

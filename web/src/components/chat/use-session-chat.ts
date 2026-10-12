@@ -17,14 +17,26 @@ import {
   type TranscriptMessage,
   type TranscriptToolCall,
 } from "@/lib/api";
-import { connectGateway, type GatewayConnection, type GatewayEvent, type GatewayStatus } from "@/lib/gateway";
+import { connectGateway, type GatewayConnection, type GatewayEvent } from "@/lib/gateway";
+import { buildSubscribePayload } from "@/lib/gateway-subscribe";
 import { randomId } from "@/lib/random-id";
 import { serverMatchesLocalUser } from "./message-match";
 import { isMachineUserMessage } from "./ChatTranscript";
+import {
+  awaitedSubscribeId,
+  type ChatConnectionState,
+  decideAfterOffline,
+  mayAttachOnLoad,
+  RESUBSCRIBE_ID,
+} from "./attach-policy";
 
 /** First load keeps pulling older pages (iOS parity) until this many human-typed user messages are present. */
 const BACKFILL_HUMAN_TURNS = 3;
 const BACKFILL_MAX_PAGES = 2;
+/** A user action waits at most this long for the takeover to be acknowledged before it sends anyway. */
+const ATTACH_WAIT_MS = 8000;
+/** Actions that must hold the gateway attachment before they are sent. */
+const ATTACH_ACTIONS = new Set<string>(["message", "soft_interrupt", "set_model", "set_reasoning_effort"]);
 
 export function countHumanUserMessages(messages: TranscriptMessage[]): number {
   return messages.filter((message) => message.role === "user" && !isMachineUserMessage(message)).length;
@@ -35,7 +47,7 @@ type ChatState = {
   models: ModelOption[];
   selectedModel: string;
   defaultEffort: string;
-  connection: GatewayStatus;
+  connection: ChatConnectionState;
   phase: string;
   isProcessing: boolean;
   error: string;
@@ -172,8 +184,38 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
   const backfilledRef = useRef(false);
   const loadSequenceRef = useRef(0);
   const optimisticPendingRef = useRef(0);
+  // takeoverPendingRef: the next gateway open is user-initiated and supersedes a stale owner.
+  // explicitAttachRef: the user asked to attach, which bypasses the closed-session guard on load.
+  // attachedRef: the awaited subscribe was acknowledged for the current attempt.
+  const takeoverPendingRef = useRef(true);
+  const explicitAttachRef = useRef(false);
+  const attachedRef = useRef(false);
+  const attachWaitersRef = useRef<Array<() => void>>([]);
+  const [attachNonce, setAttachNonce] = useState(0);
   stateRef.current = state;
   sessionIdRef.current = sessionId;
+
+  const settleAttach = useCallback(() => {
+    const waiters = attachWaitersRef.current;
+    attachWaitersRef.current = [];
+    waiters.forEach((resolve) => resolve());
+  }, []);
+
+  /** Asks the connection effect to attach with takeover (Reconnect, send, model or effort change). */
+  const requestAttach = useCallback(() => {
+    takeoverPendingRef.current = true;
+    explicitAttachRef.current = true;
+    setAttachNonce((value) => value + 1);
+  }, []);
+
+  const ensureAttached = useCallback((): Promise<void> => {
+    if (attachedRef.current) return Promise.resolve();
+    requestAttach();
+    return new Promise<void>((resolve) => {
+      const timer = window.setTimeout(resolve, ATTACH_WAIT_MS);
+      attachWaitersRef.current.push(() => { window.clearTimeout(timer); resolve(); });
+    });
+  }, [requestAttach]);
 
   const loadTranscript = useCallback(async (retried: boolean): Promise<void> => {
     if (!sessionId) return;
@@ -241,6 +283,11 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
     olderCursorRef.current = null;
     backfilledRef.current = false;
     metaRef.current = null;
+    // Selecting a session is user-initiated, so its first gateway open takes over.
+    takeoverPendingRef.current = true;
+    explicitAttachRef.current = false;
+    attachedRef.current = false;
+    settleAttach();
     if (sessionId) {
       void refresh();
       void refreshMetadata();
@@ -249,7 +296,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
       if (active) setState((current) => ({ ...current, models: models.models, selectedModel: models.selected_model, defaultEffort: models.default_effort }));
     }).catch(() => undefined);
     return () => { active = false; loadSequenceRef.current += 1; };
-  }, [sessionId, refresh, refreshMetadata]);
+  }, [sessionId, refresh, refreshMetadata, settleAttach]);
 
   const session = state.detail?.session ?? sessionHint;
   const subscribedSessionId = session?.parent_id || sessionId;
@@ -374,58 +421,104 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
 
   useEffect(() => {
     if (!subscribedSessionId || !hasTranscript) return;
+    const current = stateRef.current;
+    if (!mayAttachOnLoad({ status: current.detail?.session.status, isProcessing: current.isProcessing, explicit: explicitAttachRef.current })) return;
     let stopped = false;
+    let parked = false;
     let retryTimer: number | null = null;
     let retryDelay = 1000;
     let connection: GatewayConnection | null = null;
     const clearRetry = () => { if (retryTimer !== null) window.clearTimeout(retryTimer); retryTimer = null; };
     const scheduleRetry = () => {
-      if (stopped || retryTimer !== null) return;
-      retryTimer = window.setTimeout(() => { retryTimer = null; void open(); }, retryDelay);
+      if (stopped || parked || retryTimer !== null) return;
+      // Automatic retries never take over: a device that lost the session must not loop.
+      retryTimer = window.setTimeout(() => { retryTimer = null; void open(false); }, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 15000);
     };
-    const open = async () => {
+    const open = async (takeover: boolean) => {
       clearRetry();
       setState((current) => ({ ...current, connection: "connecting" }));
+      let configured = false;
+      let awaitedId: number | null = null;
+      const ackedIds = new Set<number>();
+      const markAttached = () => {
+        if (stopped) return;
+        attachedRef.current = true;
+        takeoverPendingRef.current = false;
+        explicitAttachRef.current = false;
+        settleAttach();
+      };
+      const markElsewhere = () => {
+        parked = true;
+        clearRetry();
+        attachedRef.current = false;
+        takeoverPendingRef.current = false;
+        explicitAttachRef.current = false;
+        setState((current) => ({ ...current, connection: "elsewhere" }));
+        settleAttach();
+      };
       try {
         let opened: GatewayConnection | null = null;
-        let configured = false;
+        let resubscribed = false;
         const configureSocket = () => {
           if (configured || !opened?.socket || opened.socket.readyState !== WebSocket.OPEN) return;
           configured = true;
-          if (opened.sessionId !== subscribedSessionId) opened.socket.send(JSON.stringify({ type: "subscribe", id: 4, working_dir: workingDir, target_session_id: subscribedSessionId, allow_session_takeover: false, crash_on_disconnect: false }));
+          resubscribed = opened.sessionId !== subscribedSessionId;
+          awaitedId = awaitedSubscribeId(resubscribed);
+          if (resubscribed) opened.socket.send(JSON.stringify(buildSubscribePayload({ id: RESUBSCRIBE_ID, workingDir, targetSessionId: subscribedSessionId, takeover })));
           opened.socket.send(JSON.stringify({ type: "get_history", id: 2 }));
           opened.socket.send(JSON.stringify({ type: "comm_list", id: 3, session_id: subscribedSessionId }));
         };
         const connectionResult = await connectGateway({
-          onEvent: (event) => eventRef.current(event),
+          onEvent: (event) => {
+            if (event.type === "done") {
+              const id = Number(event.id);
+              ackedIds.add(id);
+              if (awaitedId !== null && id === awaitedId) markAttached();
+            }
+            eventRef.current(event);
+          },
           onStatus: (status) => {
             if (stopped) return;
+            if (status === "offline") {
+              if (decideAfterOffline({ configured, awaitedId, ackedIds }) === "elsewhere") {
+                markElsewhere();
+                return;
+              }
+              attachedRef.current = false;
+              setState((current) => ({ ...current, connection: status }));
+              scheduleRetry();
+              return;
+            }
             setState((current) => ({ ...current, connection: status }));
+            // Mock mode has no socket to subscribe, so there is nothing to wait for.
+            if (status === "mock") markAttached();
             if (status === "connected") {
               retryDelay = 1000;
               configureSocket();
-            } else if (status === "offline") scheduleRetry();
+            }
           },
-        }, workingDir);
+        }, workingDir, { takeover, targetSessionId: subscribedSessionId });
         opened = connectionResult;
         connection = connectionResult;
         if (stopped) connectionResult.close();
         else configureSocket();
       } catch {
         if (!stopped) {
+          attachedRef.current = false;
           setState((current) => ({ ...current, connection: "offline" }));
           scheduleRetry();
         }
       }
     };
-    void open();
+    void open(takeoverPendingRef.current);
     return () => {
       stopped = true;
+      attachedRef.current = false;
       clearRetry();
       connection?.close();
     };
-  }, [hasTranscript, subscribedSessionId, workingDir]);
+  }, [hasTranscript, subscribedSessionId, workingDir, attachNonce, settleAttach]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -485,6 +578,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
     try {
       const body = isMessage && !request.client_op_id ? { ...request, client_op_id: randomId() } : request;
       optimisticPendingRef.current += 1;
+      if (ATTACH_ACTIONS.has(request.action)) await ensureAttached();
       const response = await api.sessionAction(sessionId, body);
       if (!response.ok) throw new Error(response.detail || "Session action failed.");
       setState((current) => {
@@ -510,7 +604,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
     } finally {
       optimisticPendingRef.current = Math.max(0, optimisticPendingRef.current - 1);
     }
-  }, [sessionId]);
+  }, [sessionId, ensureAttached]);
 
   const sendMessage = useCallback((content: string, images?: SessionActionRequest["images"], attachmentIds?: string[], clientOpId?: string) => {
     const action = stateRef.current.isProcessing ? "soft_interrupt" : "message";
@@ -529,6 +623,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
     selectedModel: state.detail?.session.model ?? state.selectedModel,
     defaultEffort: state.detail?.session.reasoning_effort ?? state.defaultEffort,
     connection: state.connection,
+    reconnect: requestAttach,
     phase: state.phase,
     isProcessing: state.isProcessing,
     error: state.error,
