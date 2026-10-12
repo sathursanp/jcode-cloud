@@ -22,10 +22,12 @@ public struct TranscriptEntry: Equatable, Sendable, Identifiable {
         public var output: String
         public var status: Status
         public var intent: String
+        /// Root-relative Cloud API paths of images the tool returned (e.g. screenshots).
+        public var imagePaths: [String]
 
         public init(
             id: String, name: String, input: String = "", output: String = "",
-            status: Status = .streamingInput, intent: String = ""
+            status: Status = .streamingInput, intent: String = "", imagePaths: [String] = []
         ) {
             self.id = id
             self.name = name
@@ -33,6 +35,7 @@ public struct TranscriptEntry: Equatable, Sendable, Identifiable {
             self.output = output
             self.status = status
             self.intent = intent
+            self.imagePaths = imagePaths
         }
     }
 
@@ -50,6 +53,8 @@ public struct TranscriptEntry: Equatable, Sendable, Identifiable {
     public var timestamp: Date?
     /// Machine/context messages remain in the model and fold into turn activity.
     public var isMachine: Bool
+    /// Root-relative Cloud API paths of images attached to this message (e.g. sent photos).
+    public var imagePaths: [String]
 
     public init(
         id: UUID = UUID(),
@@ -60,7 +65,8 @@ public struct TranscriptEntry: Equatable, Sendable, Identifiable {
         isStreaming: Bool = false,
         isQueued: Bool = false,
         timestamp: Date? = nil,
-        isMachine: Bool = false
+        isMachine: Bool = false,
+        imagePaths: [String] = []
     ) {
         self.id = id
         self.role = role
@@ -71,6 +77,7 @@ public struct TranscriptEntry: Equatable, Sendable, Identifiable {
         self.isQueued = isQueued
         self.timestamp = timestamp
         self.isMachine = isMachine
+        self.imagePaths = imagePaths
     }
 }
 
@@ -237,7 +244,8 @@ public enum SessionReducer {
                     input: call.input,
                     output: call.output,
                     status: status,
-                    intent: call.intent
+                    intent: call.intent,
+                    imagePaths: call.images.map(\.url)
                 )
             }
             return TranscriptEntry(
@@ -247,7 +255,8 @@ public enum SessionReducer {
                 reasoning: message.reasoning,
                 toolCalls: toolCalls,
                 timestamp: message.timestamp.map(timestampDate),
-                isMachine: isMachine
+                isMachine: isMachine,
+                imagePaths: message.images.map(\.url)
             )
         }
         if let session {

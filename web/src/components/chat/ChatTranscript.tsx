@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { api, type SessionAttachment, type TranscriptMessage } from "@/lib/api";
+import { api, type SessionAttachment, type TranscriptImage, type TranscriptMessage } from "@/lib/api";
 import { GradientTile } from "@/components/shell/GradientTile";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { turnAssistantContent } from "./turn-assistant-content";
@@ -148,6 +148,14 @@ function ThoughtPill({ reasoning, streaming }: { reasoning: string; streaming: b
 
 type ActivityToolCall = NonNullable<TranscriptMessage["tool_calls"]>[number];
 
+function TranscriptImages({ images, variant, label }: { images?: TranscriptImage[]; variant: "grid" | "thumb"; label: string }) {
+  if (!images?.length) return null;
+  return <div className={`transcript-images is-${variant}`}>{images.map((image) => <a key={image.url} href={image.url} target="_blank" rel="noreferrer" title="Open full size">
+    {/* eslint-disable-next-line @next/next/no-img-element -- API-served transcript images, not static assets */}
+    <img src={image.url} alt={label} loading="lazy" decoding="async" />
+  </a>)}</div>;
+}
+
 function ToolCallPill({ call, onOpenWorker }: { call: ActivityToolCall; onOpenWorker?: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   return <div className={`activity-pill activity-pill-tool${open ? " is-open" : ""}`}>
@@ -167,7 +175,7 @@ function ToolCallPill({ call, onOpenWorker }: { call: ActivityToolCall; onOpenWo
 
 function SentAttachmentList({ attachments, sessionId, onDelete }: { attachments: SessionAttachment[]; sessionId: string; onDelete: (id: string) => void }) {
   return <div className="sent-attachment-list" aria-label="Sent files">{attachments.map((file) => <div className="sent-attachment" key={file.id}>
-    <span className="attachment-file-icon" aria-hidden="true">↥</span><a href={api.attachmentDownloadUrl(sessionId, file.id)} download={file.name} title={file.name}>{file.name}</a><small>{Math.max(1, Math.ceil(file.size / 1024))} KiB · sent</small><button type="button" aria-label={`Delete ${file.name}`} onClick={() => onDelete(file.id)}>Delete</button>
+    {file.mime_type.startsWith("image/") ? <a className="sent-attachment-thumb" href={api.attachmentInlineUrl(sessionId, file.id)} target="_blank" rel="noreferrer">{/* eslint-disable-next-line @next/next/no-img-element -- API-served attachment */}<img src={api.attachmentInlineUrl(sessionId, file.id)} alt={file.name} loading="lazy" /></a> : <span className="attachment-file-icon" aria-hidden="true">↥</span>}<a href={api.attachmentDownloadUrl(sessionId, file.id)} download={file.name} title={file.name}>{file.name}</a><small>{Math.max(1, Math.ceil(file.size / 1024))} KiB · sent</small><button type="button" aria-label={`Delete ${file.name}`} onClick={() => onDelete(file.id)}>Delete</button>
   </div>)}</div>;
 }
 
@@ -181,17 +189,20 @@ function TurnBlock({ turn, isLastTurn, isProcessing, elapsed, completedSeconds, 
   const hasDuration = durationSeconds !== undefined && durationSeconds >= 5;
   const timestampMessage = answerMessage ?? turn.assistantMessages.at(-1);
   const answer = answerMessage?.content.trim() ?? "";
+  const toolImages = turn.assistantMessages.flatMap((message) => (message.tool_calls ?? []).flatMap((call) => call.images ?? []));
   return <article className="chat-turn" id={`turn-${turn.id}`}>
-    {turn.userMessage ? <div className="chat-user-row"><div className="chat-user-bubble"><ChatMarkdown content={turn.userMessage.content} />{turn.userMessage.isQueued ? <span className="queued-chip">Queued next</span> : null}</div><time>{timestampLabel(turn.userMessage.timestamp)}</time></div> : null}
+    {turn.userMessage ? <div className="chat-user-row"><div className="chat-user-bubble"><TranscriptImages images={turn.userMessage.images} variant="thumb" label="Sent image" /><ChatMarkdown content={turn.userMessage.content} />{turn.userMessage.isQueued ? <span className="queued-chip">Queued next</span> : null}</div><time>{timestampLabel(turn.userMessage.timestamp)}</time></div> : null}
     <div className={`chat-assistant-row${answerMessage?.afterSilentGate ? " chat-assistant-row--gated" : ""}`}>
       <div className="assistant-mark" aria-hidden="true">J</div>
       <div className="chat-assistant-content">
         <button type="button" className={`turn-activity-toggle ${isWorking ? "is-working" : hasDuration ? "is-worked" : "is-muted"}`} onClick={() => setActivityOpen((open) => !open)} aria-expanded={activityOpen}>
           <span className={`turn-activity-chevron${activityOpen ? " is-open" : ""}`} aria-hidden="true">▸</span>
           {isWorking ? <span className="turn-working" role="status"><span>Working</span><span className="working-dots" aria-hidden="true"><i /><i /><i /></span><time>{elapsed}</time></span> : hasDuration ? <span>Worked for {duration(durationSeconds)}</span> : <span>{draftAttachments.length ? "File preparation" : "Turn activity"}</span>}
+          {toolImages.length ? <span className="turn-attachment-count">{toolImages.length} image{toolImages.length === 1 ? "" : "s"}</span> : null}
           {attachments.length || draftAttachments.length ? <span className="turn-attachment-count">{attachments.length + draftAttachments.length} file{attachments.length + draftAttachments.length === 1 ? "" : "s"}</span> : null}
         </button>
         {activityOpen ? <div className="turn-activity">
+          <TranscriptImages images={toolImages} variant="grid" label="Tool image" />
           {draftAttachments.map((file) => <div className="attachment-activity" key={file.localId} role={file.state === "error" ? "alert" : "status"}><span className={`activity-pill-dot${file.state === "uploading" ? " is-active" : ""}`} aria-hidden="true" /><strong>{file.file.name}</strong><span>{file.state === "uploading" ? "Uploading to private store…" : file.state === "ready" ? "Ready, awaiting Send" : file.error}</span></div>)}
           {attachments.length ? <SentAttachmentList attachments={attachments} sessionId={sessionId} onDelete={onDeleteAttachment} /> : null}
           {turn.machineMessages.map((item) => <MachineContextPill key={item.id} item={item} />)}

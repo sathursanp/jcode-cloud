@@ -132,6 +132,11 @@ class Session(APIModel):
     saved: bool = False
 
 
+class TranscriptImage(APIModel):
+    url: str
+    media_type: str
+
+
 class TranscriptToolCall(APIModel):
     id: str
     name: str
@@ -141,6 +146,7 @@ class TranscriptToolCall(APIModel):
     error: str | None = None
     status: str = "succeeded"
     spawned_session_id: str | None = None
+    images: list[TranscriptImage] = Field(default_factory=list)
 
 
 class TranscriptMessage(APIModel):
@@ -150,6 +156,7 @@ class TranscriptMessage(APIModel):
     timestamp: int | None = None
     reasoning: str = ""
     tool_calls: list[TranscriptToolCall] = Field(default_factory=list)
+    images: list[TranscriptImage] = Field(default_factory=list)
     input_tokens: int | None = Field(default=None, ge=0)
     display_role: str | None = None
     is_machine: bool | None = None
@@ -357,3 +364,24 @@ class GatewayTokenResponse(APIModel):
     token: str
     session_id: str | None = None
     gateway_ws: str
+
+
+class GoalSetRequest(APIModel):
+    objective: str = Field(min_length=1, max_length=4000)
+    max_turns: int = Field(default=20, ge=1, le=200)
+    kickoff: bool = True
+
+
+class GoalState(APIModel):
+    session_id: str
+    objective: str
+    status: Literal["active", "paused", "met", "stopped", "failed"]
+    turns: int = 0
+    max_turns: int = 20
+    last_verdict: str | None = None
+    last_reason: str = ""
+    judge_failures: int = 0
+    judge_session_ids: list[str] = Field(default_factory=list)
+    judging: bool = False
+    created_at: int | None = None
+    updated_at: int | None = None

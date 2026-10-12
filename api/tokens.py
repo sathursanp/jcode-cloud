@@ -16,6 +16,11 @@ except ImportError:  # pragma: no cover - supports `cd api` local imports
     from config import settings
 
 try:
+    from .usage_tokens import prompt_tokens_from_usage
+except ImportError:  # pragma: no cover - supports `cd api` local imports
+    from usage_tokens import prompt_tokens_from_usage
+
+try:
     from zoneinfo import ZoneInfo
 except ImportError:  # pragma: no cover - Python 3.12 includes zoneinfo
     ZoneInfo = None
@@ -67,6 +72,9 @@ def _provider_label(provider_key: Any) -> str:
 
 
 def _normalize_tokens(raw: Any) -> dict:
+    """Clamp one provider bucket. ``input`` is the effective prompt (cache included),
+    so ``cache_read`` is a subset of it; for Claude, raw ``input_tokens`` alone is wrong.
+    """
     raw = raw if isinstance(raw, dict) else {}
     input_tokens = _counter(raw.get("input", raw.get("input_tokens", 0)))
     output_tokens = _counter(raw.get("output", raw.get("output_tokens", 0)))
@@ -201,7 +209,7 @@ def _live_server_tokens() -> dict:
             )
             _add_raw_tokens(
                 target,
-                usage.get("input_tokens", 0),
+                prompt_tokens_from_usage(usage) or 0,
                 usage.get("output_tokens", 0),
                 usage.get("cache_read_input_tokens", 0),
             )

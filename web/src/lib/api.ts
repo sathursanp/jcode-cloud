@@ -102,6 +102,25 @@ export interface SessionSummary {
   saved?: boolean;
 }
 
+export interface TranscriptImage {
+  url: string;
+  media_type: string;
+}
+
+export type GoalStatus = "active" | "paused" | "met" | "stopped" | "failed";
+
+export interface SessionGoal {
+  session_id: string;
+  objective: string;
+  status: GoalStatus;
+  turns: number;
+  max_turns: number;
+  last_verdict?: "CONTINUE" | "STOP" | null;
+  last_reason?: string;
+  judging?: boolean;
+  updated_at?: number | null;
+}
+
 export interface TranscriptToolCall {
   id: string;
   name: string;
@@ -111,6 +130,7 @@ export interface TranscriptToolCall {
   error?: string | null;
   status: "streaming" | "running" | "succeeded" | "failed";
   spawned_session_id?: string | null;
+  images?: TranscriptImage[];
 }
 
 export interface TranscriptMessage {
@@ -123,6 +143,7 @@ export interface TranscriptMessage {
   input_tokens?: number;
   reasoning?: string;
   tool_calls?: TranscriptToolCall[];
+  images?: TranscriptImage[];
   isStreaming?: boolean;
   isQueued?: boolean;
 }
@@ -574,6 +595,22 @@ export const api = {
   },
   sessionAttachments: (sessionId: string, signal?: AbortSignal) =>
     fetchJson<{ attachments: SessionAttachment[] }>(`/sessions/${encodeURIComponent(sessionId)}/attachments`, { signal, cache: "no-store" }),
+  attachmentInlineUrl: (sessionId: string, id: string) =>
+    `/api/v2/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(id)}/inline`,
+  goal: (sessionId: string) =>
+    MOCKS_ENABLED ? Promise.resolve(null) : fetchJson<SessionGoal | null>(`/sessions/${encodeURIComponent(sessionId)}/goal`, { cache: "no-store" }),
+  setGoal: (sessionId: string, objective: string, maxTurns?: number) =>
+    fetchJson<SessionGoal>(`/sessions/${encodeURIComponent(sessionId)}/goal`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ objective, ...(maxTurns ? { max_turns: maxTurns } : {}) }),
+    }),
+  pauseGoal: (sessionId: string) =>
+    fetchJson<SessionGoal>(`/sessions/${encodeURIComponent(sessionId)}/goal/pause`, { method: "POST" }),
+  resumeGoal: (sessionId: string) =>
+    fetchJson<SessionGoal>(`/sessions/${encodeURIComponent(sessionId)}/goal/resume`, { method: "POST" }),
+  clearGoal: (sessionId: string) =>
+    fetchJson<{ ok: boolean; deleted: boolean }>(`/sessions/${encodeURIComponent(sessionId)}/goal`, { method: "DELETE" }),
   attachmentDownloadUrl: (sessionId: string, id: string) =>
     `/api/v2/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(id)}/download`,
   deleteAttachment: async (sessionId: string, id: string) => {

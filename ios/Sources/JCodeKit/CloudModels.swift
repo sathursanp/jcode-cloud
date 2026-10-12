@@ -383,6 +383,63 @@ public struct CloudSessionsResponse: Codable, Equatable, Sendable {
     }
 }
 
+/// An image block in a transcript (tool screenshot or sent photo), served by the Cloud API.
+public struct CloudTranscriptImage: Codable, Equatable, Sendable {
+    /// Root-relative API path, e.g. `/api/v2/sessions/<id>/images/<message>/<block>`.
+    public var url: String
+    public var mediaType: String
+
+    private enum CodingKeys: String, CodingKey { case url, mediaType = "media_type" }
+
+    public init(url: String, mediaType: String) {
+        self.url = url
+        self.mediaType = mediaType
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        url = c.value(String.self, forKey: .url, default: "")
+        mediaType = c.value(String.self, forKey: .mediaType, default: "")
+    }
+}
+
+/// A session `/goal`: the objective and the judge loop's progress.
+public struct CloudGoal: Codable, Equatable, Sendable {
+    public var sessionId: String
+    public var objective: String
+    /// One of `active`, `paused`, `met`, `stopped`, `failed`.
+    public var status: String
+    public var turns: Int
+    public var maxTurns: Int
+    public var lastVerdict: String?
+    public var lastReason: String
+    public var judging: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId = "session_id", objective, status, turns, maxTurns = "max_turns"
+        case lastVerdict = "last_verdict", lastReason = "last_reason", judging
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionId = c.value(String.self, forKey: .sessionId, default: "")
+        objective = c.value(String.self, forKey: .objective, default: "")
+        status = c.value(String.self, forKey: .status, default: "paused")
+        turns = c.value(Int.self, forKey: .turns, default: 0)
+        maxTurns = c.value(Int.self, forKey: .maxTurns, default: 20)
+        lastVerdict = c.optional(String.self, forKey: .lastVerdict)
+        lastReason = c.value(String.self, forKey: .lastReason, default: "")
+        judging = c.value(Bool.self, forKey: .judging, default: false)
+    }
+
+    public var isActive: Bool { status == "active" }
+}
+
+public struct CloudGoalClearResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var deleted: Bool
+}
+
 public struct CloudTranscriptToolCall: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String
@@ -392,9 +449,10 @@ public struct CloudTranscriptToolCall: Codable, Equatable, Sendable, Identifiabl
     public var error: String?
     public var status: String
     public var spawnedSessionId: String?
+    public var images: [CloudTranscriptImage]
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, intent, input, output, error, status, spawnedSessionId = "spawned_session_id"
+        case id, name, intent, input, output, error, status, spawnedSessionId = "spawned_session_id", images
     }
 
     public init(from decoder: Decoder) throws {
@@ -407,6 +465,7 @@ public struct CloudTranscriptToolCall: Codable, Equatable, Sendable, Identifiabl
         error = c.optional(String.self, forKey: .error)
         status = c.value(String.self, forKey: .status, default: "succeeded")
         spawnedSessionId = c.optional(String.self, forKey: .spawnedSessionId)
+        images = c.value([CloudTranscriptImage].self, forKey: .images, default: [])
     }
 }
 
@@ -420,10 +479,11 @@ public struct CloudTranscriptMessage: Codable, Equatable, Sendable, Identifiable
     public var inputTokens: Int?
     public var displayRole: String?
     public var isMachine: Bool
+    public var images: [CloudTranscriptImage]
 
     private enum CodingKeys: String, CodingKey {
         case id, role, content, timestamp, reasoning, toolCalls = "tool_calls"
-        case inputTokens = "input_tokens", displayRole = "display_role", isMachine = "is_machine"
+        case inputTokens = "input_tokens", displayRole = "display_role", isMachine = "is_machine", images
     }
 
     public init(from decoder: Decoder) throws {
@@ -437,6 +497,7 @@ public struct CloudTranscriptMessage: Codable, Equatable, Sendable, Identifiable
         inputTokens = c.integerOrNil(forKey: .inputTokens)
         displayRole = c.optional(String.self, forKey: .displayRole)
         isMachine = c.value(Bool.self, forKey: .isMachine, default: false)
+        images = c.value([CloudTranscriptImage].self, forKey: .images, default: [])
     }
 }
 

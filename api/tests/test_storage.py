@@ -275,6 +275,63 @@ def test_revision_and_ordinal_stay_stable(store_db, tmp_path: Path):
     assert again == expected
 
 
+CLAUDE_USAGE = {
+    "input_tokens": 5166,
+    "output_tokens": 638,
+    "cache_read_input_tokens": 277230,
+    "cache_creation_input_tokens": 778,
+}
+
+
+def test_claude_message_stores_effective_prompt_as_input(store_db, tmp_path: Path):
+    session_id = "session_claude_usage_1789000000000_ab"
+    snapshot = {"id": session_id, "messages": [message("c1", role="assistant", token_usage=CLAUDE_USAGE)]}
+    write_session_files(tmp_path, session_id, snapshot, [])
+
+    storage.import_session(store_db, str(tmp_path), session_id, now=1000.0)
+
+    row = store_db.execute(
+        "SELECT input_tokens, output_tokens, cache_read FROM derived_messages WHERE message_id = 'c1'"
+    ).fetchone()
+    assert row == (283174, 638, 277230)
+
+
+def test_init_db_reindexes_stale_usage_from_payload(tmp_path: Path, monkeypatch):
+    """Rows indexed before the usage rule carry raw Claude input; init_db fixes them."""
+    monkeypatch.setenv(storage.DEFAULT_DB_ENV, str(tmp_path / "store.sqlite3"))
+    session_id = "session_reindex_1789000000000_ab"
+    snapshot = {
+        "id": session_id,
+        "messages": [
+            message("c1", role="assistant", token_usage=CLAUDE_USAGE),
+            message("o1", role="assistant", token_usage={"input_tokens": 190781, "output_tokens": 9, "cache_read_input_tokens": 188312}),
+        ],
+    }
+    write_session_files(tmp_path, session_id, snapshot, [])
+    conn = storage.connect()
+    storage.init_db(conn)
+    storage.import_session(conn, str(tmp_path), session_id, now=1000.0)
+    conn.execute(
+        "UPDATE derived_messages SET input_tokens = 5166 WHERE message_id = 'c1'"
+    )
+    conn.execute("PRAGMA user_version = 1")
+    conn.commit()
+
+    storage.init_db(conn)
+
+    rows = dict(
+        (row[0], row[1:])
+        for row in conn.execute(
+            "SELECT message_id, input_tokens, output_tokens, cache_read FROM derived_messages"
+        ).fetchall()
+    )
+    assert rows["c1"] == (283174, 638, 277230)
+    assert rows["o1"] == (190781, 9, 188312)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == storage.USAGE_RULE_VERSION
+    assert storage.check_parity(conn, str(tmp_path), session_id)["ok"] is True
+    conn.close()
+
+
 def test_usage_baseline_floor_and_mac_separation(store_db, tmp_path: Path):
     """High-water floor, provenance, cache_read clamped into input, Mac apart."""
     rollup = {

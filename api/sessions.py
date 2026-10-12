@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import json
 import os
@@ -23,6 +24,11 @@ try:
 except ImportError:  # pragma: no cover - supports `cd api` local imports
     from config import settings
 
+try:
+    from .usage_tokens import prompt_tokens_from_usage
+except ImportError:  # pragma: no cover - supports `cd api` local imports
+    from usage_tokens import prompt_tokens_from_usage
+
 
 SESSIONS_DIR = settings.sessions_dir
 ACTIVE_PIDS_DIR = settings.active_pids_dir
@@ -32,6 +38,7 @@ FOCUSED_SESSION_FILE = settings.focused_session_file
 TODOS_DIR = settings.todos_dir
 CONFIG_PATH = settings.config_path
 SESSION_CAP = 10
+JUDGE_SESSION_TITLE = "autojudge"
 # Hard ceiling for `?limit=`. SESSION_CAP stays the default page size.
 SESSION_MAX_LIMIT = 50
 MESSAGE_PAGE_DEFAULT = 25
@@ -480,6 +487,11 @@ def get_sessions(
             or generated_title
             or ""
         )
+        if title == JUDGE_SESSION_TITLE or data.get("title") == JUDGE_SESSION_TITLE:
+            # Goal judge passes are internal, like jcode's own autojudge sessions.
+            is_internal = True
+            if not include_internal:
+                continue
         short_name = data.get("short_name") or ""
         if not short_name:
             parts = session_id.split("_", 2)
@@ -617,7 +629,16 @@ def _contains_nested_swarm(value: Any) -> bool:
     return False
 
 
-def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int], dict[str, str]]:
+TRANSCRIPT_IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+
+
+def _transcript_image_url(session_id: str, message_index: int, block_index: int) -> str:
+    return f"/api/v2/sessions/{session_id}/images/{message_index}/{block_index}"
+
+
+def _normalize_transcript(
+    raw_messages: Any, session_id: str = ""
+) -> tuple[list[dict], dict[str, int], dict[str, str]]:
     normalized: list[dict] = []
     tools: dict[str, dict] = {}
     tool_inputs: dict[str, Any] = {}
@@ -632,15 +653,11 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
         usage = raw.get("token_usage")
         message_input_tokens = None
         if isinstance(usage, dict):
-            for key, field in (("input_tokens", "input"), ("output_tokens", "output")):
-                try:
-                    totals[field] += max(0, int(usage.get(key) or 0))
-                except (TypeError, ValueError, OverflowError):
-                    pass
+            message_input_tokens = prompt_tokens_from_usage(usage)
+            if message_input_tokens is not None:
+                totals["input"] += message_input_tokens
             try:
-                value = usage.get("input_tokens")
-                if value is not None and not isinstance(value, bool):
-                    message_input_tokens = max(0, int(value))
+                totals["output"] += max(0, int(usage.get("output_tokens") or 0))
             except (TypeError, ValueError, OverflowError):
                 pass
 
@@ -675,7 +692,9 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
         text: list[str] = []
         reasoning: list[str] = []
         tool_calls: list[dict] = []
-        for block in blocks:
+        message_images: list[dict] = []
+        last_result_call: dict | None = None
+        for block_index, block in enumerate(blocks):
             if isinstance(block, str):
                 if not re.match(r"^\s*\[Attached image associated with the preceding tool result:", block):
                     text.append(block)
@@ -687,6 +706,12 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
                 value = str(block.get("text") or "")
                 if not re.match(r"^\s*\[Attached image associated with the preceding tool result:", value):
                     text.append(value)
+            elif kind == "image":
+                media_type = str(block.get("media_type") or "").lower()
+                if session_id and media_type in TRANSCRIPT_IMAGE_TYPES and block.get("data"):
+                    image = {"url": _transcript_image_url(session_id, index, block_index), "media_type": media_type}
+                    # jcode stores a tool's image right after its tool_result in the same message.
+                    (last_result_call["images"] if last_result_call is not None else message_images).append(image)
             elif kind in {"reasoning", "reasoning_trace"}:
                 reasoning.append(_block_text(block.get("text") or block.get("content")))
             elif kind == "tool_use":
@@ -705,6 +730,7 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
                     "error": None,
                     "status": "running",
                     "spawned_session_id": None,
+                    "images": [],
                 }
                 tool_calls.append(call)
                 tools[tool_id] = call
@@ -714,6 +740,7 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
                 call = tools.get(tool_id)
                 result = block.get("content", "")
                 result_text = str(result)
+                last_result_call = call
                 if call is not None:
                     failed = bool(block.get("is_error"))
                     call["output"] = result_text
@@ -743,7 +770,7 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
         if role == "user":
             message_text = _strip_system_reminders(message_text)
             message_text = re.sub(r"^\[transcription\]\s*", "", message_text)
-        if role == "user" and not message_text.strip() and not tool_calls:
+        if role == "user" and not message_text.strip() and not tool_calls and not message_images:
             continue
 
         for field in ("reasoning", "reasoning_trace"):
@@ -758,6 +785,7 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
             "timestamp": _unix_seconds(raw.get("timestamp")),
             "reasoning": "\n".join(value for value in reasoning if value),
             "tool_calls": tool_calls,
+            "images": message_images,
         }
         if message_input_tokens is not None:
             message["input_tokens"] = message_input_tokens
@@ -767,6 +795,26 @@ def _normalize_transcript(raw_messages: Any) -> tuple[list[dict], dict[str, int]
             message["is_machine"] = True
         normalized.append(message)
     return normalized, totals, spawned
+
+
+def get_transcript_image(session_id: str, message_index: int, block_index: int) -> tuple[bytes, str] | None:
+    """Decode one image block from a session transcript, or None if it is not a servable image."""
+    if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id) or message_index < 0 or block_index < 0:
+        return None
+    messages = _load_session_file(session_id).get("messages") or []
+    if message_index >= len(messages) or not isinstance(messages[message_index], dict):
+        return None
+    blocks = _content_blocks(messages[message_index].get("content"))
+    if block_index >= len(blocks) or not isinstance(blocks[block_index], dict):
+        return None
+    block = blocks[block_index]
+    media_type = str(block.get("media_type") or "").lower()
+    if block.get("type") != "image" or media_type not in TRANSCRIPT_IMAGE_TYPES:
+        return None
+    try:
+        return base64.b64decode(str(block.get("data") or ""), validate=True), media_type
+    except (ValueError, binascii.Error):
+        return None
 
 
 def _load_normalized_session(
@@ -785,7 +833,7 @@ def _load_normalized_session(
 
     loaded = _load_session_file(session_id, sessions_dir)
     sig = _session_stat_key(session_id, sessions_dir)
-    messages, totals, spawned = _normalize_transcript(loaded.get("messages"))
+    messages, totals, spawned = _normalize_transcript(loaded.get("messages"), session_id)
     data = {key: value for key, value in loaded.items() if key != "messages"}
     last_active_at = derive_last_active(loaded)
     if last_active_at is not None:
@@ -1373,24 +1421,27 @@ def _internal_model(model: str) -> bool:
     return re.match(r"^(?:chat_\d+|tab_)", model) is not None
 
 
-_CLAUDE_MAJOR_RE = re.compile(r"^claude-[a-z]+-(\d+)(?:[-.]|$)")
+_CLAUDE_VERSION_RE = re.compile(r"^claude-[a-z]+-(\d+)(?:[-.](\d{1,2})(?!\d))?(?:[-.]|$)")
 _GPT_MAJOR_RE = re.compile(r"(?<![a-z0-9])gpt-([56])(?![0-9])")
 
 
 def _default_context_window(provider: str, model: str) -> int | None:
     """Family-based context window used when neither config nor MODEL_CONTEXT_WINDOWS sets one.
 
-    Matches on the lowercased model id. The provider is accepted for signature
-    parity but no current rule needs it, so it does not change the result.
+    Matches on the lowercased model id. The Claude 4.6+ rule applies only to the
+    native ``claude`` provider; Claude ids routed through other providers (e.g.
+    ``antigravity-cliproxy``) keep the family-major rule.
     """
-    del provider  # no current rule depends on provider
     name = str(model or "").lower()
     if name.endswith("[1m]"):
         return 1_000_000
-    claude = _CLAUDE_MAJOR_RE.match(name)
+    claude = _CLAUDE_VERSION_RE.match(name)
     if claude:
         major = int(claude.group(1))
-        if major >= 5:
+        minor = int(claude.group(2) or 0)
+        # 4.6+ is 1M only on the native claude provider; proxied ids keep 200K.
+        native = str(provider or "").lower() == "claude"
+        if major >= 5 or (native and major == 4 and minor >= 6):
             return 1_000_000
         if major == 4:
             return 200_000
@@ -2136,6 +2187,13 @@ def _perform_session_action_locked(session_id: str, action: dict) -> dict:
     }
     if kind not in types:
         return {"ok": False, "detail": f"Unsupported action: {kind}"}
+    if kind == "cancel":
+        # Stopping a turn must also stop the goal loop from sending the next step.
+        try:
+            from . import goals
+        except ImportError:  # pragma: no cover - supports `cd api` local imports
+            import goals
+        goals.pause_for_cancel(session_id)
     client = None
     try:
         client = _connect_and_subscribe(working_dir, session_id)
