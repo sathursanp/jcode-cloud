@@ -238,6 +238,25 @@ private func event(_ line: String) -> ConnectionOutput {
     #expect(state.tokenOutput == 50)
 }
 
+@Test func claudeTokensEventSetsEffectiveContext() {
+    var state = run([
+        event(#"{"type":"history","id":2,"session_id":"sess_1","messages":[],"total_tokens":[100,50]}"#)
+    ])
+    state = run(
+        [event(#"{"type":"tokens","input":5166,"output":340,"cache_read_input":277230,"cache_creation_input":778}"#)],
+        from: state)
+    #expect(state.contextTokens == 283174)
+    #expect(state.tokenInput == 100)
+    #expect(state.tokenOutput == 50)
+}
+
+@Test func inclusiveTokensEventKeepsInputAsContext() {
+    let state = run([
+        event(#"{"type":"tokens","input":190781,"output":10,"cache_read_input":188312,"cache_creation_input":0}"#)
+    ])
+    #expect(state.contextTokens == 190781)
+}
+
 @Test func historySetsTotalsAndContextFromLastAssistantInputTokens() {
     let history = """
         {"type":"history","id":3,"session_id":"sess_1","messages":[\

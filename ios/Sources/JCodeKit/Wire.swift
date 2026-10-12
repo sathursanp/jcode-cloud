@@ -115,6 +115,13 @@ public struct ToolCallRecord: Equatable, Sendable {
     }
 }
 
+/// Mirrors jcode's `effective_prompt_tokens`. Claude reports `input` as the uncached
+/// remainder, so the true context is input + cache read + cache creation. Other
+/// providers already include cached tokens in `input` (read <= input).
+public func effectivePromptTokens(input: UInt64, cacheRead: UInt64, cacheCreation: UInt64) -> UInt64 {
+    cacheCreation > 0 || cacheRead > input ? input + cacheRead + cacheCreation : input
+}
+
 /// A message in conversation history (response to `get_history`).
 public struct HistoryMessage: Equatable, Sendable {
     public var role: String
@@ -152,6 +159,7 @@ public enum ServerEvent: Equatable, Sendable {
     case toolInput(delta: String)
     case toolExec(id: String, name: String)
     case toolDone(id: String, name: String, output: String, error: String?)
+    /// `input` is already the effective prompt size (see `effectivePromptTokens`).
     case tokenUsage(input: UInt64, output: UInt64)
     case statusDetail(detail: String)
     case connectionPhase(phase: String)
@@ -263,7 +271,12 @@ public enum ServerEvent: Equatable, Sendable {
                 error: json.optionalString("error")
             )
         case "tokens":
-            return .tokenUsage(input: json.uint64("input"), output: json.uint64("output"))
+            return .tokenUsage(
+                input: effectivePromptTokens(
+                    input: json.uint64("input"),
+                    cacheRead: json.uint64("cache_read_input"),
+                    cacheCreation: json.uint64("cache_creation_input")),
+                output: json.uint64("output"))
         case "status_detail":
             return .statusDetail(detail: json.string("detail"))
         case "connection_phase":

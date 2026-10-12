@@ -157,6 +157,19 @@ private func encodedObject(_ request: Request) throws -> [String: Any] {
             == .toolDone(id: "t2", name: "bash", output: "", error: "boom"))
 }
 
+@Test func tokensEventAddsClaudeCacheFieldsToContext() throws {
+    // Claude: input is the uncached remainder; true context = input + read + creation.
+    #expect(
+        try ServerEvent.decode(
+            line: #"{"type":"tokens","input":5166,"output":340,"cache_read_input":277230,"cache_creation_input":778}"#)
+            == .tokenUsage(input: 283174, output: 340))
+    // Inclusive provider shape: read is a subset of input, so input is already the context.
+    #expect(
+        try ServerEvent.decode(
+            line: #"{"type":"tokens","input":190781,"output":10,"cache_read_input":188312,"cache_creation_input":0}"#)
+            == .tokenUsage(input: 190781, output: 10))
+}
+
 @Test func decodesErrorAndStatus() throws {
     #expect(
         try ServerEvent.decode(

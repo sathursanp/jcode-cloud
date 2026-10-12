@@ -19,6 +19,7 @@ import {
 } from "@/lib/api";
 import { connectGateway, type GatewayConnection, type GatewayEvent } from "@/lib/gateway";
 import { buildSubscribePayload } from "@/lib/gateway-subscribe";
+import { effectivePromptTokensFromEvent } from "@/lib/effective-prompt-tokens";
 import { randomId } from "@/lib/random-id";
 import { serverMatchesLocalUser } from "./message-match";
 import { isMachineUserMessage } from "./ChatTranscript";
@@ -382,7 +383,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
       return;
     }
     if (type === "tokens") {
-      const input = Number(event.input ?? event.input_tokens ?? 0);
+      const input = effectivePromptTokensFromEvent(event);
       const output = Number(event.output ?? event.output_tokens ?? 0);
       setState((current) => {
         if (!current.detail) return current;
