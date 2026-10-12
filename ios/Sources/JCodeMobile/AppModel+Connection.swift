@@ -38,6 +38,8 @@ extension AppModel {
         }
     }
 
+    /// User-initiated connect (open or select a session, pair, new session).
+    /// It takes the session over from another device ("last device wins").
     func connect(
         to credential: ServerCredential,
         sessionID: String? = nil,
@@ -47,13 +49,30 @@ extension AppModel {
         rememberSession(sessionID)
         inspectingWorker = nil
         workerTranscript = []
-        open(credential, sessionID: sessionID, workingDir: workingDir)
+        open(credential, sessionID: sessionID, workingDir: workingDir, takeover: true)
     }
 
+    /// Reconnect button, or the "Reconnect here" card. User-initiated, so it takes over.
     func retryConnection() {
         guard let activeServer else { return }
         let sessionID = parentSessionID ?? session.sessionID
-        open(activeServer, sessionID: sessionID, workingDir: workingDirectory(for: sessionID))
+        open(
+            activeServer, sessionID: sessionID, workingDir: workingDirectory(for: sessionID),
+            takeover: true)
+    }
+
+    /// Runs a send that was deferred behind a takeover, once the phase settles.
+    func resolveDeferredSend() {
+        switch session.phase {
+        case .connected:
+            guard sendAfterTakeover else { return }
+            sendAfterTakeover = false
+            sendDraft()
+        case .elsewhere, .failed, .disconnected:
+            sendAfterTakeover = false
+        case .connecting, .reconnecting:
+            break
+        }
     }
 
     func handleForeground() {
@@ -76,10 +95,13 @@ extension AppModel {
         send { .cancelSoftInterrupts(id: $0) }
     }
 
+    /// Opens the socket. Automatic callers leave `takeover` false, so a
+    /// superseded device gets `.elsewhere` instead of retrying against the owner.
     func open(
         _ credential: ServerCredential,
         sessionID: String?,
-        workingDir: String = "/home/ubuntu"
+        workingDir: String = "/home/ubuntu",
+        takeover: Bool = false
     ) {
         pumpTask?.cancel()
         pumpTask = nil
@@ -92,11 +114,13 @@ extension AppModel {
         let socket = Connection(configuration: .init(gateway: credential.gateway, authToken: credential.token))
         connection = socket
         pumpTask = Task { [weak self] in
-            let stream = await socket.start(resumeSessionID: sessionID, workingDir: workingDir)
+            let stream = await socket.start(
+                resumeSessionID: sessionID, workingDir: workingDir, takeover: takeover)
             for await output in stream {
                 guard let self else { return }
                 let wasProcessing = self.session.isProcessing
                 self.session = SessionReducer.reduce(self.session, output)
+                self.resolveDeferredSend()
                 // Turn ended: refresh cumulative token_totals from the server.
                 if wasProcessing, !self.session.isProcessing, let finishedID = self.session.sessionID {
                     Task { await self.refreshSessionMeta(sessionID: finishedID) }

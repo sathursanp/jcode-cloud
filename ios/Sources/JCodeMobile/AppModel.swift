@@ -24,6 +24,8 @@ final class AppModel {
     var connection: Connection?
     var pumpTask: Task<Void, Never>?
     var workerPollTask: Task<Void, Never>?
+    /// A send tapped while `.elsewhere`: it goes out once the takeover connects.
+    var sendAfterTakeover = false
 
     init(store: any CredentialStore = KeychainCredentialStore()) {
         self.store = store

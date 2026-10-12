@@ -490,6 +490,12 @@ export function ChatWorkspace() {
           {chat.error ? <div className="chat-error-banner" role="alert"><span>{chat.error}</span><button type="button" onClick={() => void chat.refresh()}>Retry</button></div> : null}
           {notice || chat.notice ? <div className="chat-notice" role="status"><span>{notice || chat.notice}</span>{/^https?:\/\//i.test(notice || chat.notice) ? <a href={notice || chat.notice} target="_blank" rel="noreferrer">Open thread ↗</a> : null}<button type="button" aria-label="Dismiss notice" onClick={() => { setNotice(""); chat.dismissNotice(); }}>×</button></div> : null}
 
+          {chat.connection === "elsewhere" ? <div className="chat-elsewhere-banner" role="status">
+            <span className="chat-elsewhere-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><rect x="2.5" y="4.5" width="13" height="9.5" rx="1.5" /><path d="M6 18.5h6" /><rect x="16.5" y="8.5" width="5" height="10" rx="1.2" /></svg></span>
+            <span className="chat-elsewhere-copy"><strong>Open on another device</strong><small>Live updates paused here. Sending a message reconnects.</small></span>
+            <button type="button" className="chat-elsewhere-reconnect" onClick={() => chat.reconnect()}>Reconnect</button>
+          </div> : null}
+
           <div className="chat-stream" ref={transcriptRef} onScroll={(event) => { const node = event.currentTarget; pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 80; }} aria-live="polite">
             <ChatTranscript sessionId={sessionId} sentAttachments={files.sentAttachments} draftAttachments={attachments} preparingAttachments={processingAttachments || isSending} onDeleteAttachment={(id) => void files.deleteSent(id)} messages={chat.messages} isProcessing={chat.isProcessing} elapsed={formatElapsed(elapsed)} completedSeconds={completedSeconds} hasOlder={chat.hasOlder} loadingOlder={chat.loadingOlder} onLoadOlder={() => void chat.loadOlder()} onOpenWorker={(id) => {
               const worker = chat.workers.find((item) => item.id === id);

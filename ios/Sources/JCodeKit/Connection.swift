@@ -10,6 +10,10 @@ public enum ConnectionPhase: Equatable, Sendable {
     case reconnecting(attempt: Int)
     /// Gave up or was told to stop; `reason` is user-displayable.
     case failed(reason: String)
+    /// Another device owns this session. The subscribe was refused (the socket
+    /// closed before its `done`). No reconnect is scheduled; the user decides
+    /// whether to take the session over.
+    case elsewhere
 }
 
 /// Everything the UI observes from a connection: lifecycle changes plus
@@ -91,6 +95,18 @@ public actor Connection {
     /// Set when the server asked this client to close; reconnecting would
     /// fight the server, so the loop ends with a failed phase instead.
     private var closeRequestedReason: String?
+    /// True until the first socket opens for a user-initiated connect. Such a
+    /// connect subscribes with takeover; automatic reconnects never do.
+    private var takeoverPending = false
+    /// Request ID of the subscribe sent on the current socket, if any.
+    private var pendingSubscribeID: UInt64?
+    /// Set once any inbound frame arrives after the current subscribe was sent.
+    /// The gateway's silent refusal sends nothing, so only a close with this
+    /// still false is treated as a rejection.
+    private var serverAnsweredSubscribe = false
+    /// Set by the keepalive right before it closes a dead socket. A close we
+    /// caused is a network failure, never a gateway refusal.
+    private var closedByKeepalive = false
 
     public init(
         configuration: Configuration,
@@ -104,15 +120,20 @@ public actor Connection {
 
     /// Starts the connection loop. The returned stream yields phase changes
     /// and decoded events until `stop()` is called or the stream is cancelled.
+    ///
+    /// `takeover` marks a user-initiated connect: its subscribe asks to supersede
+    /// another device's live session. Automatic reconnects never take over.
     public func start(
         resumeSessionID: String? = nil,
-        workingDir: String = "/home/ubuntu"
+        workingDir: String = "/home/ubuntu",
+        takeover: Bool = false
     ) -> AsyncStream<ConnectionOutput> {
         targetSessionID = resumeSessionID
         self.workingDir = workingDir.isEmpty ? "/home/ubuntu" : workingDir
         stopped = false
         expectServerReload = false
         closeRequestedReason = nil
+        takeoverPending = takeover
         let (stream, continuation) = AsyncStream.makeStream(of: ConnectionOutput.self)
         self.continuation = continuation
         runTask = Task { await runLoop() }
@@ -154,15 +175,22 @@ public actor Connection {
         while !Task.isCancelled && !stopped {
             emitPhase(attempt == 0 ? .connecting : .reconnecting(attempt: attempt))
             let transport = makeTransport()
+            pendingSubscribeID = nil
+            serverAnsweredSubscribe = false
+            closedByKeepalive = false
             do {
                 try await transport.connect(
                     url: configuration.gateway.webSocketURL,
                     authToken: configuration.authToken
                 )
                 self.transport = transport
+                // Only a user-initiated connect takes over. The flag clears once its
+                // subscribe is sent, so a failed send keeps the takeover on retry.
+                let takeover = takeoverPending
                 emitPhase(.connected)
                 attempt = 0
-                try await subscribeAndSync()
+                try await subscribeAndSync(takeover: takeover)
+                takeoverPending = false
                 try await receiveLoopWithKeepalive(transport: transport)
                 // Clean close: fall through to reconnect.
             } catch {
@@ -182,6 +210,13 @@ public actor Connection {
             self.transport = nil
             await transport.close()
             if Task.isCancelled || stopped { break }
+            // The subscribe went out but the socket closed before its `done`:
+            // the gateway refused it because another viewer owns the session.
+            // Stop here. Retrying would loop against the owner.
+            if pendingSubscribeID != nil, !serverAnsweredSubscribe, !closedByKeepalive {
+                emitPhase(.elsewhere)
+                return
+            }
             if let reason = closeRequestedReason {
                 emitPhase(.failed(reason: reason))
                 return
@@ -204,10 +239,19 @@ public actor Connection {
         }
     }
 
-    private func subscribeAndSync() async throws {
+    private func subscribeAndSync(takeover: Bool) async throws {
         let sessionID = targetSessionID
         let workingDir = self.workingDir
-        try await send { .subscribe(id: $0, workingDir: workingDir, targetSessionID: sessionID) }
+        let subscribeID = try await send {
+            .subscribe(
+                id: $0,
+                workingDir: workingDir,
+                targetSessionID: sessionID,
+                allowSessionTakeover: takeover,
+                clientHasLocalHistory: takeover
+            )
+        }
+        pendingSubscribeID = subscribeID
         try await send { .getHistory(id: $0) }
     }
 
@@ -238,6 +282,7 @@ public actor Connection {
             }
             guard !Task.isCancelled else { return }
             if failure != nil {
+                closedByKeepalive = true
                 await transport.close()
                 return
             }
@@ -247,6 +292,8 @@ public actor Connection {
     private func receiveLoop(transport: any WebSocketTransport) async throws {
         while !Task.isCancelled && !stopped {
             guard let text = try await transport.receiveText() else { return }
+            // Any inbound frame after the subscribe proves the gateway accepted it.
+            if pendingSubscribeID != nil { serverAnsweredSubscribe = true }
             // A frame may contain multiple newline-delimited events.
             for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
                 if let event = try? ServerEvent.decode(line: String(line)) {
@@ -280,6 +327,7 @@ public actor Connection {
         case .connected: "phase=connected"
         case .reconnecting(let attempt): "phase=reconnecting attempt=\(attempt)"
         case .failed: "phase=failed"
+        case .elsewhere: "phase=elsewhere"
         }
     }
 

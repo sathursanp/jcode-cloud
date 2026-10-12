@@ -11,6 +11,7 @@ public enum Request: Equatable, Sendable {
         workingDir: String = "/home/ubuntu",
         targetSessionID: String? = nil,
         allowSessionTakeover: Bool = false,
+        clientHasLocalHistory: Bool = false,
         crashOnDisconnect: Bool = false
     )
     case message(id: UInt64, content: String)
@@ -28,7 +29,7 @@ public enum Request: Equatable, Sendable {
 
     public var id: UInt64 {
         switch self {
-        case let .subscribe(id, _, _, _, _), let .message(id, _), let .cancel(id),
+        case let .subscribe(id, _, _, _, _, _), let .message(id, _), let .cancel(id),
             let .softInterrupt(id, _, _), let .cancelSoftInterrupts(id),
             let .ping(id), let .getHistory(id), let .resumeSession(id, _),
             let .setModel(id, _), let .setReasoningEffort(id, _), let .compact(id),
@@ -41,11 +42,17 @@ public enum Request: Equatable, Sendable {
     public func encodedLine() throws -> String {
         var object: [String: Any] = ["id": id]
         switch self {
-        case let .subscribe(_, workingDir, targetSessionID, allowSessionTakeover, crashOnDisconnect):
+        case let .subscribe(
+            _, workingDir, targetSessionID, allowSessionTakeover, clientHasLocalHistory,
+            crashOnDisconnect):
             object["type"] = "subscribe"
             object["working_dir"] = workingDir.isEmpty ? "/home/ubuntu" : workingDir
             object["allow_session_takeover"] = allowSessionTakeover
             object["crash_on_disconnect"] = crashOnDisconnect
+            // Only sent when true, so takeover-free subscribes stay byte-identical.
+            if clientHasLocalHistory {
+                object["client_has_local_history"] = true
+            }
             if let targetSessionID, !targetSessionID.isEmpty {
                 object["target_session_id"] = targetSessionID
             }

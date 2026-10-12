@@ -46,13 +46,15 @@ struct ConnectionBanner: View {
     }
 
     private var isDown: Bool {
-        if case .connected = phase { return false }
-        return true
+        switch phase {
+        case .connected, .elsewhere: false
+        case .connecting, .disconnected, .reconnecting, .failed: true
+        }
     }
 
     private var showsBanner: Bool {
         switch phase {
-        case .connected: false
+        case .connected, .elsewhere: false
         case .failed: true
         case .connecting, .disconnected, .reconnecting: debounceElapsed
         }

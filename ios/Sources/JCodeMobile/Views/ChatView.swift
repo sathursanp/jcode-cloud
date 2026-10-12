@@ -67,6 +67,10 @@ struct ChatView: View {
                 ConnectionBanner(phase: model.session.phase) { model.retryConnection() }
                     .padding(.bottom, 8)
             }
+            if model.inspectingWorker == nil, model.session.phase == .elsewhere {
+                ElsewhereCard { model.retryConnection() }
+                    .padding(.bottom, 8)
+            }
             if let banner = model.session.errorBanner {
                 ErrorBanner(message: banner) { model.dismissError() }.padding(.bottom, 8)
             }
@@ -147,7 +151,7 @@ struct ChatView: View {
     private var showConnectionBanner: Bool {
         switch model.session.phase {
         case .reconnecting, .disconnected, .failed: true
-        case .connected, .connecting: false
+        case .connected, .connecting, .elsewhere: false
         }
     }
 

@@ -4,6 +4,13 @@ import JCodeKit
 @MainActor
 extension AppModel {
     func sendDraft() {
+        if session.phase == .elsewhere {
+            // Takeover first, then the same draft goes out on connect.
+            guard activeServer != nil else { return }
+            sendAfterTakeover = true
+            retryConnection()
+            return
+        }
         if !draftAttachments.isEmpty {
             sendDraftWithAttachments()
             return

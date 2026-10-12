@@ -288,3 +288,105 @@ private func makeConnection(transport: FakeTransport) -> Connection {
 
     await connection.stop()
 }
+
+/// Waits until the fake has received at least `count` outgoing frames.
+private func waitForSent(_ transport: FakeTransport, count: Int) async throws {
+    for _ in 0..<200 {
+        if await transport.sentLines.count >= count { return }
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    Issue.record("timed out waiting for \(count) sent frames")
+}
+
+private func subscribeObject(_ line: String) throws -> [String: Any]? {
+    try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+}
+
+@Test func userConnectSubscribesWithTakeoverAndLocalHistory() async throws {
+    let transport = FakeTransport()
+    let connection = makeConnection(transport: transport)
+    let stream = await connection.start(takeover: true)
+
+    var iterator = stream.makeAsyncIterator()
+    #expect(await iterator.next() == .phase(.connecting))
+    #expect(await iterator.next() == .phase(.connected))
+    try await waitForSent(transport, count: 1)
+
+    let lines = await transport.sentLines
+    let subscribe = try subscribeObject(lines[0])
+    #expect(subscribe?["type"] as? String == "subscribe")
+    #expect(subscribe?["allow_session_takeover"] as? Bool == true)
+    #expect(subscribe?["client_has_local_history"] as? Bool == true)
+    #expect(subscribe?["client_instance_id"] == nil)
+
+    await connection.stop()
+}
+
+@Test func subscribeRefusedByOwnerGoesElsewhereWithoutReconnect() async throws {
+    let transport = FakeTransport()
+    let connection = makeConnection(transport: transport)
+    // Automatic connect: no takeover requested.
+    let stream = await connection.start()
+
+    var iterator = stream.makeAsyncIterator()
+    #expect(await iterator.next() == .phase(.connecting))
+    #expect(await iterator.next() == .phase(.connected))
+    try await waitForSent(transport, count: 1)
+
+    // The gateway closes the socket after the subscribe, with no `done`.
+    await transport.close()
+
+    #expect(await iterator.next() == .phase(.elsewhere))
+    // A scheduled reconnect would land within the 10 ms backoff.
+    try await Task.sleep(nanoseconds: 200_000_000)
+    #expect(await transport.connectCount == 1)
+
+    await connection.stop()
+}
+
+@Test func inboundMessageAfterSubscribeThenDropReconnects() async throws {
+    let transport = FakeTransport()
+    let connection = makeConnection(transport: transport)
+    let stream = await connection.start()
+
+    var iterator = stream.makeAsyncIterator()
+    #expect(await iterator.next() == .phase(.connecting))
+    #expect(await iterator.next() == .phase(.connected))
+    try await waitForSent(transport, count: 1)
+
+    // A non-done server message proves the gateway accepted the subscribe.
+    await transport.push(#"{"type":"session","session_id":"sess_7"}"#)
+    #expect(await iterator.next() == .event(.sessionID(sessionID: "sess_7")))
+    await transport.close()
+
+    #expect(await iterator.next() == .phase(.reconnecting(attempt: 1)))
+
+    await connection.stop()
+}
+
+@Test func acknowledgedSubscribeStillReconnectsAfterDrop() async throws {
+    let transport = FakeTransport()
+    let connection = makeConnection(transport: transport)
+    let stream = await connection.start(takeover: true)
+
+    var iterator = stream.makeAsyncIterator()
+    #expect(await iterator.next() == .phase(.connecting))
+    #expect(await iterator.next() == .phase(.connected))
+    try await waitForSent(transport, count: 1)
+
+    // The owner accepted the takeover, then the socket drops later.
+    await transport.push(#"{"type":"done","id":1}"#)
+    #expect(await iterator.next() == .event(.done(id: 1)))
+    await transport.close()
+
+    #expect(await iterator.next() == .phase(.reconnecting(attempt: 1)))
+    try await waitForSent(transport, count: 3)
+
+    // The automatic reconnect must not take over.
+    let lines = await transport.sentLines
+    let resubscribe = try subscribeObject(lines[2])
+    #expect(resubscribe?["allow_session_takeover"] as? Bool == false)
+    #expect(resubscribe?["client_has_local_history"] == nil)
+
+    await connection.stop()
+}

@@ -2289,3 +2289,187 @@ def test_model_context_windows_beats_default(monkeypatch):
 
     assert option["context_window"] == 500_000
     assert option["context_window_source"] == "configured"
+
+
+class _AttachGateway:
+    """Fake gateway for attach tests. Items in `events` that are exceptions are raised by recv_json."""
+
+    def __init__(self, events):
+        from types import SimpleNamespace
+
+        self.sock = SimpleNamespace(settimeout=lambda value: None)
+        self.sent = []
+        self.closed = False
+        self.events = iter(events)
+
+    def send_json(self, value):
+        self.sent.append(value)
+
+    def recv_json(self):
+        event = next(self.events)
+        if isinstance(event, BaseException):
+            raise event
+        return event
+
+    def close(self):
+        self.closed = True
+
+
+def test_message_retries_attach_with_takeover_when_gateway_rejects(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_takeover_1700000000000_ab"
+    write_session(session_dir, session_id, working_dir="/tmp/project")
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "_scan_session_processes", lambda values, **kwargs: values[0].update(alive=False))
+
+    rejected = _AttachGateway([sessions.GatewayError("gateway socket closed")])
+    accepted = _AttachGateway(
+        [
+            {"type": "session", "session_id": session_id},
+            {"type": "done", "id": 1},
+            {"type": "history", "id": 1, "activity": {"is_processing": False}},
+            {"type": "done", "id": 2},
+        ]
+    )
+    gateways = [rejected, accepted]
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: gateways.pop(0))
+
+    result = sessions.perform_session_action(session_id, {"action": "message", "content": "hello"})
+
+    assert result == {"ok": True, "delivery": "gateway_background", "detail": "message"}
+    assert rejected.closed is True
+    assert rejected.sent[0]["allow_session_takeover"] is False
+    assert accepted.sent[0]["allow_session_takeover"] is True
+    assert accepted.sent[0]["client_has_local_history"] is True
+    assert accepted.sent[0]["target_session_id"] == session_id
+    assert accepted.sent[-1] == {"type": "message", "id": 2, "content": "hello"}
+    assert accepted.closed is True
+
+
+def test_message_reports_friendly_detail_when_takeover_also_rejected(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_busy_takeover_1700000000000_ab"
+    write_session(session_dir, session_id)
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "_scan_session_processes", lambda values, **kwargs: values[0].update(alive=False))
+
+    created = [
+        _AttachGateway([sessions.GatewayError("gateway socket closed")]),
+        _AttachGateway([sessions.GatewayError("gateway socket closed")]),
+    ]
+    connects = []
+
+    def connect(timeout=8):
+        connects.append(timeout)
+        return created[len(connects) - 1]
+
+    monkeypatch.setattr(sessions, "_gateway_connect", connect)
+
+    result = sessions.perform_session_action(session_id, {"action": "message", "content": "hello"})
+
+    assert result == {
+        "ok": False,
+        "detail": "This session is open on another device. Close it there or reconnect here.",
+    }
+    assert len(connects) == 2
+    assert all(gateway.closed for gateway in created)
+
+
+def test_subscribe_payload_is_unchanged_by_default_and_takeover_adds_flags():
+    default = _AttachGateway(
+        [{"type": "session", "session_id": "session_x"}, {"type": "done", "id": 1}]
+    )
+    sessions._gateway_subscribe(default, working_dir="/tmp/project", target_session_id="session_x")
+
+    assert default.sent[0] == {
+        "type": "subscribe",
+        "id": 1,
+        "working_dir": "/tmp/project",
+        "allow_session_takeover": False,
+        "crash_on_disconnect": False,
+        "target_session_id": "session_x",
+    }
+
+    takeover = _AttachGateway(
+        [{"type": "session", "session_id": "session_x"}, {"type": "done", "id": 1}]
+    )
+    sessions._gateway_subscribe(
+        takeover, working_dir="/tmp/project", target_session_id="session_x", takeover=True
+    )
+
+    request = takeover.sent[0]
+    assert request["allow_session_takeover"] is True
+    assert request["client_has_local_history"] is True
+    assert "client_instance_id" not in request
+
+
+def test_subscribe_raises_attach_rejected_when_socket_closes_before_done():
+    gateway = _AttachGateway([sessions.GatewayError("gateway socket closed")])
+
+    with pytest.raises(sessions.GatewayAttachRejected, match="session attach rejected"):
+        sessions._gateway_subscribe(gateway, target_session_id="session_x")
+
+
+_BUSY_MESSAGE = (
+    "Cannot handle rename_session while the session is busy. Try again after the current turn finishes."
+)
+
+
+def test_action_retries_busy_error_with_new_request_id(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(sessions.time, "sleep", lambda seconds: sleeps.append(seconds))
+    gateway = _AttachGateway(
+        [
+            {"type": "error", "id": 2, "message": _BUSY_MESSAGE, "retry_after_secs": 1},
+            {"type": "done", "id": 3},
+        ]
+    )
+
+    result = sessions._gateway_action_request(gateway, {"type": "rename_session", "id": 2, "title": "x"}, timeout=0.5)
+
+    assert result == {"type": "done", "id": 3}
+    assert [request["id"] for request in gateway.sent] == [2, 3]
+    assert gateway.sent[1] == {"type": "rename_session", "id": 3, "title": "x"}
+    assert sleeps == [1.0]
+
+
+def test_action_reports_busy_message_after_three_busy_attempts(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_busy_three_1700000000000_ab"
+    write_session(session_dir, session_id)
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    monkeypatch.setattr(sessions, "_scan_session_processes", lambda values, **kwargs: values[0].update(alive=False))
+    monkeypatch.setattr(sessions.time, "sleep", lambda seconds: None)
+    busy = {"type": "error", "id": 2, "message": _BUSY_MESSAGE, "retry_after_secs": 1}
+    busy_retry = [{"type": "error", "id": i, "message": _BUSY_MESSAGE, "retry_after_secs": 1} for i in (3, 4)]
+    gateway = _AttachGateway(
+        [
+            {"type": "session", "session_id": session_id},
+            {"type": "done", "id": 1},
+            busy,
+            *busy_retry,
+        ]
+    )
+    monkeypatch.setattr(sessions, "_connect_and_subscribe", lambda *args, **kwargs: gateway)
+
+    result = sessions.perform_session_action(session_id, {"action": "rename", "content": "New title"})
+
+    assert result == {"ok": False, "detail": _BUSY_MESSAGE}
+    assert [request["id"] for request in gateway.sent if request.get("type") == "rename_session"] == [2, 3, 4]
+    assert gateway.closed is True
+
+
+def test_action_does_not_retry_error_without_retry_after(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(sessions.time, "sleep", lambda seconds: sleeps.append(seconds))
+    gateway = _AttachGateway([{"type": "error", "id": 2, "message": _BUSY_MESSAGE}])
+
+    with pytest.raises(sessions.GatewayError, match="while the session is busy") as excinfo:
+        sessions._gateway_action_request(gateway, {"type": "rename_session", "id": 2, "title": "x"}, timeout=0.5)
+
+    assert not isinstance(excinfo.value, sessions.GatewayBusy)
+    assert [request["id"] for request in gateway.sent] == [2]
+    assert sleeps == []
