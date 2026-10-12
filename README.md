@@ -1,135 +1,210 @@
-# jcode UI v2
+# jcode Cloud
 
-An integrated Next.js control plane for [jcode](https://github.com/1jehuang/jcode): Dashboard, Brain, and Graphs.
+A self-hosted control plane for [jcode](https://github.com/1jehuang/jcode). It runs next to a jcode server and gives you a web app and an iOS app for:
+
+- **Dashboard:** provider quota rings, token usage per provider (Token flow), and recent sessions.
+- **Chat:** live jcode sessions over the gateway WebSocket, with images, file attachments and goals (`/goal`).
+- **Brain:** a git-backed Markdown workspace with an editor, search, backlinks and trash.
+- **Graphs:** Graphify code graphs, with on-demand and nightly rebuilds.
 
 ## Architecture
 
 ```text
-browser -> Next.js :8080
-           /api/v2/* -> FastAPI 127.0.0.1:8081
-browser -----------------> jcode gateway ws://<ui-host>:7643/ws
+browser / iOS app ──► Next.js (web/)     :8080
+                        └─ /api/v2/*  ──► FastAPI (api/)  127.0.0.1:8081
+browser / iOS app ──────────────────────► jcode gateway   ws://<host>:7643/ws
 ```
 
-Next.js serves the UI and proxies `/api/v2/*` to FastAPI. FastAPI is local-only. The gateway WebSocket is reached directly by the browser on port `7643`.
+- **Next.js** serves the UI and rewrites `/api/v2/*` to FastAPI. The destination is `API_ORIGIN`, and it is fixed **at build time**.
+- **FastAPI** listens on loopback only. It reads jcode's files (sessions, usage, runtime) and the Brain and graph directories, and it never stores provider credentials.
+- **The jcode gateway** is reached directly by clients for live streaming. `POST /api/v2/gateway-token` hands clients the gateway token and target session.
 
-## Prerequisites
+Run it on a private network such as a tailnet, or behind your own auth. Nothing here adds a login of its own.
 
-- Node.js 22 on arm64
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `api/` | FastAPI service: sessions, usage, tokens, Brain, graphs, goals, attachments. Tests are in `api/tests/`. |
+| `web/` | Next.js app (`src/app`: dashboard, `chat`, `brain`, `graphs`). Tests are in `web/tests/`. |
+| `ios/` | SwiftUI app (`JCodeMobile`) and the `JCodeKit` package. See [`ios/README.md`](ios/README.md). |
+| `scripts/` | Deploy, screenshot, graph refresh and goal hook scripts, plus the systemd timer units. |
+| `graphify-out/` | Generated Graphify output for this repo. |
+
+## Features
+
+### Dashboard
+- **Usage rings** per provider, from `jcode usage --json`. They cover Claude, ChatGPT, Antigravity (Gemini), Z.AI and DeepSeek. Antigravity quota is read from the cliproxy auth directory.
+- **Token flow:** daily input/output tokens, with a 7-day chart per provider. Sessions are labelled by their model first, then their provider key. For example, a `gemini-*` model counts as Antigravity even when it runs through another provider key. Totals are kept in a rollup file, so history survives session pruning.
+- **Recent sessions** with search, and a button to start a new session.
+
+### Chat
+- Live sessions over the gateway: streaming text, tool calls, interrupts, and model and effort selection.
+- Transcript images (tool screenshots, sent photos) are served by the API. File attachments can be uploaded and downloaded per session.
+- **Goals:** set a goal on a session, then pause, resume or clear it. After each turn a judge model decides whether the goal is met. This needs the `turn_end` hook (`scripts/goal-turn-end.sh`).
+
+### Brain
+- Markdown pages under `JCODE_BRAIN_DIR`, organised in a folder tree. You can create, edit, move pages to trash and restore them.
+- Full-text search, backlinks and a link graph.
+- Saves check the page revision, so a stale save returns **409** instead of overwriting.
+
+### Graphs
+- Serves Graphify JSON from `JCODE_GRAPHS_DIR`. Rebuilds run as background jobs whose status you can poll.
+- A nightly AST-only refresh (no AI) is available as a systemd timer.
+
+## API reference
+
+All routes are under `/api/v2`.
+
+| Area | Routes |
+|---|---|
+| Health and models | `GET /health`, `GET /models` |
+| Usage | `GET /usage`, `GET /tokens` (add `?refresh=1` to recompute) |
+| Gateway | `POST /gateway-token` |
+| Sessions | `GET /sessions`, `POST /sessions`, `GET /sessions/{id}`, `GET /sessions/{id}/meta`, `GET /sessions/{id}/messages` (`limit`, `before`, `after`), `POST /sessions/{id}/messages`, `GET /sessions/{id}/images/{message}/{block}` |
+| Attachments | `POST /sessions/{id}/attachments`, `GET /sessions/{id}/attachments`, `GET …/attachments/{aid}/download`, `GET …/attachments/{aid}/inline` |
+| Goals | `GET/PUT/DELETE /sessions/{id}/goal`, `POST /sessions/{id}/goal/pause`, `POST /sessions/{id}/goal/resume`, `POST /internal/turn-end` |
+| Brain | `GET /brain/tree`, `GET /brain/pages`, `GET/PUT/POST/DELETE /brain/pages/{path}`, `POST/DELETE /brain/folders/{path}`, `GET /brain/trash`, `POST /brain/trash/{id}/restore`, `DELETE /brain/trash/{id}`, `GET /brain/search`, `GET /brain/backlinks/{path}`, `GET /brain/graph` |
+| Graphs | `GET /graphs`, `GET /graphs/{name}`, `POST /graphs/{name}/rebuild`, `GET /graphs/{name}/job` |
+
+## Requirements
+
+- Node.js 22 and npm
 - Python 3.12 with `venv`
-- A working jcode installation and its gateway on the same host
-- `git`, `npm`, and access to the jcode runtime files under `~/.jcode`
+- jcode installed, with its server and gateway running as the **same user** as the API
+- Optional: Graphify (graphs), a Mac with Xcode (iOS app)
 
 ## Install
 
 ```bash
-cd /home/ubuntu/jcode-ui-v2
+git clone <your-fork-url> jcode-cloud
+cd jcode-cloud
 
 python3.12 -m venv api/.venv
-. api/.venv/bin/activate
-python -m pip install -r api/requirements.txt
+api/.venv/bin/pip install -r api/requirements.txt
 
-cd web
-npm ci
+cd web && npm ci
 ```
 
-The Python dependencies are pinned in `api/requirements.txt`. Do not install them with system `pip`.
+Use the venv only; don't install the Python dependencies with system `pip`.
 
 ## Configuration
 
-The API reads these variables from `api/config.py`. Defaults assume the `ubuntu` account; override paths when running as another user.
+The API reads its settings from environment variables (`api/config.py`). The defaults assume the user `ubuntu` with jcode in `~/.jcode`. On any other host, set the paths for your user.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `JCODE_BIN` | `/home/ubuntu/.local/bin/jcode` | jcode executable used for usage data |
-| `JCODE_USER_HOME` | empty | Optional jcode home override |
-| `JCODE_RUNTIME_DIR` | `/home/ubuntu/.jcode/run` | Shared jcode runtime/socket directory |
-| `JCODE_UI_TOKEN_FILE` | `/home/ubuntu/.jcode/ui-token` | Gateway token file |
-| `JCODE_ZAI_ENV` | `/home/ubuntu/.config/jcode/zai.env` | Optional protected file containing `ZHIPU_API_KEY` |
-| `JCODE_SESSIONS_DIR` | `/home/ubuntu/.jcode/sessions` | Session JSON files |
-| `JCODE_ACTIVE_PIDS` | `/home/ubuntu/.jcode/active_pids` | Active-session PID markers |
-| `JCODE_INTERNAL_PIDS` | `/home/ubuntu/.jcode/internal_pids` | Internal-session PID markers |
-| `JCODE_FOCUSED_SESSION` | `/home/ubuntu/.jcode/last_focused_client_session` | Last focused client session marker |
-| `JCODE_SESSIONS_DB` | `/home/ubuntu/.jcode/session-metadata-v1.sqlite3` | Session metadata fallback |
-| `JCODE_ROLLUP_PATH` | `/home/ubuntu/.jcode/usage-rollup.json` | Usage rollup data |
-| `JCODE_MAC_USAGE_PATH` | `/home/ubuntu/.jcode/usage-mac.json` | Optional usage snapshot fallback |
-| `JCODE_PROVIDER_ACTIVITY_PATH` | `/home/ubuntu/.jcode/provider_activity.json` | Provider activity data |
-| `JCODE_GRAPHS_DIR` | `/home/ubuntu/.jcode/graphs` | Graphify JSON files |
+| `JCODE_BIN` | `/home/ubuntu/.local/bin/jcode` | jcode executable, used for usage data |
+| `JCODE_USER_HOME` | empty | Optional home override for jcode |
+| `JCODE_RUNTIME_DIR` | `~/.jcode/run` | Runtime/socket directory shared with jcode |
+| `JCODE_CONFIG_PATH` | `~/.jcode/config.toml` | jcode config (models list) |
+| `JCODE_UI_TOKEN_FILE` | `~/.jcode/ui-token` | Gateway token file |
+| `JCODE_GATEWAY_WS` | empty | Gateway URL; when empty, it is derived as port `7643` on the request host |
+| `JCODE_SESSIONS_DIR` | `~/.jcode/sessions` | Session JSON files |
+| `JCODE_SESSIONS_DB` | `~/.jcode/session-metadata-v1.sqlite3` | Session metadata fallback |
+| `JCODE_ACTIVE_PIDS` / `JCODE_INTERNAL_PIDS` | `~/.jcode/active_pids`, `~/.jcode/internal_pids` | Session PID markers |
+| `JCODE_FOCUSED_SESSION` | `~/.jcode/last_focused_client_session` | Last focused session |
+| `JCODE_TODOS_DIR` | `~/.jcode/todos` | Session todo lists |
+| `JCODE_ATTACHMENTS_DIR` | `~/.jcode/attachments` | Uploaded attachments |
+| `JCODE_ROLLUP_PATH` | `~/.jcode/usage-rollup.json` | Token usage rollup |
+| `JCODE_MAC_USAGE_PATH` | `~/.jcode/usage-mac.json` | Optional usage snapshot from another machine |
+| `JCODE_PROVIDER_ACTIVITY_PATH` | `~/.jcode/provider_activity.json` | Provider last-used data |
+| `JCODE_ANTIGRAVITY_AUTH_DIR` | `~/.local/share/cliproxyapi-antigravity/auth` | Antigravity quota credentials |
+| `JCODE_ZAI_ENV` | `~/.config/jcode/zai.env` | File containing `ZHIPU_API_KEY` (or set `ZHIPU_API_KEY` directly) |
+| `JCODE_GRAPHS_DIR` | `~/.jcode/graphs` | Graphify JSON |
+| `JCODE_GRAPH_NODES` | `1200` | Node limit when serving a graph |
 | `JCODE_BRAIN_DIR` | `/home/ubuntu/brain` | Brain Markdown workspace |
+| `JCODE_GOALS_DIR` | `~/.jcode/goals` | Goal state |
+| `JCODE_GOAL_JUDGE_MODEL` / `JCODE_GOAL_JUDGE_EFFORT` | `claude:claude-opus-5-5`, `high` | Model that judges goals |
+| `JCODE_HANDOFF_URL` | `http://127.0.0.1:8090` | Optional handoff bridge for new sessions |
 | `USAGE_TTL_SECS` | `20` | Usage cache lifetime |
-| `JCODE_USAGE_TZ` | `America/Toronto` | Usage display timezone |
-| `JCODE_GRAPH_NODES` | `1200` | Graph node limit |
-| `JCODE_GATEWAY_WS` | empty | Optional gateway WebSocket URL; otherwise the API derives port `7643` |
+| `JCODE_USAGE_TZ` | `America/Toronto` | Timezone that defines a usage "day" |
+| `JCODE_API_VERSION` | `2.0` | Version reported by `/health` |
 
-Other runtime variables:
+In this table `~` stands for `/home/ubuntu`, which is what the code defaults to; it doesn't expand to the current user.
 
-- `ZHIPU_API_KEY`: optional Z.AI key. If absent, the API reads `JCODE_ZAI_ENV`.
-- `JCODE_API_VERSION`: API version reported by `/api/v2/health`; defaults to `2.0`.
-- `API_ORIGIN`: Next.js API destination; defaults to `http://127.0.0.1:8081`.
-- `MOCKS=1`: enables the frontend mock data path for UI-only development.
+Web:
 
-Keep keys and token files outside the repository. Do not put their contents in environment examples, logs, or commits.
+- `API_ORIGIN`: where Next.js proxies `/api/v2`. Default `http://127.0.0.1:8081`. Set it **before** `npm run build`.
+- `MOCKS=1`: use mock data for UI-only work.
+
+Keep keys and token files out of the repo, logs and commits.
 
 ## Development
 
-Run the API and UI in separate shells:
-
 ```bash
-# Shell 1
-cd /home/ubuntu/jcode-ui-v2/api
-. .venv/bin/activate
-uvicorn main:app --host 127.0.0.1 --port 8081 --reload
+# API
+cd api && .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8081 --reload
+
+# Web (second shell)
+cd web && npm run dev -- -p 8080
 ```
 
-```bash
-# Shell 2
-cd /home/ubuntu/jcode-ui-v2/web
-npm run dev -- -p 8080
+Open `http://localhost:8080`. For UI-only work without jcode, run `MOCKS=1 npm run dev -- -p 8080`.
+
+## Deploy
+
+Run the API and web as two systemd services. Example units:
+
+```ini
+# api service
+WorkingDirectory=<repo>/api
+Environment=JCODE_RUNTIME_DIR=<home>/.jcode/run
+ExecStart=<repo>/api/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8081
+
+# web service
+WorkingDirectory=<repo>/web
+Environment=PORT=8080
+Environment=NODE_OPTIONS=--max-old-space-size=1024
+ExecStart=/usr/bin/env npx next start -p 8080
 ```
 
-Open `http://localhost:8080`. The proxy uses FastAPI at `127.0.0.1:8081` by default. For UI-only work, use `MOCKS=1 npm run dev -- -p 8080`.
+`scripts/deploy-ui.sh` builds on the host and restarts both services. It:
 
-## Production
+1. takes an exclusive build lock;
+2. refuses to run with uncommitted changes in `api/` or `web/`;
+3. runs the API tests and web lint;
+4. checks for at least 1.5 GB of free memory, then runs `npm run build` (memory-capped when a systemd user scope is available);
+5. restarts both units and polls `/api/v2/health` on each.
 
-Build and run the two processes separately:
+Flags: `--check-only` runs only the tests and lint, `--no-restart` builds without restarting, and `--allow-dirty` skips the clean-tree check. The script's `ROOT` path and unit names are hardcoded at the top and in the restart line, so edit them for your host.
 
-```bash
-cd /home/ubuntu/jcode-ui-v2/api
-.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8081
-```
-
-```bash
-cd /home/ubuntu/jcode-ui-v2/web
-npm ci
-npm run build
-npm run start -- -p 8080
-```
-
-Set `API_ORIGIN` before building if FastAPI is not at its default address. Do not use `--reload` in production.
-
-The deployed host uses these systemd services:
-
-- `jcode-api`: runs the venv's `uvicorn main:app` on `127.0.0.1:8081`.
-- `jcode-ui-v2`: runs `next start -p 8080` from `web/`.
+Health checks:
 
 ```bash
-sudo systemctl enable --now jcode-api jcode-ui-v2
-sudo systemctl restart jcode-api jcode-ui-v2
-systemctl status jcode-api jcode-ui-v2
+curl -fsS http://127.0.0.1:8081/api/v2/health   # API
+curl -fsS http://127.0.0.1:8080/api/v2/health   # through the Next.js proxy
 ```
 
-Check both the API and the Next.js proxy without printing credentials:
+### Optional pieces
+- **Nightly graph refresh:** copy `scripts/systemd/jcode-graph-refresh.{service,timer}` to `/etc/systemd/system/`, adjust the paths, then run `systemctl enable --now jcode-graph-refresh.timer`. It runs daily at 03:00 Toronto time.
+- **Goals:** register `scripts/goal-turn-end.sh` as a jcode `turn_end` hook. It posts to `/api/v2/internal/turn-end` and is ignored for sessions without a goal.
+
+## iOS app
+
+`ios/` has the SwiftUI app and the `JCodeKit` package (gateway protocol, transcript reducer, usage models). On a Mac with Xcode:
 
 ```bash
-curl -fsS http://127.0.0.1:8081/api/v2/health
-curl -fsS http://127.0.0.1:8080/api/v2/health
+./scripts/install-ios-mac.sh              # install on a connected iPhone
+./scripts/install-ios-mac.sh --simulator  # build and launch on the booted simulator
 ```
 
-## jcode integration
+To connect, either pair with `jcode pair` (code or QR) or open `jcode-cloud://connect?host=<your-host>`. See [`ios/README.md`](ios/README.md) for signing, tests and the production checklist.
 
-- **Usage:** `GET /api/v2/usage` runs `jcode usage --json` and passes `JCODE_RUNTIME_DIR` so the UI, API, and jcode TUI use the same runtime. Z.AI quota is read from `ZHIPU_API_KEY` or the protected `JCODE_ZAI_ENV` file.
-- **Gateway:** `POST /api/v2/gateway-token` reads `~/.jcode/ui-token`. It also reads `~/.jcode/last_focused_client_session` and only returns an attachable, non-terminal session. The browser then connects directly to the jcode gateway at port `7643`.
-- **Runtime:** `~/.jcode/run` is the shared runtime directory used by the jcode gateway, API, and interactive TUI.
-- **Graphs:** named graph JSON is read from `~/.jcode/graphs` and served under `/graphs` through `/api/v2/graphs/{name}`.
-- **Brain:** Markdown pages are read from `~/brain` and served at `/brain`.
+## Testing
 
-For live usage and gateway panels, the jcode gateway and its runtime files must be available to the same user running the API. The UI does not copy provider credentials or session contents into the repository.
+```bash
+cd api && .venv/bin/python -m pytest -q        # API
+cd web && npm run lint && node --test tests/*.test.mjs  # web
+cd ios && swift test                           # JCodeKit (macOS)
+```
+
+For UI screenshots, `node scripts/shot.mjs <url> <out.png> [--wait …] [--click …]` runs headless Chromium in a throwaway context.
+
+## Troubleshooting
+
+- **Build killed or out of memory:** `next build` needs about 1.5 GB. Free some memory or add swap. `deploy-ui.sh` checks this before it builds.
+- **The UI calls the wrong API:** `API_ORIGIN` is baked in at build time, so rebuild after you change it.
+- **Chat won't connect:** check that the gateway is running on `:7643`, that `JCODE_UI_TOKEN_FILE` exists, and that the API runs as the same user as jcode.
+- **Usage or tokens look stale:** call `/api/v2/usage?refresh=1` or `/api/v2/tokens?refresh=1`. Token totals come from the rollup file, so back it up before you experiment.
+- **409 when saving in Brain:** the page changed since you opened it. Reload it and reapply your edit.
