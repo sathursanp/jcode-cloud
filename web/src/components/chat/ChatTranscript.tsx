@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { api, type SessionAttachment, type TranscriptMessage } from "@/lib/api";
+import { api, type SessionAttachment, type TranscriptImage, type TranscriptMessage } from "@/lib/api";
 import { GradientTile } from "@/components/shell/GradientTile";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { turnAssistantContent } from "./turn-assistant-content";
@@ -148,6 +148,14 @@ function ThoughtPill({ reasoning, streaming }: { reasoning: string; streaming: b
 
 type ActivityToolCall = NonNullable<TranscriptMessage["tool_calls"]>[number];
 
+function TranscriptImages({ images, variant, label }: { images?: TranscriptImage[]; variant: "tool" | "thumb"; label: string }) {
+  if (!images?.length) return null;
+  return <div className={`transcript-images is-${variant}`}>{images.map((image) => <a key={image.url} href={image.url} target="_blank" rel="noreferrer" title="Open full size">
+    {/* eslint-disable-next-line @next/next/no-img-element -- API-served transcript images, not static assets */}
+    <img src={image.url} alt={label} loading="lazy" decoding="async" />
+  </a>)}</div>;
+}
+
 function ToolCallPill({ call, onOpenWorker }: { call: ActivityToolCall; onOpenWorker?: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   return <div className={`activity-pill activity-pill-tool${open ? " is-open" : ""}`}>
@@ -159,6 +167,7 @@ function ToolCallPill({ call, onOpenWorker }: { call: ActivityToolCall; onOpenWo
       {call.input ? <><strong>Input</strong><pre>{call.input}</pre></> : null}
       {call.output ? <><strong>Output</strong><pre>{call.output}</pre></> : null}
       {call.error ? <><strong>Error</strong><pre>{call.error}</pre></> : null}
+      <TranscriptImages images={call.images} variant="tool" label={`${call.name} image`} />
       {!call.input && !call.output && !call.error ? <pre>No tool output yet.</pre> : null}
       {call.spawned_session_id && onOpenWorker ? <button type="button" className="worker-transcript-link" onClick={() => onOpenWorker(call.spawned_session_id!)}>Open worker transcript ↗</button> : null}
     </div> : null}
@@ -167,7 +176,7 @@ function ToolCallPill({ call, onOpenWorker }: { call: ActivityToolCall; onOpenWo
 
 function SentAttachmentList({ attachments, sessionId, onDelete }: { attachments: SessionAttachment[]; sessionId: string; onDelete: (id: string) => void }) {
   return <div className="sent-attachment-list" aria-label="Sent files">{attachments.map((file) => <div className="sent-attachment" key={file.id}>
-    <span className="attachment-file-icon" aria-hidden="true">↥</span><a href={api.attachmentDownloadUrl(sessionId, file.id)} download={file.name} title={file.name}>{file.name}</a><small>{Math.max(1, Math.ceil(file.size / 1024))} KiB · sent</small><button type="button" aria-label={`Delete ${file.name}`} onClick={() => onDelete(file.id)}>Delete</button>
+    {file.mime_type.startsWith("image/") ? <a className="sent-attachment-thumb" href={api.attachmentInlineUrl(sessionId, file.id)} target="_blank" rel="noreferrer">{/* eslint-disable-next-line @next/next/no-img-element -- API-served attachment */}<img src={api.attachmentInlineUrl(sessionId, file.id)} alt={file.name} loading="lazy" /></a> : <span className="attachment-file-icon" aria-hidden="true">↥</span>}<a href={api.attachmentDownloadUrl(sessionId, file.id)} download={file.name} title={file.name}>{file.name}</a><small>{Math.max(1, Math.ceil(file.size / 1024))} KiB · sent</small><button type="button" aria-label={`Delete ${file.name}`} onClick={() => onDelete(file.id)}>Delete</button>
   </div>)}</div>;
 }
 
@@ -181,8 +190,9 @@ function TurnBlock({ turn, isLastTurn, isProcessing, elapsed, completedSeconds, 
   const hasDuration = durationSeconds !== undefined && durationSeconds >= 5;
   const timestampMessage = answerMessage ?? turn.assistantMessages.at(-1);
   const answer = answerMessage?.content.trim() ?? "";
+  const toolImages = turn.assistantMessages.flatMap((message) => (message.tool_calls ?? []).flatMap((call) => call.images ?? []));
   return <article className="chat-turn" id={`turn-${turn.id}`}>
-    {turn.userMessage ? <div className="chat-user-row"><div className="chat-user-bubble"><ChatMarkdown content={turn.userMessage.content} />{turn.userMessage.isQueued ? <span className="queued-chip">Queued next</span> : null}</div><time>{timestampLabel(turn.userMessage.timestamp)}</time></div> : null}
+    {turn.userMessage ? <div className="chat-user-row"><div className="chat-user-bubble"><TranscriptImages images={turn.userMessage.images} variant="thumb" label="Sent image" /><ChatMarkdown content={turn.userMessage.content} />{turn.userMessage.isQueued ? <span className="queued-chip">Queued next</span> : null}</div><time>{timestampLabel(turn.userMessage.timestamp)}</time></div> : null}
     <div className={`chat-assistant-row${answerMessage?.afterSilentGate ? " chat-assistant-row--gated" : ""}`}>
       <div className="assistant-mark" aria-hidden="true">J</div>
       <div className="chat-assistant-content">
@@ -200,6 +210,7 @@ function TurnBlock({ turn, isLastTurn, isProcessing, elapsed, completedSeconds, 
           {turn.assistantMessages.flatMap((message) => (message.tool_calls ?? []).map((call) => <ToolCallPill key={`${message.id}-${call.id}`} call={call} onOpenWorker={onOpenWorker} />))}
           {!hasActivityContent ? <p className="turn-activity-empty">No additional activity.</p> : null}
         </div> : null}
+        {!activityOpen ? <TranscriptImages images={toolImages} variant="tool" label="Tool image" /> : null}
         {!isWorking && answer ? <ChatMarkdown content={answer} /> : null}
       </div>
       {timestampMessage ? <time>{timestampLabel(timestampMessage.timestamp)}</time> : null}

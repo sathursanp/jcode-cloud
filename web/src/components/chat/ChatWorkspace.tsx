@@ -12,6 +12,7 @@ import { PanelHeader } from "@/components/shell/panel-header";
 import { Reveal } from "@/components/shell/Reveal";
 import { useIsClient } from "@/lib/use-is-client";
 import { ChatTranscript } from "./ChatTranscript";
+import { GoalPill, useSessionGoal } from "./GoalPill";
 import { SwarmInspector } from "./SwarmInspector";
 import { useSessionChat } from "./use-session-chat";
 import { useChatAttachments } from "./use-chat-attachments";
@@ -209,6 +210,16 @@ export function ChatWorkspace() {
     };
   }, [sessions, sessionId, workerHint, placeholderAt]);
   const chat = useSessionChat(sessionId, selectedSummary);
+  const sessionGoal = useSessionGoal(sessionId, chat.isProcessing);
+  const goalAction = async (run: () => Promise<unknown>, message?: string) => {
+    try {
+      await run();
+      if (message) setNotice(message);
+    } catch (reason) {
+      setComposerError(reason instanceof Error ? reason.message : "Goal request failed.");
+    }
+    await sessionGoal.refresh();
+  };
   const session = chat.session ?? selectedSummary;
   const isSending = sendingSessionId === sessionId && sendingSessionId !== null;
   const isWorking = chat.isProcessing || processingAttachments || isSending;
@@ -358,6 +369,18 @@ export function ChatWorkspace() {
         setDraft("");
         return;
       }
+      if (command === "/goal") {
+        const sub = argument.toLowerCase();
+        if (!argument) {
+          const goal = sessionGoal.goal;
+          setNotice(goal ? `Goal (${goal.status}, pass ${goal.turns}/${goal.max_turns}): ${goal.objective}${goal.last_reason ? ` — judge: ${goal.last_reason}` : ""}` : "No goal set. Use /goal <objective> to start one.");
+        } else if (sub === "pause") await goalAction(() => api.pauseGoal(sessionId), "Goal paused.");
+        else if (sub === "resume") await goalAction(() => api.resumeGoal(sessionId), "Goal resumed.");
+        else if (sub === "clear") await goalAction(() => api.clearGoal(sessionId), "Goal cleared.");
+        else await goalAction(async () => { await api.setGoal(sessionId, argument); void chat.refresh(); });
+        setDraft("");
+        return;
+      }
       if (command === "/new") { setDraft(""); await createSession(); return; }
       if (command === "/rename") {
         if (argument) await performAction({ action: "rename", content: argument });
@@ -496,6 +519,8 @@ export function ChatWorkspace() {
             <button type="button" className="chat-elsewhere-reconnect" onClick={() => chat.reconnect()}>Reconnect</button>
           </div> : null}
 
+          {sessionGoal.goal ? <GoalPill goal={sessionGoal.goal} onPause={() => void goalAction(() => api.pauseGoal(sessionGoal.goal!.session_id))} onResume={() => void goalAction(() => api.resumeGoal(sessionGoal.goal!.session_id))} onClear={() => void goalAction(() => api.clearGoal(sessionGoal.goal!.session_id))} /> : null}
+
           <div className="chat-stream" ref={transcriptRef} onScroll={(event) => { const node = event.currentTarget; pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 80; }} aria-live="polite">
             <ChatTranscript sessionId={sessionId} sentAttachments={files.sentAttachments} draftAttachments={attachments} preparingAttachments={processingAttachments || isSending} onDeleteAttachment={(id) => void files.deleteSent(id)} messages={chat.messages} isProcessing={chat.isProcessing} elapsed={formatElapsed(elapsed)} completedSeconds={completedSeconds} hasOlder={chat.hasOlder} loadingOlder={chat.loadingOlder} onLoadOlder={() => void chat.loadOlder()} onOpenWorker={(id) => {
               const worker = chat.workers.find((item) => item.id === id);
@@ -510,7 +535,7 @@ export function ChatWorkspace() {
             <textarea ref={textareaRef} rows={1} value={draft} onChange={(event) => { setDraft(event.target.value); setComposerError(""); event.currentTarget.style.height = "auto"; event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 190)}px`; }} onKeyDown={onComposerKeyDown} onPaste={(event) => {
               const files = Array.from(event.clipboardData.items).flatMap((item) => { const file = item.kind === "file" ? item.getAsFile() : null; return file ? [file] : []; });
               if (files.length) { event.preventDefault(); if (!isSending) void addFiles(files); }
-            }} placeholder="Message this session…  ·  /plan, /compact, /handoff" aria-label="Message this session" />
+            }} placeholder="Message this session…  ·  /goal, /plan, /compact, /handoff" aria-label="Message this session" />
             {attachmentError || files.error ? <p className="composer-message composer-message--error" role="alert">{attachmentError || files.error}</p> : null}
             {attachments.some((item) => item.state === "error") ? <p className="composer-message" role="alert">Message held until all files are ready. <button type="button" className="attachment-retry" disabled={processingAttachments || isSending} onClick={() => { setAttachmentError(""); void files.retry(); }}>Retry failed uploads</button></p> : null}
             {files.error ? <button type="button" className="attachment-retry" onClick={() => void files.refresh()}>Reload session files</button> : null}
