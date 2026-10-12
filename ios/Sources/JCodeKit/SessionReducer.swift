@@ -556,9 +556,14 @@ public enum SessionReducer {
             state.turnStartedAt = nil
             state.lastTurnDurationSeconds = nil
         }
+        // REST folds tool results into assistant entries, while history sends each
+        // tool result as its own message, so the counts differ even when both are
+        // complete. Compare the last visible message instead of the count alone.
         let preserveRESTTranscript = state.sessionID == payload.sessionID
             && !state.transcript.isEmpty
-            && payload.messages.count <= state.transcript.count
+            && (payload.messages.count <= state.transcript.count
+                || historyIsCaughtUp(payload.messages, transcript: state.transcript))
+        let previousTranscript = state.sessionID == payload.sessionID ? state.transcript : []
         state.sessionID = payload.sessionID
         state.providerName = payload.providerName ?? state.providerName
         state.modelName = payload.providerModel ?? state.modelName
@@ -586,7 +591,7 @@ public enum SessionReducer {
         // History replaces the transcript wholesale: it is the server's
         // authoritative view, used on connect and reconnect.
         if !preserveRESTTranscript {
-            state.transcript = payload.messages.enumerated().compactMap { index, message in
+            let rebuilt: [TranscriptEntry] = payload.messages.enumerated().compactMap { index, message in
                 let isMachine = TranscriptMachineClassifier.isMachineMessage(
                     role: message.role,
                     content: message.content,
@@ -625,8 +630,75 @@ public enum SessionReducer {
                     isMachine: isMachine
                 )
             }
+            // History carries no images or timestamps. Keep what the REST
+            // transcript already showed, so they do not vanish when history lands.
+            state.transcript = carryOverEnrichment(from: previousTranscript, to: rebuilt)
         }
         return state
+    }
+
+    /// True when the newest visible history message is the newest visible transcript
+    /// entry, by (role, text). Then the transcript is not behind the server.
+    private static func historyIsCaughtUp(
+        _ messages: [HistoryMessage], transcript: [TranscriptEntry]
+    ) -> Bool {
+        guard
+            let lastMessage = messages.last(where: {
+                ($0.role == "user" || $0.role == "assistant") && !$0.content.isEmpty
+            }),
+            let lastEntry = transcript.last(where: {
+                ($0.role == .user || $0.role == .assistant) && !$0.text.isEmpty
+            })
+        else { return false }
+        return lastMessage.role == lastEntry.role.rawValue && lastMessage.content == lastEntry.text
+    }
+
+    /// Copies images and timestamps from the previous transcript onto a rebuilt one.
+    /// Tool images match by tool call id, then by name within a matched message.
+    /// Messages match by (role, text), paired from the tail so that a shorter REST
+    /// window lines up with the newest messages.
+    private static func carryOverEnrichment(
+        from previous: [TranscriptEntry], to rebuilt: [TranscriptEntry]
+    ) -> [TranscriptEntry] {
+        var toolImages: [String: [String]] = [:]
+        var messagesByKey: [String: [TranscriptEntry]] = [:]
+        for entry in previous {
+            for call in entry.toolCalls where !call.imagePaths.isEmpty {
+                toolImages[call.id] = call.imagePaths
+            }
+            if !entry.text.isEmpty {
+                messagesByKey[messageKey(entry), default: []].append(entry)
+            }
+        }
+        var result = rebuilt
+        for index in result.indices.reversed() {
+            for callIndex in result[index].toolCalls.indices
+            where result[index].toolCalls[callIndex].imagePaths.isEmpty {
+                if let paths = toolImages[result[index].toolCalls[callIndex].id] {
+                    result[index].toolCalls[callIndex].imagePaths = paths
+                }
+            }
+            guard !result[index].text.isEmpty,
+                let old = messagesByKey[messageKey(result[index])]?.popLast()
+            else { continue }
+            if result[index].imagePaths.isEmpty { result[index].imagePaths = old.imagePaths }
+            if result[index].timestamp == nil { result[index].timestamp = old.timestamp }
+            // Names-only history calls have no real id, so pair them by name, in order.
+            var unusedCalls = old.toolCalls.filter { !$0.imagePaths.isEmpty }
+            for callIndex in result[index].toolCalls.indices
+            where result[index].toolCalls[callIndex].imagePaths.isEmpty {
+                let name = result[index].toolCalls[callIndex].name
+                if let match = unusedCalls.firstIndex(where: { $0.name == name }) {
+                    result[index].toolCalls[callIndex].imagePaths = unusedCalls[match].imagePaths
+                    unusedCalls.remove(at: match)
+                }
+            }
+        }
+        return result
+    }
+
+    private static func messageKey(_ entry: TranscriptEntry) -> String {
+        "\(entry.role.rawValue)\n\(entry.text)"
     }
 
     private static func stableUUID(for value: String) -> UUID {
