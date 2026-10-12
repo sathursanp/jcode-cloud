@@ -86,6 +86,7 @@ struct SystemStatusTile: View {
         case .reconnecting(let attempt): "retry \(attempt)"
         case .disconnected: "offline"
         case .failed: "failed"
+        case .elsewhere: "elsewhere"
         }
     }
 
@@ -96,6 +97,7 @@ struct SystemStatusTile: View {
         case .reconnecting: "Retrying"
         case .disconnected: "Offline"
         case .failed: "Failed"
+        case .elsewhere: "Elsewhere"
         }
     }
 }

@@ -294,3 +294,32 @@ private func encodedObject(_ request: Request) throws -> [String: Any] {
         try ServerEvent.decode(line: #"{"no_type":true}"#)
     }
 }
+
+// MARK: - Session takeover
+
+@Test func encodesSubscribeTakeoverWithLocalHistory() throws {
+    let object = try encodedObject(
+        .subscribe(
+            id: 5,
+            targetSessionID: "sess_abc",
+            allowSessionTakeover: true,
+            clientHasLocalHistory: true
+        )
+    )
+    #expect(object["allow_session_takeover"] as? Bool == true)
+    #expect(object["client_has_local_history"] as? Bool == true)
+    #expect(object["client_instance_id"] == nil)
+}
+
+@Test func omitsLocalHistoryFlagUnlessRequested() throws {
+    let plain = try encodedObject(.subscribe(id: 6, targetSessionID: "sess_abc"))
+    #expect(plain["allow_session_takeover"] as? Bool == false)
+    #expect(plain["client_has_local_history"] == nil)
+
+    // Takeover without local history is encoded without the history flag.
+    let takeoverOnly = try encodedObject(
+        .subscribe(id: 7, targetSessionID: "sess_abc", allowSessionTakeover: true)
+    )
+    #expect(takeoverOnly["allow_session_takeover"] as? Bool == true)
+    #expect(takeoverOnly["client_has_local_history"] == nil)
+}

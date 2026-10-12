@@ -601,3 +601,13 @@ private func event(_ line: String) -> ConnectionOutput {
     #expect(state.errorBanner == "taken over by TUI")
     #expect(state.transcript.last?.isStreaming == false)
 }
+
+@Test func elsewherePausesWithoutErrorBanner() {
+    var state = run([.phase(.connected)])
+    state = SessionReducer.reduce(state, intent: .userSentMessage("hello"))
+    state = run([.phase(.elsewhere)], from: state)
+
+    #expect(state.phase == .elsewhere)
+    #expect(state.errorBanner == nil)
+    #expect(state.transcript.contains { $0.text == "hello" })
+}

@@ -5,7 +5,7 @@ private extension ConnectionPhase {
     var isDisconnectedOrFailed: Bool {
         switch self {
         case .disconnected, .failed: true
-        case .connecting, .connected, .reconnecting: false
+        case .connecting, .connected, .reconnecting, .elsewhere: false
         }
     }
 }
@@ -122,7 +122,8 @@ extension AppModel {
                 needsConnection = true
             case .connected:
                 needsConnection = session.sessionID != targetSessionID
-            case .connecting, .reconnecting:
+            case .connecting, .reconnecting, .elsewhere:
+                // Automatic path: never take the session back from another device.
                 needsConnection = false
             }
             rememberSession(targetSessionID)

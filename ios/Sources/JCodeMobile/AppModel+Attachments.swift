@@ -27,7 +27,7 @@ struct DraftAttachmentPayload {
 @MainActor
 extension AppModel {
     var canSendDraft: Bool {
-        guard isConnected else { return false }
+        guard isConnected || session.phase == .elsewhere else { return false }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !draftAttachments.isEmpty else { return false }
         return draftAttachments.allSatisfy { $0.state == .ready }

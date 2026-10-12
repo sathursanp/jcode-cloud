@@ -347,6 +347,14 @@ public enum SessionReducer {
             state.isReasoning = false
             state.serverPhase = nil
             finishStreaming(&state)
+        case .elsewhere:
+            // Paused, not failed: the transcript stays and no error banner shows.
+            // The card above the transcript explains the state.
+            state.errorBanner = nil
+            finishTurn(&state)
+            state.isReasoning = false
+            state.serverPhase = nil
+            finishStreaming(&state)
         case .connecting:
             break
         }
