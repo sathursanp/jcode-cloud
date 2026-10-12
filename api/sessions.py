@@ -1588,6 +1588,27 @@ class GatewayError(RuntimeError):
     pass
 
 
+class GatewayAttachRejected(GatewayError):
+    """The gateway closed the socket instead of attaching to the requested session."""
+
+
+class GatewayBusy(GatewayError):
+    """The gateway refused a request because the session agent is mid-turn; retry after a delay."""
+
+    def __init__(self, message: str, retry_after: float):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+GATEWAY_BUSY_ATTEMPTS = 3
+GATEWAY_BUSY_MAX_WAIT_SECS = 2.0
+
+
+SESSION_OPEN_ELSEWHERE_DETAIL = (
+    "This session is open on another device. Close it there or reconnect here."
+)
+
+
 class GatewayWebSocket:
     """Small RFC6455 client for the loopback Jcode gateway."""
 
@@ -1752,6 +1773,16 @@ def _gateway_error(event: dict) -> str | None:
     return str(event.get("message") or event.get("detail") or "Gateway request failed")
 
 
+def _gateway_busy(event: dict) -> GatewayBusy | None:
+    message = _gateway_error(event) or ""
+    retry_after = event.get("retry_after_secs")
+    if "while the session is busy" not in message:
+        return None
+    if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)):
+        return None
+    return GatewayBusy(message, float(retry_after))
+
+
 def _wait_gateway_done(
     client: GatewayWebSocket,
     request_id: int,
@@ -1765,6 +1796,8 @@ def _wait_gateway_done(
         event_type = event.get("type")
         matching_request = event.get("id") == request_id
         if event_type == "error" and event.get("id") in (None, request_id):
+            if busy := _gateway_busy(event):
+                raise busy
             raise GatewayError(_gateway_error(event) or "Gateway request failed")
         if event_type == "interrupted" and request_type in {"soft_interrupt", "cancel"}:
             return event
@@ -1790,6 +1823,7 @@ def _gateway_subscribe(
     working_dir: str = "",
     target_session_id: str | None = None,
     timeout: float = 8,
+    takeover: bool = False,
 ) -> str | None:
     request = {
         "type": "subscribe",
@@ -1798,6 +1832,9 @@ def _gateway_subscribe(
         "allow_session_takeover": False,
         "crash_on_disconnect": False,
     }
+    if takeover:
+        request["allow_session_takeover"] = True
+        request["client_has_local_history"] = True
     if target_session_id:
         request["target_session_id"] = target_session_id
     client.send_json(request)
@@ -1806,7 +1843,13 @@ def _gateway_subscribe(
     done = False
     while time.monotonic() < deadline and not done:
         client.sock.settimeout(max(0.1, deadline - time.monotonic()))
-        event = client.recv_json()
+        try:
+            event = client.recv_json()
+        except GatewayError as exc:
+            # The gateway silently closes the socket when it refuses the attach.
+            if str(exc) == "gateway socket closed":
+                raise GatewayAttachRejected("session attach rejected") from exc
+            raise
         if event.get("type") == "session":
             session_id = event.get("session_id") or session_id
         if event.get("id") == 1:
@@ -1818,6 +1861,40 @@ def _gateway_subscribe(
     if not done:
         raise GatewayError("gateway subscribe timed out")
     return str(session_id) if session_id else None
+
+
+def _connect_and_subscribe(working_dir: str, session_id: str, timeout: float = 8) -> GatewayWebSocket:
+    """Open a gateway socket attached to session_id.
+
+    If another connection holds the session, retry once on a fresh socket with
+    takeover enabled. Raises GatewayError with the friendly detail if both fail.
+    """
+    client = _gateway_connect(timeout=8)
+    try:
+        _gateway_subscribe(client, working_dir=working_dir, target_session_id=session_id, timeout=timeout)
+        return client
+    except GatewayAttachRejected:
+        client.close()
+    except BaseException:
+        client.close()
+        raise
+
+    client = _gateway_connect(timeout=8)
+    try:
+        _gateway_subscribe(
+            client,
+            working_dir=working_dir,
+            target_session_id=session_id,
+            timeout=timeout,
+            takeover=True,
+        )
+        return client
+    except GatewayAttachRejected as exc:
+        client.close()
+        raise GatewayError(SESSION_OPEN_ELSEWHERE_DETAIL) from exc
+    except BaseException:
+        client.close()
+        raise
 
 
 def _gateway_history(client: GatewayWebSocket, timeout: float = 8) -> dict:
@@ -1883,8 +1960,18 @@ def _history_is_processing(history: dict | None) -> bool | None:
 
 
 def _gateway_action_request(client: GatewayWebSocket, request: dict, timeout: float = 8) -> dict | None:
-    client.send_json(request)
-    return _wait_gateway_done(client, int(request["id"]), timeout, request.get("type"))
+    # A takeover can leave the agent lock held for a moment; resend with a fresh id after the hint.
+    base_id = int(request["id"])
+    for attempt in range(GATEWAY_BUSY_ATTEMPTS):
+        current = {**request, "id": base_id + attempt}
+        client.send_json(current)
+        try:
+            return _wait_gateway_done(client, current["id"], timeout, request.get("type"))
+        except GatewayBusy as exc:
+            if attempt == GATEWAY_BUSY_ATTEMPTS - 1:
+                raise
+            time.sleep(min(max(exc.retry_after, 0.0), GATEWAY_BUSY_MAX_WAIT_SECS))
+    raise AssertionError("unreachable")
 
 
 def _send_message_in_background(
@@ -1901,13 +1988,7 @@ def _send_message_in_background(
         client = None
         request_id = 2
         try:
-            client = _gateway_connect(timeout=8)
-            _gateway_subscribe(
-                client,
-                working_dir=working_dir,
-                target_session_id=session_id,
-                timeout=10,
-            )
+            client = _connect_and_subscribe(working_dir, session_id, timeout=10)
             history = _gateway_history(client, timeout=10)
             processing = _history_is_processing(history)
             kind = "soft_interrupt" if processing else "message"
@@ -2057,8 +2138,7 @@ def _perform_session_action_locked(session_id: str, action: dict) -> dict:
         return {"ok": False, "detail": f"Unsupported action: {kind}"}
     client = None
     try:
-        client = _gateway_connect(timeout=8)
-        _gateway_subscribe(client, working_dir=working_dir, target_session_id=session_id)
+        client = _connect_and_subscribe(working_dir, session_id)
         request = {"type": types[kind], "id": 2}
         if kind == "soft_interrupt":
             request.update(content=content, urgent=bool(action.get("urgent")))
