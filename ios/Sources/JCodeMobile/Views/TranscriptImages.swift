@@ -2,19 +2,21 @@ import SwiftUI
 
 /// Transcript images (tool screenshots, sent photos) loaded from the Cloud API; tap opens a zoomable viewer.
 struct TranscriptImages: View {
-    enum Style { case tool, thumbnail }
+    enum Style { case grid, thumbnail }
 
     @Environment(AppModel.self) private var model
     let paths: [String]
-    var style: Style = .tool
+    var style: Style = .grid
     @State private var viewing: ViewedImage? = nil
 
     var body: some View {
         let urls = paths.compactMap { model.transcriptImageURL($0) }
         if !urls.isEmpty {
             Group {
-                if style == .tool {
-                    VStack(alignment: .leading, spacing: 8) { ForEach(urls, id: \.self, content: tile) }
+                if style == .grid {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
+                        ForEach(urls, id: \.self, content: tile)
+                    }
                 } else {
                     HStack(spacing: 6) { ForEach(urls, id: \.self, content: tile) }
                 }
@@ -28,21 +30,21 @@ struct TranscriptImages: View {
             AsyncImage(url: url) { phase in
                 switch phase {
                 case let .success(image):
-                    image.resizable().aspectRatio(contentMode: style == .tool ? .fit : .fill)
+                    image.resizable().aspectRatio(contentMode: style == .grid ? .fit : .fill)
                 case .failure:
                     Image(systemName: "photo").foregroundStyle(Theme.textTertiary)
                 default:
                     ProgressView().tint(Theme.textTertiary)
                 }
             }
-            .frame(maxWidth: style == .tool ? .infinity : 96, minHeight: style == .tool ? 80 : 72, maxHeight: style == .tool ? 240 : 72)
+            .frame(maxWidth: style == .grid ? .infinity : 96, minHeight: 72, maxHeight: style == .grid ? 140 : 72)
             .frame(width: style == .thumbnail ? 96 : nil)
             .background(Theme.surface)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(style == .tool ? "Tool image" : "Sent image")
+        .accessibilityLabel(style == .grid ? "Tool image" : "Sent image")
         .accessibilityHint("Opens full size")
     }
 }

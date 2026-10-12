@@ -148,7 +148,7 @@ function ThoughtPill({ reasoning, streaming }: { reasoning: string; streaming: b
 
 type ActivityToolCall = NonNullable<TranscriptMessage["tool_calls"]>[number];
 
-function TranscriptImages({ images, variant, label }: { images?: TranscriptImage[]; variant: "tool" | "thumb"; label: string }) {
+function TranscriptImages({ images, variant, label }: { images?: TranscriptImage[]; variant: "grid" | "thumb"; label: string }) {
   if (!images?.length) return null;
   return <div className={`transcript-images is-${variant}`}>{images.map((image) => <a key={image.url} href={image.url} target="_blank" rel="noreferrer" title="Open full size">
     {/* eslint-disable-next-line @next/next/no-img-element -- API-served transcript images, not static assets */}
@@ -167,7 +167,6 @@ function ToolCallPill({ call, onOpenWorker }: { call: ActivityToolCall; onOpenWo
       {call.input ? <><strong>Input</strong><pre>{call.input}</pre></> : null}
       {call.output ? <><strong>Output</strong><pre>{call.output}</pre></> : null}
       {call.error ? <><strong>Error</strong><pre>{call.error}</pre></> : null}
-      <TranscriptImages images={call.images} variant="tool" label={`${call.name} image`} />
       {!call.input && !call.output && !call.error ? <pre>No tool output yet.</pre> : null}
       {call.spawned_session_id && onOpenWorker ? <button type="button" className="worker-transcript-link" onClick={() => onOpenWorker(call.spawned_session_id!)}>Open worker transcript ↗</button> : null}
     </div> : null}
@@ -199,9 +198,11 @@ function TurnBlock({ turn, isLastTurn, isProcessing, elapsed, completedSeconds, 
         <button type="button" className={`turn-activity-toggle ${isWorking ? "is-working" : hasDuration ? "is-worked" : "is-muted"}`} onClick={() => setActivityOpen((open) => !open)} aria-expanded={activityOpen}>
           <span className={`turn-activity-chevron${activityOpen ? " is-open" : ""}`} aria-hidden="true">▸</span>
           {isWorking ? <span className="turn-working" role="status"><span>Working</span><span className="working-dots" aria-hidden="true"><i /><i /><i /></span><time>{elapsed}</time></span> : hasDuration ? <span>Worked for {duration(durationSeconds)}</span> : <span>{draftAttachments.length ? "File preparation" : "Turn activity"}</span>}
+          {toolImages.length ? <span className="turn-attachment-count">{toolImages.length} image{toolImages.length === 1 ? "" : "s"}</span> : null}
           {attachments.length || draftAttachments.length ? <span className="turn-attachment-count">{attachments.length + draftAttachments.length} file{attachments.length + draftAttachments.length === 1 ? "" : "s"}</span> : null}
         </button>
         {activityOpen ? <div className="turn-activity">
+          <TranscriptImages images={toolImages} variant="grid" label="Tool image" />
           {draftAttachments.map((file) => <div className="attachment-activity" key={file.localId} role={file.state === "error" ? "alert" : "status"}><span className={`activity-pill-dot${file.state === "uploading" ? " is-active" : ""}`} aria-hidden="true" /><strong>{file.file.name}</strong><span>{file.state === "uploading" ? "Uploading to private store…" : file.state === "ready" ? "Ready, awaiting Send" : file.error}</span></div>)}
           {attachments.length ? <SentAttachmentList attachments={attachments} sessionId={sessionId} onDelete={onDeleteAttachment} /> : null}
           {turn.machineMessages.map((item) => <MachineContextPill key={item.id} item={item} />)}
@@ -210,7 +211,6 @@ function TurnBlock({ turn, isLastTurn, isProcessing, elapsed, completedSeconds, 
           {turn.assistantMessages.flatMap((message) => (message.tool_calls ?? []).map((call) => <ToolCallPill key={`${message.id}-${call.id}`} call={call} onOpenWorker={onOpenWorker} />))}
           {!hasActivityContent ? <p className="turn-activity-empty">No additional activity.</p> : null}
         </div> : null}
-        {!activityOpen ? <TranscriptImages images={toolImages} variant="tool" label="Tool image" /> : null}
         {!isWorking && answer ? <ChatMarkdown content={answer} /> : null}
       </div>
       {timestampMessage ? <time>{timestampLabel(timestampMessage.timestamp)}</time> : null}
