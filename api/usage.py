@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -20,7 +21,7 @@ except ImportError:  # pragma: no cover - supports `cd api` local imports
 JCODE_BIN = settings.jcode_bin
 USER_HOME = settings.user_home
 MAC_USAGE_PATH = settings.mac_usage_path
-USAGE_TTL_SECS = settings.usage_ttl_secs
+USAGE_CACHE_SECS = settings.usage_cache_secs
 RUNTIME_DIR = os.environ.get("JCODE_RUNTIME_DIR", DEFAULT_RUNTIME_DIR)
 
 EXPECTED = (
@@ -29,8 +30,12 @@ EXPECTED = (
     ("claude", "Claude", "subscription", ("claude", "anthropic")),
 )
 
+logger = logging.getLogger(__name__)
+
 _usage_lock = threading.Lock()
+_usage_compute_lock = threading.Lock()
 _usage_cache: dict[str, Any] = {"at": 0.0, "payload": None}
+_usage_refreshing = False
 
 
 def _match(reported: Any, fragments: tuple[str, ...]) -> dict | None:
@@ -261,16 +266,66 @@ def _build_usage() -> dict:
     return payload
 
 
-def get_usage(force: bool = False) -> dict:
+def _store_usage_snapshot() -> dict:
+    payload = _build_usage()
     with _usage_lock:
-        fresh = _usage_cache["payload"] is not None
-        aged = time.time() - _usage_cache["at"] > USAGE_TTL_SECS
-        if force or not fresh or aged:
-            _usage_cache["payload"] = _build_usage()
-            _usage_cache["at"] = time.time()
-        return _usage_cache["payload"]
+        _usage_cache["payload"] = payload
+        _usage_cache["at"] = time.time()
+    return payload
+
+
+def _refresh_usage_in_background() -> None:
+    global _usage_refreshing
+    try:
+        _store_usage_snapshot()
+    except Exception:
+        # Keep serving the previous payload; the next stale read retries.
+        logger.exception("Background usage refresh failed")
+    finally:
+        with _usage_lock:
+            _usage_refreshing = False
+
+
+def _start_usage_refresh() -> None:
+    """Single-flight: at most one background rebuild is ever in flight."""
+    global _usage_refreshing
+    with _usage_lock:
+        if _usage_refreshing:
+            return
+        _usage_refreshing = True
+    try:
+        threading.Thread(
+            target=_refresh_usage_in_background, name="usage-refresh", daemon=True
+        ).start()
+    except RuntimeError:
+        with _usage_lock:
+            _usage_refreshing = False
+        raise
+
+
+def get_usage(force: bool = False) -> dict:
+    """Serve the cached payload; stale payloads refresh in the background.
+
+    Only a cold cache or an explicit `force` (`refresh=1`) builds synchronously.
+    """
+    with _usage_lock:
+        payload = _usage_cache["payload"]
+        aged = time.time() - _usage_cache["at"] > USAGE_CACHE_SECS
+    if force or payload is None:
+        with _usage_compute_lock:
+            # Re-check under the compute lock: a concurrent cold caller may have built it.
+            with _usage_lock:
+                payload = _usage_cache["payload"]
+            if force or payload is None:
+                return _store_usage_snapshot()
+        return payload
+    if aged:
+        _start_usage_refresh()
+    return payload
 
 
 def clear_cache() -> None:
+    global _usage_refreshing
     with _usage_lock:
         _usage_cache.update(at=0.0, payload=None)
+        _usage_refreshing = False

@@ -1,6 +1,82 @@
 from __future__ import annotations
 
+import threading
+import time
+
+import pytest
+
 from api import usage
+
+
+def _wait_for(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+@pytest.fixture
+def clean_usage_cache():
+    usage.clear_cache()
+    yield
+    usage.clear_cache()
+
+
+def test_stale_usage_is_served_immediately_and_one_background_refresh_replaces_it(
+    monkeypatch, clean_usage_cache
+):
+    release = threading.Event()
+    builds = []
+
+    def slow_build():
+        builds.append(1)
+        release.wait(5)
+        return {"providers": [], "marker": "fresh", "fetched_at": 2}
+
+    monkeypatch.setattr(usage, "_build_usage", slow_build)
+    stale = {"providers": [], "marker": "stale", "fetched_at": 1}
+    usage._usage_cache.update(at=time.time() - (usage.USAGE_CACHE_SECS + 30), payload=stale)
+
+    # The rebuild is still blocked, yet the stale payload is returned at once.
+    assert usage.get_usage()["marker"] == "stale"
+    assert _wait_for(lambda: len(builds) == 1)
+    assert usage.get_usage()["marker"] == "stale"
+    assert len(builds) == 1  # single flight while the refresh is in flight
+
+    release.set()
+    assert _wait_for(lambda: usage._usage_cache["payload"]["marker"] == "fresh")
+    assert _wait_for(lambda: not usage._usage_refreshing)
+    assert usage.get_usage()["marker"] == "fresh"
+    assert len(builds) == 1
+
+
+def test_failed_background_usage_refresh_keeps_the_previous_payload(monkeypatch, clean_usage_cache):
+    def failing_build():
+        raise RuntimeError("jcode usage unavailable")
+
+    monkeypatch.setattr(usage, "_build_usage", failing_build)
+    stale = {"providers": [], "marker": "stale"}
+    usage._usage_cache.update(at=time.time() - (usage.USAGE_CACHE_SECS + 30), payload=stale)
+
+    assert usage.get_usage()["marker"] == "stale"
+    assert _wait_for(lambda: not usage._usage_refreshing)
+    assert usage._usage_cache["payload"] is stale
+
+
+def test_cold_and_forced_usage_reads_build_synchronously(monkeypatch, clean_usage_cache):
+    builds = []
+
+    def build():
+        builds.append(1)
+        return {"providers": [], "marker": f"build-{len(builds)}"}
+
+    monkeypatch.setattr(usage, "_build_usage", build)
+
+    assert usage.get_usage()["marker"] == "build-1"
+    assert usage.get_usage(force=True)["marker"] == "build-2"
+    assert len(builds) == 2
 
 
 def test_provider_fallback_preserves_last_used_and_removes_local_spend():
