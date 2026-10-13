@@ -1,5 +1,13 @@
-/** Connection state the chat hook exposes. "elsewhere" means another device owns the session and this tab stopped retrying. */
-export type ChatConnectionState = "connecting" | "connected" | "offline" | "mock" | "elsewhere";
+/**
+ * Connection state the chat hook exposes. "elsewhere" means another device owns the session and this tab stopped retrying.
+ * "standby" means the session is closed and this tab intentionally has not attached; it attaches on the next explicit action (send, model or effort change, Reconnect).
+ */
+export type ChatConnectionState = "connecting" | "connected" | "offline" | "mock" | "elsewhere" | "standby";
+
+/** A skipped attach leaves "connecting" behind as "standby"; any other state is left alone. */
+export function connectionAfterSkippedAttach(current: ChatConnectionState): ChatConnectionState {
+  return current === "connecting" ? "standby" : current;
+}
 
 /** Subscribe id used by the id:4 resubscribe that targets the selected session. */
 export const RESUBSCRIBE_ID = 4;

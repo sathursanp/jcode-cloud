@@ -23,6 +23,7 @@ const SESSION_LIMIT = 10;
 const SEARCH_LIMIT = 50;
 const SEARCH_DEBOUNCE_MS = 300;
 const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const STANDBY_TITLE = "Session is closed. Sending a message reconnects it.";
 
 function shortId(id: string) { return id.length > 14 ? `${id.slice(0, 6)}…${id.slice(-6)}` : id; }
 function sessionTitle(session: SessionSummary) { return session.title || session.short_name || shortId(session.id); }
@@ -454,7 +455,7 @@ export function ChatWorkspace() {
 
   return <div className={`chat-page${inspectorOpen ? "" : " chat-page--inspector-hidden"}`}>
     <Reveal className="chat-page-intro">
-      <PanelHeader title="Chat" eyebrow="Workspace / live sessions" description="Conversations, context, and coordination in one place" actions={<span className={`chat-connection chat-connection--${chat.connection}`}><i />{chat.connection}</span>} />
+      <PanelHeader title="Chat" eyebrow="Workspace / live sessions" description="Conversations, context, and coordination in one place" actions={<span className={`chat-connection chat-connection--${chat.connection}`} title={chat.connection === "standby" ? STANDBY_TITLE : undefined}><i />{chat.connection}</span>} />
     </Reveal>
 
     <nav className="chat-mobile-switcher" aria-label="Chat workspace panels">
@@ -505,7 +506,7 @@ export function ChatWorkspace() {
                   <button type="button" role="menuitem" disabled={Boolean(actionBusy)} onClick={() => { closeMenu(); void performAction({ action: "handoff" }); }}>Hand off to Discord</button>
                 </div>
               </details></div>}
-              <div className="chat-header-meta"><span className={`turn-phase${isWorking ? " is-busy" : ""}`} role="status"><i />{isWorking ? `Working · ${statusLabel}` : "Idle"}{isWorking ? <time>{formatElapsed(elapsed)}</time> : null}</span><span className={`chat-connection chat-connection--${chat.connection}`}>{chat.connection}</span><span className="chat-path" title={session.working_dir}>{session.working_dir}</span></div>
+              <div className="chat-header-meta"><span className={`turn-phase${isWorking ? " is-busy" : ""}`} role="status"><i />{isWorking ? `Working · ${statusLabel}` : "Idle"}{isWorking ? <time>{formatElapsed(elapsed)}</time> : null}</span><span className={`chat-connection chat-connection--${chat.connection}`} title={chat.connection === "standby" ? STANDBY_TITLE : undefined}>{chat.connection}</span><span className="chat-path" title={session.working_dir}>{session.working_dir}</span></div>
             </div>
             <div className="chat-header-controls"><span className="chat-token-total" title="Cumulative session token totals">{compact(chat.tokenTotals.input)} in <i>/</i> {compact(chat.tokenTotals.output)} out</span><button type="button" className="inspector-toggle" onClick={() => setInspectorOpen((value) => !value)} aria-expanded={inspectorOpen} aria-label={inspectorOpen ? "Hide swarm inspector" : "Show swarm inspector"}>Swarm <span>{liveCount}</span></button></div>
           </header>

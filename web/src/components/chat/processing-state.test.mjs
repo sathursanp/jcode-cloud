@@ -15,7 +15,7 @@ test("a connected idle session stays idle", () => {
 });
 
 test("without a live socket the session file decides", () => {
-  for (const connection of ["offline", "connecting", "elsewhere", "mock"]) {
+  for (const connection of ["offline", "connecting", "elsewhere", "mock", "standby"]) {
     assert.equal(processingAfterRefresh({ current: true, serverBusy: false, optimisticPending: false, connection, ownsSession: true }), false);
   }
 });

@@ -26,6 +26,7 @@ import { isMachineUserMessage } from "./ChatTranscript";
 import {
   awaitedSubscribeId,
   type ChatConnectionState,
+  connectionAfterSkippedAttach,
   decideAfterOffline,
   mayAttachOnLoad,
   RESUBSCRIBE_ID,
@@ -428,7 +429,10 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
   useEffect(() => {
     if (!subscribedSessionId || !hasTranscript) return;
     const current = stateRef.current;
-    if (!mayAttachOnLoad({ status: current.detail?.session.status, isProcessing: current.isProcessing, explicit: explicitAttachRef.current })) return;
+    if (!mayAttachOnLoad({ status: current.detail?.session.status, isProcessing: current.isProcessing, explicit: explicitAttachRef.current })) {
+      setState((state) => ({ ...state, connection: connectionAfterSkippedAttach(state.connection) }));
+      return;
+    }
     let stopped = false;
     let parked = false;
     let retryTimer: number | null = null;
