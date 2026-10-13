@@ -518,7 +518,7 @@ class Bridge:
         self._session_locks: dict[str, threading.Lock] = {}
         self._session_locks_guard = threading.Lock()
         self.gateway_thread: threading.Thread | None = None
-        self._relay_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="handoff-relay")
+        self._relay_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="handoff-relay")
         self._post_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="handoff-post")
 
     # Gateway state -------------------------------------------------------
@@ -1039,9 +1039,26 @@ def start_handoff(session_id, label="") -> dict:
     return get_bridge().start_handoff(session_id, label)
 
 
+def ensure_log_handler() -> None:
+    """Give the jcode.handoff logger an INFO handler so journald sees INFO lines.
+
+    uvicorn leaves this logger without handlers, so without this only WARNING and
+    above reach the root lastResort handler.  Propagation is turned off only when
+    a handler is added, so records are never printed twice.
+    """
+    if LOG.handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    LOG.addHandler(handler)
+    LOG.setLevel(logging.INFO)
+    LOG.propagate = False
+
+
 def start_services() -> None:
     """Start the gateway and the compat listener.  Called from the API lifespan."""
     global _listener
+    ensure_log_handler()
     settings = load_settings()
     if not settings["enabled"]:
         LOG.info("handoff disabled by JCODE_HANDOFF_ENABLED=0")

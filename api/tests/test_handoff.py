@@ -514,3 +514,20 @@ def test_status_endpoint_is_loopback_only(env):
 
     forwarded = client.get("/api/v2/handoff/status", headers={"x-forwarded-for": "100.64.0.9"})
     assert forwarded.status_code == 403
+
+
+def test_ensure_log_handler_adds_one_handler_and_is_idempotent(monkeypatch):
+    import logging
+
+    logger = logging.getLogger("jcode.handoff.test-handler")
+    monkeypatch.setattr(logger, "handlers", [])
+    monkeypatch.setattr(logger, "propagate", True)
+    monkeypatch.setattr(logger, "level", logging.NOTSET)
+    monkeypatch.setattr(handoff, "LOG", logger)
+
+    handoff.ensure_log_handler()
+    handoff.ensure_log_handler()
+
+    assert len(logger.handlers) == 1
+    assert logger.propagate is False
+    assert logger.level == logging.INFO
