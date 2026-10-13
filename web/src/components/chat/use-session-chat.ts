@@ -30,6 +30,7 @@ import {
   mayAttachOnLoad,
   RESUBSCRIBE_ID,
 } from "./attach-policy";
+import { processingAfterRefresh } from "./processing-state";
 
 /** First load keeps pulling older pages (iOS parity) until this many human-typed user messages are present. */
 const BACKFILL_HUMAN_TURNS = 3;
@@ -245,7 +246,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
         const detail = detailFromWindow(newest, current.detail, messages, metaRef.current);
         const activeTool = messages.some((message) => message.tool_calls?.some((call) => call.status === "running" || call.status === "streaming"));
         const serverBusy = /processing|running|thinking|streaming/i.test(newest.session.status) || messages.some((message) => message.isStreaming) || activeTool;
-        return { ...current, detail, error: "", hasOlder: olderCursorRef.current !== null, isProcessing: optimisticPendingRef.current ? current.isProcessing || serverBusy : serverBusy };
+        return { ...current, detail, error: "", hasOlder: olderCursorRef.current !== null, isProcessing: processingAfterRefresh({ current: current.isProcessing, serverBusy, optimisticPending: optimisticPendingRef.current > 0, connection: current.connection }) };
       });
     } catch (reason) {
       if (isCursorStale(reason) && !retried) {
