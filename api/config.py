@@ -28,6 +28,7 @@ class Settings:
     graphs_dir: str = "/home/ubuntu/.jcode/graphs"
     brain_dir: str = "/home/ubuntu/brain"
     usage_ttl_secs: int = 20
+    usage_cache_secs: int = 30
     usage_tz: str = "America/Toronto"
     graph_nodes: int = 1200
     gateway_ws: str = ""
@@ -71,6 +72,7 @@ def load_settings() -> Settings:
         graphs_dir=os.environ.get("JCODE_GRAPHS_DIR", Settings.graphs_dir),
         brain_dir=os.environ.get("JCODE_BRAIN_DIR", Settings.brain_dir),
         usage_ttl_secs=_int_env("USAGE_TTL_SECS", Settings.usage_ttl_secs),
+        usage_cache_secs=_int_env("USAGE_CACHE_SECS", Settings.usage_cache_secs),
         usage_tz=os.environ.get("JCODE_USAGE_TZ", Settings.usage_tz),
         graph_nodes=_int_env("JCODE_GRAPH_NODES", Settings.graph_nodes),
         gateway_ws=os.environ.get("JCODE_GATEWAY_WS", Settings.gateway_ws),

@@ -4,6 +4,8 @@ import base64
 import json
 import os
 import sqlite3
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -2611,3 +2613,109 @@ def test_session_list_reports_the_provider_a_gemini_session_used(tmp_path, provi
     assert session["provider"] == "antigravity-cliproxy"
     assert session["provider_label"] == "Antigravity"
     assert session["model"] == "gemini-3.8-flash-high"
+
+
+def _list_sessions(tmp_path, session_dir):
+    return sessions.get_sessions(
+        limit=50,
+        sessions_dir=str(session_dir),
+        db_path=str(tmp_path / "meta.sqlite3"),
+        active_pids_dir=str(tmp_path / "active"),
+        internal_pids_dir=str(tmp_path / "internal"),
+        proc_root=str(tmp_path / "missing-proc"),
+    )
+
+
+def test_session_summary_cache_reprobes_only_when_snapshot_or_journal_changes(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_cache_1700000000000_ab"
+    write_snapshot(session_dir, session_id, title="First")
+    # A metadata row keeps the listing off the directory-probe fallback in _read_rows.
+    write_session_table(tmp_path / "meta.sqlite3", [(session_id, "", "", "", None, None, False)])
+    probed = []
+    original_probe = sessions._probe_summary
+
+    def counting_probe(sid, directory):
+        probed.append(sid)
+        return original_probe(sid, directory)
+
+    monkeypatch.setattr(sessions, "_probe_summary", counting_probe)
+    sessions._SESSION_SUMMARY_CACHE.clear()
+
+    first = _list_sessions(tmp_path, session_dir)
+    again = _list_sessions(tmp_path, session_dir)
+    assert len(probed) == 1
+    assert first["sessions"] == again["sessions"]
+    assert again["sessions"][0]["title"] == "First"
+
+    # Rewriting the snapshot changes its size and mtime, so the summary is recomputed.
+    write_snapshot(session_dir, session_id, title="Second title that is longer")
+    changed = _list_sessions(tmp_path, session_dir)
+    assert len(probed) == 2
+    assert changed["sessions"][0]["title"] == "Second title that is longer"
+
+    # A journal appearing next to the snapshot also invalidates the cached summary.
+    journal = session_dir / f"{session_id}.journal.jsonl"
+    journal.write_text(json.dumps({"meta": {"custom_title": "Journal rename"}}) + "\n", encoding="utf-8")
+    renamed = _list_sessions(tmp_path, session_dir)
+    assert len(probed) == 3
+    assert renamed["sessions"][0]["title"] == "Journal rename"
+
+    # Removing the session drops its cache entry on the next listing.
+    journal.unlink()
+    (session_dir / f"{session_id}.json").unlink()
+    with sqlite3.connect(str(tmp_path / "meta.sqlite3")) as conn:
+        conn.execute("DELETE FROM recent_sessions")
+    _list_sessions(tmp_path, session_dir)
+    assert not any(key[1] == session_id for key in sessions._SESSION_SUMMARY_CACHE)
+
+
+def test_session_summary_cache_returns_copies(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_copy_1700000000000_ab"
+    write_snapshot(session_dir, session_id, title="Copy")
+    sessions._SESSION_SUMMARY_CACHE.clear()
+
+    first = sessions._cached_session_data(session_id, str(session_dir))
+    first["title"] = "mutated by caller"
+    second = sessions._cached_session_data(session_id, str(session_dir))
+
+    assert second["title"] == "Copy"
+
+
+def test_stale_models_payload_is_served_while_one_background_rebuild_runs(monkeypatch):
+    stale = {"selected_model": "old", "default_effort": "", "efforts": [], "models": [], "fetched_at": 1}
+    fresh = {"selected_model": "new", "default_effort": "", "efforts": [], "models": [], "fetched_at": 2}
+    release = threading.Event()
+    builds = []
+
+    def slow_build():
+        builds.append(1)
+        release.wait(5)
+        return fresh
+
+    monkeypatch.setattr(sessions, "_build_models_payload", slow_build)
+    monkeypatch.setattr(sessions, "_models_cache", {"expires": 0.0, "payload": stale})
+    monkeypatch.setattr(sessions, "_models_refreshing", False)
+
+    # The stale payload comes back at once even though the rebuild is still blocked.
+    assert sessions.get_models()["selected_model"] == "old"
+    assert _wait_for(lambda: len(builds) == 1)
+    assert sessions.get_models()["selected_model"] == "old"
+    assert len(builds) == 1  # single flight: no second rebuild while one is in flight
+
+    release.set()
+    assert _wait_for(lambda: sessions._models_cache["payload"] is not stale)
+    assert sessions.get_models()["selected_model"] == "new"
+    assert len(builds) == 1
+
+
+def _wait_for(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()

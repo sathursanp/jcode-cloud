@@ -4,6 +4,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import os
 import re
 import socket
@@ -18,6 +19,8 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
+
+logger = logging.getLogger(__name__)
 
 try:
     from .config import settings
@@ -72,7 +75,13 @@ MODEL_CONTEXT_WINDOWS = {
     "claude:claude-sonnet-5-5": 1_000_000,
     "claude:claude-haiku-5-5": 1_000_000,
 }
+MODELS_CACHE_SECS = 30
+_session_summary_lock = threading.Lock()
+_SESSION_SUMMARY_CACHE: dict[tuple[str, str], tuple[tuple, dict]] = {}
 _models_cache: dict[str, Any] = {"expires": 0.0, "payload": None}
+_models_lock = threading.Lock()
+_models_compute_lock = threading.Lock()
+_models_refreshing = False
 _JSON_DECODER = json.JSONDecoder()
 _transcript_cache_lock = threading.Lock()
 MAX_TRANSCRIPT_CACHE = 16
@@ -449,6 +458,54 @@ def _summaries_revision(sessions: list[dict]) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
 
 
+def _optional_stat_sig(path: str) -> tuple[int, int] | None:
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+def _summary_signature(session_id: str, sessions_dir: str) -> tuple:
+    return (
+        _optional_stat_sig(os.path.join(sessions_dir, f"{session_id}.json")),
+        _optional_stat_sig(os.path.join(sessions_dir, f"{session_id}.journal.jsonl")),
+    )
+
+
+def _cached_session_data(session_id: str, sessions_dir: str) -> dict:
+    """Probe-or-load summary fields, reused while the snapshot and journal are unchanged.
+
+    The signature is taken before the read, so a file rewritten mid-read leaves a
+    stale signature behind and the next call recomputes instead of trusting it.
+    Failed loads (empty dict) are not cached.
+    """
+    key = (sessions_dir, session_id)
+    signature = _summary_signature(session_id, sessions_dir)
+    with _session_summary_lock:
+        cached = _SESSION_SUMMARY_CACHE.get(key)
+    if cached is not None and cached[0] == signature:
+        return dict(cached[1])
+    data = _probe_summary(session_id, sessions_dir)
+    if data is None:
+        data = _load_session_file(session_id, sessions_dir)
+    if data:
+        with _session_summary_lock:
+            _SESSION_SUMMARY_CACHE[key] = (signature, data)
+        return dict(data)
+    return data
+
+
+def _prune_session_summary_cache(sessions_dir: str, live_ids: set[str]) -> None:
+    with _session_summary_lock:
+        for key in [
+            key
+            for key in _SESSION_SUMMARY_CACHE
+            if key[0] == sessions_dir and key[1] not in live_ids
+        ]:
+            del _SESSION_SUMMARY_CACHE[key]
+
+
 def get_sessions(
     limit: int = SESSION_CAP,
     include_internal: bool = False,
@@ -466,15 +523,17 @@ def get_sessions(
     internal_pids_dir = internal_pids_dir or INTERNAL_PIDS_DIR
     rows = _read_rows(db_path, sessions_dir)
     needle = (query or "").strip().lower()
+    _prune_session_summary_cache(
+        sessions_dir,
+        {row[0] for row in rows if row and isinstance(row[0], str) and row[0]},
+    )
 
     sessions = []
     for row in rows:
         session_id = row[0] if row else None
         if not isinstance(session_id, str) or not session_id:
             continue
-        data = _probe_summary(session_id, sessions_dir)
-        if data is None:
-            data = _load_session_file(session_id, sessions_dir)
+        data = _cached_session_data(session_id, sessions_dir)
         is_internal = _is_internal(session_id, data, internal_pids_dir)
         if is_internal and not include_internal:
             continue
@@ -1562,11 +1621,7 @@ def _model_option(
     return option
 
 
-def get_models() -> dict:
-    now = time.monotonic()
-    if _models_cache["payload"] is not None and now < _models_cache["expires"]:
-        return json.loads(json.dumps(_models_cache["payload"]))
-
+def _build_models_payload() -> dict:
     config: dict = {}
     try:
         with open(os.path.expanduser(CONFIG_PATH), "rb") as handle:
@@ -1709,7 +1764,61 @@ def get_models() -> dict:
         "models": ordered,
         "fetched_at": int(time.time()),
     }
-    _models_cache.update(payload=payload, expires=time.monotonic() + 60)
+    return payload
+
+
+def _store_models_snapshot() -> dict:
+    payload = _build_models_payload()
+    with _models_lock:
+        _models_cache.update(payload=payload, expires=time.monotonic() + MODELS_CACHE_SECS)
+    return payload
+
+
+def _refresh_models_in_background() -> None:
+    global _models_refreshing
+    try:
+        _store_models_snapshot()
+    except Exception:
+        # Keep serving the previous payload; the next stale read retries.
+        logger.exception("Background models refresh failed")
+    finally:
+        with _models_lock:
+            _models_refreshing = False
+
+
+def _start_models_refresh() -> None:
+    """Single-flight: at most one background rebuild is ever in flight."""
+    global _models_refreshing
+    with _models_lock:
+        if _models_refreshing:
+            return
+        _models_refreshing = True
+    try:
+        threading.Thread(
+            target=_refresh_models_in_background, name="models-refresh", daemon=True
+        ).start()
+    except RuntimeError:
+        with _models_lock:
+            _models_refreshing = False
+        raise
+
+
+def get_models() -> dict:
+    """Serve the cached models; a stale payload refreshes in the background.
+
+    Only a cold cache builds synchronously.
+    """
+    with _models_lock:
+        payload = _models_cache["payload"]
+        stale = time.monotonic() >= _models_cache["expires"]
+    if payload is None:
+        with _models_compute_lock:
+            with _models_lock:
+                payload = _models_cache["payload"]
+            if payload is None:
+                payload = _store_models_snapshot()
+    elif stale:
+        _start_models_refresh()
     return json.loads(json.dumps(payload))
 
 
