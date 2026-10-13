@@ -501,13 +501,17 @@ def get_sessions(
             (session_id, title, str(data.get("custom_title") or ""), short_name, working_dir)
         ).lower():
             continue
+        provider, provider_label = _resolve_session_provider(
+            str(data.get("provider_key") or ""), str(data.get("model") or "")
+        )
         sessions.append(
             {
                 "id": session_id,
                 "short_name": short_name,
                 "title": title,
                 "working_dir": working_dir,
-                "provider": data.get("provider_key") or "",
+                "provider": provider,
+                "provider_label": provider_label,
                 "model": data.get("model") or "",
                 "parent_id": data.get("parent_id"),
                 "reasoning_effort": data.get("reasoning_effort") or "",
@@ -874,6 +878,9 @@ def _session_summary(session_id: str, data: dict) -> dict:
     if not short_name:
         parts = session_id.split("_", 2)
         short_name = parts[1] if len(parts) > 1 else session_id
+    provider, provider_label = _resolve_session_provider(
+        str(data.get("provider_key") or ""), str(data.get("model") or "")
+    )
     return {
         "id": session_id,
         "title": str(data.get("custom_title") or data.get("title") or ""),
@@ -884,7 +891,8 @@ def _session_summary(session_id: str, data: dict) -> dict:
         "last_active_at": derive_last_active(data),
         "created_at": _created_at(session_id, data),
         "is_internal": bool(data.get("parent_id") or data.get("is_debug")),
-        "provider": str(data.get("provider_key") or ""),
+        "provider": provider,
+        "provider_label": provider_label,
         "model": str(data.get("model") or ""),
         "parent_id": data.get("parent_id"),
         "reasoning_effort": str(data.get("reasoning_effort") or ""),
@@ -1357,9 +1365,79 @@ def _provider_label(provider: str) -> str:
         "deepseek": "DeepSeek",
         "zai": "Z.AI",
         "claude": "Claude",
+        "claude-oauth": "Claude",
         "anthropic": "Claude",
     }
+    if not provider:
+        return ""
     return labels.get(provider.lower(), provider.replace("-", " ").replace("_", " ").title())
+
+
+# Provider profiles from CONFIG_PATH, re-read only when the file's mtime changes.
+_provider_profile_cache: dict[str, Any] = {"path": None, "mtime": None, "profiles": {}}
+_CLAUDE_PROVIDER_KEYS = {"claude", "claude-oauth", "anthropic"}
+_OPENAI_PROVIDER_KEYS = {"openai", "openai-oauth", "openai-api"}
+_OPENAI_MODEL_PREFIXES = ("gpt", "o1", "o3", "o4", "codex")
+
+
+def _provider_profiles() -> dict[str, frozenset[str]]:
+    """Map each `[providers.<name>]` profile to the model ids it lists.
+
+    Reads the TOML config directly instead of calling `get_models()`, which spawns
+    `jcode model list`. A missing or invalid config yields no profiles.
+    """
+    path = os.path.expanduser(CONFIG_PATH)
+    try:
+        mtime = os.stat(path).st_mtime_ns
+    except OSError:
+        return {}
+    cache = _provider_profile_cache
+    if cache.get("path") == path and cache.get("mtime") == mtime:
+        return cache.get("profiles", {})
+    try:
+        with open(path, "rb") as handle:
+            config = tomllib.load(handle)
+    except (OSError, ValueError):
+        config = {}
+    profiles: dict[str, frozenset[str]] = {}
+    providers = config.get("providers") if isinstance(config, dict) else None
+    if isinstance(providers, dict):
+        for name, data in providers.items():
+            models = data.get("models") if isinstance(data, dict) else None
+            if not isinstance(models, list):
+                continue
+            ids = {str(item["id"]) for item in models if isinstance(item, dict) and item.get("id")}
+            profiles[str(name)] = frozenset(ids)
+    cache.update(path=path, mtime=mtime, profiles=profiles)
+    return profiles
+
+
+def _resolve_session_provider(recorded: str, model: str) -> tuple[str, str]:
+    """Return the provider a session actually used, and its display label.
+
+    jcode can record the wrong `provider_key`: Gemini sessions routed through
+    `antigravity-cliproxy` are written as `claude` or `openai`. The recorded key
+    is kept when it fits the model; otherwise the single profile that lists the
+    model wins.
+    """
+    recorded = str(recorded or "")
+    model = str(model or "")
+    profiles = _provider_profiles()
+    profiles_for_model = sorted(name for name, ids in profiles.items() if model in ids)
+    lowered = recorded.strip().lower()
+    consistent = (
+        _provider_key(recorded, profiles) in profiles_for_model
+        or (lowered in _CLAUDE_PROVIDER_KEYS and model.lower().startswith("claude"))
+        or (lowered in _OPENAI_PROVIDER_KEYS and model.lower().startswith(_OPENAI_MODEL_PREFIXES))
+        or not profiles_for_model
+    )
+    if consistent:
+        provider = recorded
+    elif len(profiles_for_model) == 1:
+        provider = profiles_for_model[0]
+    else:
+        provider = recorded
+    return provider, _provider_label(provider)
 
 
 def _model_label(model: str) -> str:
