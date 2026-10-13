@@ -30,7 +30,7 @@ import {
   mayAttachOnLoad,
   RESUBSCRIBE_ID,
 } from "./attach-policy";
-import { processingAfterRefresh } from "./processing-state";
+import { BUSY_PROBE_ID, processingAfterRefresh, shouldProbeBusy } from "./processing-state";
 
 /** First load keeps pulling older pages (iOS parity) until this many human-typed user messages are present. */
 const BACKFILL_HUMAN_TURNS = 3;
@@ -186,6 +186,8 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
   const backfilledRef = useRef(false);
   const loadSequenceRef = useRef(0);
   const optimisticPendingRef = useRef(0);
+  const socketRef = useRef<WebSocket | null>(null);
+  const lastEventAtRef = useRef(0);
   // takeoverPendingRef: the next gateway open is user-initiated and supersedes a stale owner.
   // explicitAttachRef: the user asked to attach, which bypasses the closed-session guard on load.
   // attachedRef: the awaited subscribe was acknowledged for the current attempt.
@@ -246,7 +248,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
         const detail = detailFromWindow(newest, current.detail, messages, metaRef.current);
         const activeTool = messages.some((message) => message.tool_calls?.some((call) => call.status === "running" || call.status === "streaming"));
         const serverBusy = /processing|running|thinking|streaming/i.test(newest.session.status) || messages.some((message) => message.isStreaming) || activeTool;
-        return { ...current, detail, error: "", hasOlder: olderCursorRef.current !== null, isProcessing: processingAfterRefresh({ current: current.isProcessing, serverBusy, optimisticPending: optimisticPendingRef.current > 0, connection: current.connection }) };
+        return { ...current, detail, error: "", hasOlder: olderCursorRef.current !== null, isProcessing: processingAfterRefresh({ current: current.isProcessing, serverBusy, optimisticPending: optimisticPendingRef.current > 0, connection: current.connection, ownsSession: !newest.session.parent_id }) };
       });
     } catch (reason) {
       if (isCursorStale(reason) && !retried) {
@@ -370,6 +372,8 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
     }
     if (type === "done" || type === "interrupted") {
       if (type === "done" && Number(event.id) === 1) return;
+      // A busy probe acknowledgement reports the session state; it must not end a turn by itself.
+      if (type === "done" && Number(event.id) === BUSY_PROBE_ID) return;
       setState((current) => ({ ...current, phase: "idle", isProcessing: false, detail: current.detail ? { ...current.detail, messages: current.detail.messages.map((message) => message.isStreaming ? { ...message, isStreaming: false } : message) } : null }));
       refreshRef.current();
       return;
@@ -465,6 +469,8 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
         const configureSocket = () => {
           if (configured || !opened?.socket || opened.socket.readyState !== WebSocket.OPEN) return;
           configured = true;
+          socketRef.current = opened.socket;
+          lastEventAtRef.current = Date.now();
           resubscribed = opened.sessionId !== subscribedSessionId;
           awaitedId = awaitedSubscribeId(resubscribed);
           if (resubscribed) opened.socket.send(JSON.stringify(buildSubscribePayload({ id: RESUBSCRIBE_ID, workingDir, targetSessionId: subscribedSessionId, takeover })));
@@ -473,6 +479,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
         };
         const connectionResult = await connectGateway({
           onEvent: (event) => {
+            lastEventAtRef.current = Date.now();
             if (event.type === "done") {
               const id = Number(event.id);
               ackedIds.add(id);
@@ -483,6 +490,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
           onStatus: (status) => {
             if (stopped) return;
             if (status === "offline") {
+              socketRef.current = null;
               if (decideAfterOffline({ configured, awaitedId, ackedIds }) === "elsewhere") {
                 markElsewhere();
                 return;
@@ -518,6 +526,7 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
       stopped = true;
       attachedRef.current = false;
       clearRetry();
+      socketRef.current = null;
       connection?.close();
     };
   }, [hasTranscript, subscribedSessionId, workingDir, attachNonce, settleAttach]);
@@ -525,6 +534,17 @@ export function useSessionChat(sessionId: string | null, sessionHint: SessionSum
   useEffect(() => {
     if (!sessionId) return;
     const timer = window.setInterval(() => {
+      const probeDue = shouldProbeBusy({
+        isProcessing: stateRef.current.isProcessing,
+        connection: stateRef.current.connection,
+        ownsSession: !session?.parent_id,
+        quietMs: Date.now() - lastEventAtRef.current,
+      });
+      const socket = socketRef.current;
+      if (probeDue && socket?.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "get_history", id: BUSY_PROBE_ID }));
+        lastEventAtRef.current = Date.now();
+      }
       if (stateRef.current.isProcessing || session?.parent_id) {
         refreshRef.current();
         void refreshMetadata();
