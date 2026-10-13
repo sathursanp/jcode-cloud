@@ -125,6 +125,7 @@ class Session(APIModel):
     is_internal: bool = False
     short_name: str = ""
     provider: str = ""
+    provider_label: str = ""
     model: str = ""
     parent_id: str | None = None
     reasoning_effort: str = ""

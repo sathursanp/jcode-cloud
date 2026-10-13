@@ -371,7 +371,7 @@ function SessionsPanel({ resource }: { resource: ReturnType<typeof useDashboardD
 
 function SessionRow({ session }: { session: SessionSummary }) {
   const title = session.title || shortSessionName(session.id) || session.id;
-  const model = [session.provider, session.model].filter(Boolean).join(" · ");
+  const model = [session.provider_label || session.provider, session.model].filter(Boolean).join(" · ");
   return (
     <Link className={styles.sessionRow} href={`/chat?session=${encodeURIComponent(session.id)}`} aria-label={`Open ${title} in chat`}>
       <span className={styles.statusDot} data-status={session.alive ? "connected" : "offline"} aria-hidden="true" />

@@ -2524,3 +2524,90 @@ def test_action_does_not_retry_error_without_retry_after(monkeypatch):
     assert not isinstance(excinfo.value, sessions.GatewayBusy)
     assert [request["id"] for request in gateway.sent] == [2]
     assert sleeps == []
+
+
+PROVIDER_CONFIG = """
+[providers.antigravity-cliproxy]
+
+[[providers.antigravity-cliproxy.models]]
+id = "claude-sonnet-4-6"
+
+[[providers.antigravity-cliproxy.models]]
+id = "gemini-3.8-flash-high"
+
+[providers.openai-oauth]
+
+[[providers.openai-oauth.models]]
+id = "gpt-6-luna"
+
+[providers.zai]
+
+[[providers.zai.models]]
+id = "glm-5.3"
+"""
+
+
+@pytest.fixture
+def provider_config(tmp_path, monkeypatch):
+    config = tmp_path / "config.toml"
+    config.write_text(PROVIDER_CONFIG, encoding="utf-8")
+    monkeypatch.setattr(sessions, "CONFIG_PATH", str(config))
+    sessions._provider_profile_cache.clear()
+    yield config
+    sessions._provider_profile_cache.clear()
+
+
+@pytest.mark.parametrize(
+    ("recorded", "model", "provider", "label"),
+    [
+        # Gemini routed through antigravity is recorded under the wrong key.
+        ("claude", "gemini-3.8-flash-high", "antigravity-cliproxy", "Antigravity"),
+        ("openai", "gemini-3.8-flash-high", "antigravity-cliproxy", "Antigravity"),
+        # A real Claude session stays Claude even though antigravity lists the model.
+        ("claude-oauth", "claude-sonnet-4-6", "claude-oauth", "Claude"),
+        ("claude-oauth", "claude-opus-5-5", "claude-oauth", "Claude"),
+        # Nothing better is known about this model, so the record is kept.
+        ("zai", "unknown-model", "zai", "Z.AI"),
+        ("", "", "", ""),
+    ],
+)
+def test_session_provider_is_corrected_only_when_recorded_key_does_not_fit(
+    provider_config, recorded, model, provider, label
+):
+    assert sessions._resolve_session_provider(recorded, model) == (provider, label)
+
+
+def test_session_provider_keeps_recorded_key_when_config_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(sessions, "CONFIG_PATH", str(tmp_path / "missing.toml"))
+    sessions._provider_profile_cache.clear()
+
+    assert sessions._resolve_session_provider("claude", "gemini-3.8-flash-high") == ("claude", "Claude")
+
+
+def test_session_provider_profiles_reload_when_config_changes(provider_config):
+    assert sessions._resolve_session_provider("claude", "gemini-3.8-flash-high")[0] == "antigravity-cliproxy"
+
+    provider_config.write_text(PROVIDER_CONFIG.replace("gemini-3.8-flash-high", "other-model"), encoding="utf-8")
+    stat = provider_config.stat()
+    os.utime(provider_config, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    assert sessions._resolve_session_provider("claude", "gemini-3.8-flash-high") == ("claude", "Claude")
+
+
+def test_session_list_reports_the_provider_a_gemini_session_used(tmp_path, provider_config):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_gemini_1700000000000_ab"
+    write_snapshot(session_dir, session_id, provider_key="claude", model="gemini-3.8-flash-high")
+
+    result = sessions.get_sessions(
+        include_internal=True,
+        sessions_dir=str(session_dir),
+        db_path=str(tmp_path / "missing.sqlite3"),
+        proc_root=str(tmp_path / "missing-proc"),
+    )
+
+    session = next(item for item in result["sessions"] if item["id"] == session_id)
+    assert session["provider"] == "antigravity-cliproxy"
+    assert session["provider_label"] == "Antigravity"
+    assert session["model"] == "gemini-3.8-flash-high"

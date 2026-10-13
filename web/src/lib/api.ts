@@ -91,6 +91,7 @@ export interface SessionSummary {
   title: string;
   working_dir: string;
   provider?: string;
+  provider_label?: string;
   model?: string;
   reasoning_effort?: string;
   status: string;
