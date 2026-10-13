@@ -18,7 +18,6 @@ from collections import OrderedDict
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, urlopen
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +25,11 @@ try:
     from .config import settings
 except ImportError:  # pragma: no cover - supports `cd api` local imports
     from config import settings
+
+try:
+    from . import handoff
+except ImportError:  # pragma: no cover - supports `cd api` local imports
+    import handoff
 
 try:
     from .usage_tokens import prompt_tokens_from_usage
@@ -2258,22 +2262,11 @@ def _send_message_in_background(
 
 def _send_handoff(session_id: str, content: str, data: dict) -> dict:
     label = content or str(data.get("short_name") or session_id.split("_", 2)[1])
-    body = json.dumps({"session_id": session_id, "label": label}).encode("utf-8")
-    request = Request(
-        settings.handoff_url.rstrip("/") + "/handoff/start",
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
     try:
-        with urlopen(request, timeout=10) as response:
-            result = json.loads(response.read().decode("utf-8"))
+        result = handoff.start_handoff(session_id, label)
     except Exception as exc:
-        return {"ok": False, "detail": str(exc)}
-    if not isinstance(result, dict):
-        return {"ok": False, "detail": "Handoff service returned an invalid response"}
-    url = result.get("thread_url") or result.get("url") or result.get("thread")
-    return {"ok": True, "delivery": "handoff", "detail": str(url or "Handoff started")}
+        return {"ok": False, "detail": str(exc) or type(exc).__name__}
+    return {"ok": True, "delivery": "handoff", "detail": str(result.get("thread_url") or "Handoff started")}
 
 
 def _get_session_dispatch_lock(session_id: str) -> threading.Lock:

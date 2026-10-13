@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from api import sessions
+from api import handoff, sessions
 
 
 def write_session(directory: Path, session_id: str, **values):
@@ -1686,30 +1686,35 @@ def test_handoff_action_posts_label_and_returns_thread_url(tmp_path, monkeypatch
     session_id = "session_handoff_1700000000000_ab"
     write_session(session_dir, session_id, short_name="handoff-short")
     monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
-    requests = []
+    calls = []
 
-    class Response:
-        def __enter__(self):
-            return self
+    def start_handoff(sid, label):
+        calls.append((sid, label))
+        return {"thread_url": "https://discord.com/channels/g/t", "already": False}
 
-        def __exit__(self, *args):
-            pass
-
-        def read(self):
-            return b'{"thread_url":"https://discord.com/channels/g/t"}'
-
-    def open_url(request, timeout):
-        requests.append((request, timeout))
-        return Response()
-
-    monkeypatch.setattr(sessions, "urlopen", open_url)
+    monkeypatch.setattr(handoff, "start_handoff", start_handoff)
 
     result = sessions.perform_session_action(session_id, {"action": "handoff", "content": "Custom label"})
 
     assert result == {"ok": True, "delivery": "handoff", "detail": "https://discord.com/channels/g/t"}
-    assert requests[0][0].full_url.endswith("/handoff/start")
-    assert json.loads(requests[0][0].data) == {"session_id": session_id, "label": "Custom label"}
-    assert requests[0][1] == 10
+    assert calls == [(session_id, "Custom label")]
+
+
+def test_handoff_action_reports_handoff_error_detail(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_handoff_1700000000000_ab"
+    write_session(session_dir, session_id, short_name="handoff-short")
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+
+    def start_handoff(sid, label):
+        raise handoff.HandoffError(503, "Discord bot token is not configured")
+
+    monkeypatch.setattr(handoff, "start_handoff", start_handoff)
+
+    result = sessions.perform_session_action(session_id, {"action": "handoff"})
+
+    assert result == {"ok": False, "detail": "Discord bot token is not configured"}
 
 
 @pytest.mark.parametrize(
