@@ -1700,6 +1700,29 @@ def test_handoff_action_posts_label_and_returns_thread_url(tmp_path, monkeypatch
     assert calls == [(session_id, "Custom label")]
 
 
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ({"short_name": "otter", "title": "Generated title", "custom_title": "Fix reconnect"}, "Fix reconnect"),
+        ({"short_name": "otter", "title": "Generated title"}, "Generated title"),
+        ({"short_name": "otter"}, "otter"),
+        ({}, "handoff"),
+    ],
+)
+def test_handoff_label_defaults_to_session_title(tmp_path, monkeypatch, values, expected):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    session_id = "session_handoff_1700000000000_ab"
+    write_session(session_dir, session_id, **values)
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", str(session_dir))
+    calls = []
+    monkeypatch.setattr(handoff, "start_handoff", lambda sid, label: calls.append(label) or {"thread_url": "u"})
+
+    sessions.perform_session_action(session_id, {"action": "handoff", "content": "  "})
+
+    assert calls == [expected]
+
+
 def test_handoff_action_reports_handoff_error_detail(tmp_path, monkeypatch):
     session_dir = tmp_path / "sessions"
     session_dir.mkdir()

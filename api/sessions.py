@@ -2261,7 +2261,8 @@ def _send_message_in_background(
 
 
 def _send_handoff(session_id: str, content: str, data: dict) -> dict:
-    label = content or str(data.get("short_name") or session_id.split("_", 2)[1])
+    summary = _session_summary(session_id, data)
+    label = content.strip() or summary["title"] or summary["short_name"]
     try:
         result = handoff.start_handoff(session_id, label)
     except Exception as exc:

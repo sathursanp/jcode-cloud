@@ -366,7 +366,8 @@ export function ChatWorkspace() {
       }
       if (["/compact", "/clear", "/handoff"].includes(command)) {
         const action = command.slice(1) as "compact" | "clear" | "handoff";
-        if (action !== "clear" || window.confirm("Clear this session transcript? This cannot be undone.")) await performAction({ action });
+        if (action === "handoff") await performAction(argument ? { action, content: argument } : { action });
+        else if (action !== "clear" || window.confirm("Clear this session transcript? This cannot be undone.")) await performAction({ action });
         setDraft("");
         return;
       }
