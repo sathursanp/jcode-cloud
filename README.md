@@ -116,12 +116,25 @@ The API reads its settings from environment variables (`api/config.py`). The def
 | `JCODE_BRAIN_DIR` | `/home/ubuntu/brain` | Brain Markdown workspace |
 | `JCODE_GOALS_DIR` | `~/.jcode/goals` | Goal state |
 | `JCODE_GOAL_JUDGE_MODEL` / `JCODE_GOAL_JUDGE_EFFORT` | `claude:claude-opus-5-5`, `high` | Model that judges goals |
-| `JCODE_HANDOFF_URL` | `http://127.0.0.1:8090` | Optional handoff bridge for new sessions |
+| `JCODE_HANDOFF_ENABLED` | `1` | Set to `0` to skip the Discord handoff gateway and listener |
+| `JCODE_HANDOFF_PORT` | `8090` | Loopback port of the turn-end compatibility listener |
+| `JCODE_HANDOFF_DISCORD_TOKEN` / `JCODE_HANDOFF_CHANNEL_ID` | unset | Discord bot token and handoff channel. Falls back to `DISCORD_BOT_TOKEN` / `DISCORD_CHANNEL_ID`, then `[safety]` `discord_bot_token` / `discord_channel_id` in `~/.jcode/config.toml` |
+| `JCODE_HANDOFF_STATE` | `~/.jcode/handoff.json` | Handoff thread records |
+| `JCODE_HANDOFF_STREAM_URL` / `JCODE_HANDOFF_STREAM_NAME` | `https://www.twitch.tv/5txtic`, `working` | Bot presence; set the URL to empty to disable |
 | `USAGE_TTL_SECS` | `20` | Usage cache lifetime |
 | `JCODE_USAGE_TZ` | `America/Toronto` | Timezone that defines a usage "day" |
 | `JCODE_API_VERSION` | `2.0` | Version reported by `/health` |
 
 In this table `~` stands for `/home/ubuntu`, which is what the code defaults to; it doesn't expand to the current user.
+
+### Discord handoff
+
+The Discord handoff runs inside `jcode-api-beta`. Each handoff creates one thread in the configured channel, named after the label. Messages typed in that thread go to the session through the same path as the web UI. Messages starting with `!` and empty messages are not delivered.
+
+- The Discord gateway runs on one daemon thread. Discord's resume URL is stored with `?v=10&encoding=json`.
+- The turn-end hook posts replies to `127.0.0.1:${JCODE_HANDOFF_PORT}` (`/handoff/post`, `/handoff/start`, `/handoff/stop`, `/health`). This listener is loopback-only. If the port is taken, the API logs an error and starts without it.
+- `GET /api/v2/handoff/status` is loopback-only. It returns `gateway_connected` and the active records.
+- Missing config returns 503 and names the setting. Discord 401/403/404 return 502, and timeouts return 504.
 
 Web:
 
