@@ -102,8 +102,40 @@ extension AppModel {
         case "/model": if !argument.isEmpty { setModel(argument) }
         case "/effort": if !argument.isEmpty { setReasoningEffort(argument) }
         case "/goal": await runGoalCommand(argument)
+        case "/handoff": await handOffSession(label: argument, announce: true)
         default: sendMessage(input)
         }
+    }
+
+    /// Hands the lead session off to a Discord thread. `announce` posts the outcome in the chat,
+    /// for `/handoff`; the details sheet shows it from `handoffs` instead.
+    func handOffSession(label: String? = nil, announce: Bool = false) async {
+        guard let client = cloudClient, let sessionID = parentSessionID ?? session.sessionID else { return }
+        let cleaned = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        handoffs[sessionID] = .sending
+        let failure: String
+        do {
+            let result = try await client.performSessionAction(
+                sessionID: sessionID,
+                action: "handoff",
+                content: cleaned.isEmpty ? nil : cleaned,
+                clientOpId: UUID().uuidString
+            )
+            if result.ok {
+                let threadURL = result.detail.flatMap { URL(string: $0) }.flatMap { $0.scheme?.hasPrefix("http") == true ? $0 : nil }
+                let threadName = cleaned.isEmpty ? (session.sessionTitle ?? "Session") : cleaned
+                handoffs[sessionID] = .handedOff(threadURL: threadURL, threadName: threadName, at: Date())
+                if announce {
+                    session.notices.append(Notice(message: threadURL.map { "Handed off to Discord: \($0.absoluteString)" } ?? "Handed off to Discord"))
+                }
+                return
+            }
+            failure = result.detail ?? "Handoff failed."
+        } catch {
+            failure = error.localizedDescription
+        }
+        handoffs[sessionID] = .failed(failure)
+        if announce { session.errorBanner = "Handoff failed: \(failure)" }
     }
 
     func createNewSession(title: String? = nil) async {

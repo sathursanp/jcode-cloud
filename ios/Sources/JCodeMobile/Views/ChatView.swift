@@ -9,8 +9,7 @@ struct ChatView: View {
     @State private var showModelPicker = false
     @State private var showSwarm = false
     @State private var showUsage = false
-    @State private var showRename = false
-    @State private var renameDraft = ""
+    @State private var showDetails = false
     @State private var sendCount = 0
     @State private var keyboardFrameMinY: CGFloat?
     @State private var keyboardDuration = 0.25
@@ -41,8 +40,7 @@ struct ChatView: View {
                 onNavigate: { model.selectedTab = $0 },
                 onRename: {
                     guard model.inspectingWorker == nil else { return }
-                    renameDraft = model.session.sessionTitle ?? ""
-                    showRename = true
+                    showDetails = true
                 },
                 onSwarm: { showSwarm = true },
                 onSettings: { showSettings = true },
@@ -134,10 +132,10 @@ struct ChatView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) {
             hideKeyboard($0)
         }
-        .alert("Rename session", isPresented: $showRename) {
-            TextField("Title", text: $renameDraft)
-            Button("Rename") { model.renameSession(renameDraft) }
-            Button("Cancel", role: .cancel) {}
+        .sheet(isPresented: $showDetails) {
+            SessionDetailsSheet()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showModelPicker) { ModelEffortPickerSheet().presentationDetents([.medium, .large]) }

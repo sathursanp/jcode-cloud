@@ -29,6 +29,8 @@ final class AppModel {
     var goalPollTask: Task<Void, Never>?
     /// A send tapped while `.elsewhere`: it goes out once the takeover connects.
     var sendAfterTakeover = false
+    /// Discord handoff per lead session ID, shown in the session details sheet.
+    var handoffs: [String: HandoffState] = [:]
 
     init(store: any CredentialStore = KeychainCredentialStore()) {
         self.store = store
@@ -38,6 +40,12 @@ final class AppModel {
     }
 
     var isConnected: Bool { session.phase == .connected }
+}
+
+enum HandoffState: Equatable {
+    case sending
+    case handedOff(threadURL: URL?, threadName: String, at: Date)
+    case failed(String)
 }
 
 enum AppTab: String, CaseIterable, Identifiable {

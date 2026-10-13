@@ -132,6 +132,9 @@ public struct SessionState: Equatable, Sendable {
     public var statusDetail: String?
     /// Live turn-level provider phase (e.g. "authenticating", "waiting").
     public var serverPhase: String?
+    /// What the running turn is doing, as the web chat header labels it: "thinking", "streaming",
+    /// "running bash", "sending context". Nil when no turn is running.
+    public var turnPhase: String?
     public var errorBanner: String?
     public var notices: [Notice]
     /// Soft-interrupt messages queued mid-run, in send order, until the
@@ -166,6 +169,7 @@ public struct SessionState: Equatable, Sendable {
         contextTokens = nil
         statusDetail = nil
         serverPhase = nil
+        turnPhase = nil
         errorBanner = nil
         notices = []
         pendingInterrupts = []
@@ -203,7 +207,8 @@ public enum SessionReducer {
         in state: SessionState,
         with messages: [CloudTranscriptMessage],
         session: CloudSessionSummary? = nil,
-        tokenTotals: CloudSessionTokenTotals? = nil
+        tokenTotals: CloudSessionTokenTotals? = nil,
+        socketOwnsTurn: Bool = false
     ) -> SessionState {
         var state = state
         let wasProcessing = state.isProcessing
@@ -267,7 +272,11 @@ public enum SessionReducer {
             state.providerName = session.provider.isEmpty ? nil : session.provider
             state.reasoningEffort = session.reasoningEffort.isEmpty ? nil : session.reasoningEffort
             let runningStatuses = ["running", "streaming", "thinking", "processing"]
-            state.isProcessing = runningStatuses.contains(session.status.lowercased())
+            let serverBusy = runningStatuses.contains(session.status.lowercased())
+            // The session file has no status for the gap between model calls (sending context), so it
+            // reads as idle mid-turn. While the live socket owns this session it ends the turn itself
+            // (done, interrupted, error), and a refresh may only raise the busy state.
+            state.isProcessing = serverBusy || (socketOwnsTurn && sameProcessingSession && wasProcessing)
         }
         if state.transcript.contains(where: { entry in
             entry.toolCalls.contains(where: {
@@ -311,6 +320,7 @@ public enum SessionReducer {
         case .userSentMessage(let text):
             state.transcript.append(TranscriptEntry(role: .user, text: text))
             state.isProcessing = true
+            state.turnPhase = "sending message"
             state.turnStartedAt = Date()
             state.lastTurnDurationSeconds = nil
             state.errorBanner = nil
@@ -328,6 +338,7 @@ public enum SessionReducer {
             state.transcript = []
             state.isProcessing = false
             state.isReasoning = false
+            state.turnPhase = nil
             state.turnStartedAt = nil
             state.lastTurnDurationSeconds = nil
             state.errorBanner = nil
@@ -376,10 +387,12 @@ public enum SessionReducer {
         var state = state
         switch event {
         case .textDelta(let text):
+            state.turnPhase = "streaming"
             withStreamingAssistant(&state) { $0.text += text }
 
         case .reasoningDelta(let text):
             state.isReasoning = true
+            state.turnPhase = "thinking"
             withStreamingAssistant(&state) { $0.reasoning += text }
 
         case .reasoningDone:
@@ -389,6 +402,7 @@ public enum SessionReducer {
             withStreamingAssistant(&state) { $0.text = text }
 
         case .toolStart(let id, let name):
+            state.turnPhase = "running \(name)"
             withStreamingAssistant(&state) { entry in
                 entry.toolCalls.append(.init(id: id, name: name))
             }
@@ -401,6 +415,7 @@ public enum SessionReducer {
             }
 
         case .toolExec(let id, let name):
+            state.turnPhase = "running \(name)"
             withStreamingAssistant(&state) { entry in
                 if let index = entry.toolCalls.firstIndex(where: { $0.id == id }) {
                     entry.toolCalls[index].status = .running
@@ -410,6 +425,7 @@ public enum SessionReducer {
             }
 
         case .toolDone(let id, let name, let output, let error):
+            state.turnPhase = "sending context"
             withStreamingAssistant(&state) { entry in
                 if let index = entry.toolCalls.firstIndex(where: { $0.id == id }) {
                     entry.toolCalls[index].output = output
@@ -424,10 +440,12 @@ public enum SessionReducer {
             }
 
         case .messageEnd:
+            if state.isProcessing { state.turnPhase = "sending context" }
             finishStreaming(&state)
 
         case .connectionPhase(let phase):
             state.serverPhase = phase.isEmpty ? nil : phase
+            if !phase.isEmpty { state.turnPhase = phase }
 
         case .softInterruptInjected(let content, let displayRole, _, _):
             resolvePendingInterrupt(&state, content: content, displayRole: displayRole)
@@ -440,6 +458,7 @@ public enum SessionReducer {
             }
             state.isReasoning = false
             state.statusDetail = "Retrying (\(attempt)/\(max))"
+            state.turnPhase = "retrying (\(attempt)/\(max))"
 
         case .done:
             finishTurn(&state)
@@ -736,6 +755,7 @@ public enum SessionReducer {
         }
         state.turnStartedAt = nil
         state.isProcessing = false
+        state.turnPhase = nil
     }
 
     // MARK: - Helpers

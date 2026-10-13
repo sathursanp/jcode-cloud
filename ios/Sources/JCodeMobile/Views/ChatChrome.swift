@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// Chat header: back chevron (context menu: Dashboard, Brain, Graphs, Settings), eyebrow over the
-/// session title (taps open the rename alert), swarm count, and the context ring at the far right.
+/// session title (taps open the session details sheet), swarm count, and the context ring at the far right.
 /// Style only; actions come from `ChatView`.
 struct ChatHeader: View {
     let title: String
@@ -49,7 +49,7 @@ struct ChatHeader: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Renames this session")
+            .accessibilityHint("Shows session details")
             .accessibilityIdentifier("chat_title")
             Button(action: onSwarm) {
                 HStack(spacing: 4) {

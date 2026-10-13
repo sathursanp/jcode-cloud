@@ -14,6 +14,7 @@ struct ComposerCommand: Identifiable, Equatable {
         ComposerCommand(name: "/continue", hint: "Pick up interrupted work"),
         ComposerCommand(name: "/compact", hint: "Summarise the conversation"),
         ComposerCommand(name: "/new", hint: "Start a new session"),
+        ComposerCommand(name: "/handoff", hint: "Continue this session in a Discord thread"),
     ]
 }
 
