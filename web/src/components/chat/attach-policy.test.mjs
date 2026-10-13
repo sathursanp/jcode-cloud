@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   awaitedSubscribeId,
+  connectionAfterSkippedAttach,
   decideAfterOffline,
   isClosedSession,
   isSubscribeRejected,
@@ -59,4 +60,22 @@ test("a rejected attempt yields elsewhere, so the caller stops retrying", () => 
 test("a dropped connection that had been acknowledged retries", () => {
   assert.equal(decideAfterOffline({ configured: true, awaitedId: 4, ackedIds: new Set([4]) }), "retry");
   assert.equal(decideAfterOffline({ configured: false, awaitedId: 4, ackedIds: new Set() }), "retry");
+});
+
+test("a skipped attach turns connecting into standby", () => {
+  assert.equal(connectionAfterSkippedAttach("connecting"), "standby");
+});
+
+test("a skipped attach leaves connected unchanged", () => {
+  assert.equal(connectionAfterSkippedAttach("connected"), "connected");
+});
+
+test("a skipped attach leaves other states unchanged", () => {
+  for (const state of ["elsewhere", "mock", "standby"]) {
+    assert.equal(connectionAfterSkippedAttach(state), state);
+  }
+});
+
+test("a skipped attach leaves offline unchanged", () => {
+  assert.equal(connectionAfterSkippedAttach("offline"), "offline");
 });
