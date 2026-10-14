@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, type ModelOption, type SessionActionRequest, type SessionSummary, type SwarmWorkerSummary } from "@/lib/api";
 import { randomId } from "@/lib/random-id";
@@ -17,6 +17,7 @@ import { SwarmInspector } from "./SwarmInspector";
 import { useSessionChat } from "./use-session-chat";
 import { useChatAttachments } from "./use-chat-attachments";
 import { readyAttachmentIds } from "./attachments";
+import { matchSlashCommands } from "./slash-commands";
 type PanelChoice = "sessions" | "chat" | "inspector";
 
 const SESSION_LIMIT = 10;
@@ -102,6 +103,14 @@ export function ChatWorkspace() {
   const [effortOverride, setEffortOverride] = useState<string | null>(null);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
+  const [showJump, setShowJump] = useState(false);
+  const [seenJumpSession, setSeenJumpSession] = useState(sessionId);
+  const [slashIndex, setSlashIndex] = useState(0);
+  // The draft the slash popover was dismissed for with Escape; it reopens once the draft changes.
+  const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
+  const slashListId = useId();
+  const slashRowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const jumpingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -258,6 +267,12 @@ export function ChatWorkspace() {
     return () => window.clearInterval(timer);
   }, [isWorking, startedAt]);
 
+  // Hide the jump-to-latest button when the open session changes (adjusting state during render).
+  if (seenJumpSession !== sessionId) {
+    setSeenJumpSession(sessionId);
+    setShowJump(false);
+  }
+
   // Clear the reasoning override when the session or its default changes (adjusting state during render).
   const effortScope = `${sessionId}\u0000${chat.defaultEffort ?? ""}`;
   const [seenEffortScope, setSeenEffortScope] = useState(effortScope);
@@ -307,6 +322,7 @@ export function ChatWorkspace() {
         working_dir: created.working_dir,
         status: "New",
         alive: true,
+        // eslint-disable-next-line react-hooks/purity -- false positive: runs from a click handler, not during render
         last_active_at: Date.now(),
         created_at: new Date().toISOString(),
         is_internal: false,
@@ -366,7 +382,8 @@ export function ChatWorkspace() {
       }
       if (["/compact", "/clear", "/handoff"].includes(command)) {
         const action = command.slice(1) as "compact" | "clear" | "handoff";
-        if (action !== "clear" || window.confirm("Clear this session transcript? This cannot be undone.")) await performAction({ action });
+        if (action === "handoff") await performAction(argument ? { action, content: argument } : { action });
+        else if (action !== "clear" || window.confirm("Clear this session transcript? This cannot be undone.")) await performAction({ action });
         setDraft("");
         return;
       }
@@ -413,8 +430,43 @@ export function ChatWorkspace() {
     }
   };
 
+  const slashMatches = matchSlashCommands(draft);
+  const slashOpen = slashMatches.length > 0 && slashDismissedFor !== draft;
+  const activeSlashIndex = Math.min(slashIndex, Math.max(slashMatches.length - 1, 0));
+  const activeCommand = slashMatches[activeSlashIndex];
+  const activeSlashFill = activeCommand ? (activeCommand.args ? `${activeCommand.name} ` : activeCommand.name) : "";
+  useEffect(() => {
+    if (slashOpen) slashRowRefs.current[activeSlashIndex]?.scrollIntoView({ block: "nearest" });
+  }, [activeSlashIndex, slashOpen]);
+
+  // Filling a command leaves the popover closed, so the next Enter sends it.
+  const fillSlashCommand = (next: string) => {
+    setDraft(next);
+    setSlashDismissedFor(next);
+    setSlashIndex(0);
+    textareaRef.current?.focus();
+  };
+
   const onComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slashOpen) {
+      const count = slashMatches.length;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        setSlashIndex((activeSlashIndex + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
+        return;
+      }
+      if (event.key === "Escape") { event.preventDefault(); setSlashDismissedFor(draft); return; }
+      if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) { event.preventDefault(); fillSlashCommand(activeSlashFill); return; }
+    }
     if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void submit(); }
+  };
+
+  const jumpToLatest = () => {
+    const node = transcriptRef.current;
+    jumpingRef.current = true;
+    pinnedRef.current = true;
+    setShowJump(false);
+    node?.scrollTo({ top: node.scrollHeight, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
 
   const chooseWorker = (worker: SwarmWorkerSummary) => {
@@ -522,21 +574,37 @@ export function ChatWorkspace() {
 
           {sessionGoal.goal ? <GoalPill goal={sessionGoal.goal} onPause={() => void goalAction(() => api.pauseGoal(sessionGoal.goal!.session_id))} onResume={() => void goalAction(() => api.resumeGoal(sessionGoal.goal!.session_id))} onClear={() => void goalAction(() => api.clearGoal(sessionGoal.goal!.session_id))} /> : null}
 
-          <div className="chat-stream" ref={transcriptRef} onScroll={(event) => { const node = event.currentTarget; pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 80; }} aria-live="polite">
+          <div className="chat-stream-wrap">
+          <div className="chat-stream" ref={transcriptRef} onScroll={(event) => {
+            const node = event.currentTarget;
+            const pinned = node.scrollHeight - node.scrollTop - node.clientHeight <= 80;
+            // A smooth jump passes through unpinned positions; keep the button hidden until it lands.
+            if (pinned) jumpingRef.current = false;
+            else if (jumpingRef.current) return;
+            pinnedRef.current = pinned;
+            if (showJump === pinned) setShowJump(!pinned);
+          }} onWheel={() => { jumpingRef.current = false; }} onTouchStart={() => { jumpingRef.current = false; }} aria-live="polite">
             <ChatTranscript sessionId={sessionId} sentAttachments={files.sentAttachments} draftAttachments={attachments} preparingAttachments={processingAttachments || isSending} onDeleteAttachment={(id) => void files.deleteSent(id)} messages={chat.messages} isProcessing={chat.isProcessing} elapsed={formatElapsed(elapsed)} completedSeconds={completedSeconds} hasOlder={chat.hasOlder} loadingOlder={chat.loadingOlder} onLoadOlder={() => void chat.loadOlder()} onOpenWorker={(id) => {
               const worker = chat.workers.find((item) => item.id === id);
               if (worker) chooseWorker(worker);
               else selectSession(id, { id, parent_id: session.id, short_name: shortId(id), title: "Worker", working_dir: session.working_dir, status: "Active", alive: true, last_active_at: Date.now(), created_at: null, is_internal: true });
             }} />
           </div>
+          {showJump && !slashOpen ? <button type="button" className="chat-jump-latest" onClick={jumpToLatest} aria-label="Scroll to latest message"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14" /><path d="m6 13 6 6 6-6" /></svg>Latest</button> : null}
+          </div>
 
           <form className={`chat-composer-wrap${dragActive ? " is-dragging" : ""}`} onSubmit={(event) => void submit(event)} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragActive(true); } }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false); }} onDrop={(event) => { event.preventDefault(); setDragActive(false); if (!isSending) void addFiles(Array.from(event.dataTransfer.files)); }}>
             {dragActive ? <div className="chat-drop-overlay" aria-hidden="true">Drop files to attach</div> : null}
             {attachments.length ? <div className="composer-attachments" aria-label="File attachments">{attachments.map((item) => <div className={`composer-attachment composer-attachment--${item.state}`} key={item.localId}><span className="attachment-file-icon" aria-hidden="true">↥</span><div className="attachment-copy"><span title={item.file.name}>{item.file.name}</span><small role={item.state === "error" ? "alert" : "status"}>{item.state === "uploading" ? "Uploading…" : item.state === "ready" ? "Ready" : `Error: ${item.error}`}</small></div><button type="button" aria-label={`Remove ${item.file.name}`} disabled={processingAttachments || isSending} onClick={() => { files.remove(item.localId); setAttachmentError(""); }}>×</button></div>)}</div> : null}
-            <textarea ref={textareaRef} rows={1} value={draft} onChange={(event) => { setDraft(event.target.value); setComposerError(""); event.currentTarget.style.height = "auto"; event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 190)}px`; }} onKeyDown={onComposerKeyDown} onPaste={(event) => {
+            {slashOpen ? <div id={slashListId} role="listbox" aria-label="Slash commands" className="slash-popover">
+              {slashMatches.map((command, index) => <div key={command.name} id={`${slashListId}-${index}`} role="option" aria-selected={index === activeSlashIndex} ref={(node) => { slashRowRefs.current[index] = node; }} className={`slash-command-row${index === activeSlashIndex ? " is-active" : ""}`} onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => setSlashIndex(index)} onClick={() => fillSlashCommand(command.args ? `${command.name} ` : command.name)}>
+                <span className="slash-command-name">{command.name}</span>{command.args ? <span className="slash-command-args">{command.args.trim()}</span> : null}<span className="slash-command-hint">{command.hint}</span>
+              </div>)}
+            </div> : null}
+            <textarea ref={textareaRef} rows={1} value={draft} onChange={(event) => { setDraft(event.target.value); setSlashIndex(0); setComposerError(""); event.currentTarget.style.height = "auto"; event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 190)}px`; }} onKeyDown={onComposerKeyDown} aria-controls={slashOpen ? slashListId : undefined} aria-activedescendant={slashOpen ? `${slashListId}-${activeSlashIndex}` : undefined} onPaste={(event) => {
               const files = Array.from(event.clipboardData.items).flatMap((item) => { const file = item.kind === "file" ? item.getAsFile() : null; return file ? [file] : []; });
               if (files.length) { event.preventDefault(); if (!isSending) void addFiles(files); }
-            }} placeholder="Message this session…  ·  /goal, /plan, /compact, /handoff" aria-label="Message this session" />
+            }} placeholder="Message this session…  ·  type / for commands" aria-label="Message this session" />
             {attachmentError || files.error ? <p className="composer-message composer-message--error" role="alert">{attachmentError || files.error}</p> : null}
             {attachments.some((item) => item.state === "error") ? <p className="composer-message" role="alert">Message held until all files are ready. <button type="button" className="attachment-retry" disabled={processingAttachments || isSending} onClick={() => { setAttachmentError(""); void files.retry(); }}>Retry failed uploads</button></p> : null}
             {files.error ? <button type="button" className="attachment-retry" onClick={() => void files.refresh()}>Reload session files</button> : null}

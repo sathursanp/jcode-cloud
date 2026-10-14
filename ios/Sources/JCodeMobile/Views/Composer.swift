@@ -12,6 +12,8 @@ struct Composer: View {
     let isProcessing: Bool
     let canSend: Bool
     let attachments: [DraftAttachment]
+    /// Slash commands matching the draft, from `AppModel.slashSuggestions`.
+    let suggestions: [ComposerCommand]
     /// Raw model id; the pill derives its display name and tier from it.
     let modelID: String
     let effort: String?
@@ -37,12 +39,6 @@ struct Composer: View {
     }
 
     private var sendEnabled: Bool { sendMode == .stop || canSend }
-
-    /// Shown while the first word is being typed, e.g. "/" or "/pl".
-    private var suggestions: [ComposerCommand] {
-        guard draft.hasPrefix("/"), !draft.contains(where: \.isWhitespace) else { return [] }
-        return ComposerCommand.all.filter { $0.name.hasPrefix(draft) }
-    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -137,7 +133,7 @@ struct Composer: View {
 
     private var suggestionList: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous)
-        return VStack(spacing: 0) {
+        let rows = VStack(spacing: 0) {
             ForEach(suggestions) { command in
                 Button { insertCommand(command) } label: {
                     HStack(spacing: 8) {
@@ -159,6 +155,13 @@ struct Composer: View {
                 .accessibilityHint(command.hint)
             }
         }
+        // Short lists size to their rows; longer ones scroll inside 4.5 rows (44 pt each), so the cut-off row hints at more.
+        return ViewThatFits(in: .vertical) {
+            rows
+            ScrollView(.vertical) { rows }
+                .scrollIndicators(.visible)
+        }
+        .frame(maxHeight: 198)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.surfaceElevated, in: shape)
         .overlay { shape.strokeBorder(Theme.border, lineWidth: 1) }

@@ -32,7 +32,16 @@ class Settings:
     usage_tz: str = "America/Toronto"
     graph_nodes: int = 1200
     gateway_ws: str = ""
-    handoff_url: str = "http://127.0.0.1:8090"
+    handoff_enabled: bool = True
+    handoff_port: int = 8090
+    handoff_state: str = "/home/ubuntu/.jcode/handoff.json"
+    handoff_discord_api: str = "https://discord.com/api/v10"
+    handoff_gateway_url: str = "wss://gateway.discord.gg/?v=10&encoding=json"
+    handoff_stream_url: str = "https://www.twitch.tv/5txtic"
+    handoff_stream_name: str = "working"
+    handoff_start_timeout: float = 7.0
+    handoff_network_timeout: float = 20.0
+    handoff_no_gateway: bool = False
     goals_dir: str = "/home/ubuntu/.jcode/goals"
     goal_judge_model: str = "claude:claude-opus-5-5"
     goal_judge_effort: str = "high"
@@ -41,6 +50,13 @@ class Settings:
 def _int_env(name: str, default: int) -> int:
     try:
         return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _float_env(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
     except (TypeError, ValueError):
         return default
 
@@ -76,7 +92,21 @@ def load_settings() -> Settings:
         usage_tz=os.environ.get("JCODE_USAGE_TZ", Settings.usage_tz),
         graph_nodes=_int_env("JCODE_GRAPH_NODES", Settings.graph_nodes),
         gateway_ws=os.environ.get("JCODE_GATEWAY_WS", Settings.gateway_ws),
-        handoff_url=os.environ.get("JCODE_HANDOFF_URL", Settings.handoff_url),
+        handoff_enabled=os.environ.get("JCODE_HANDOFF_ENABLED", "1") != "0",
+        handoff_port=_int_env("JCODE_HANDOFF_PORT", Settings.handoff_port),
+        handoff_state=os.path.expanduser(
+            os.environ.get("JCODE_HANDOFF_STATE", Settings.handoff_state)
+        ),
+        handoff_discord_api=os.environ.get("JCODE_HANDOFF_DISCORD_API", Settings.handoff_discord_api),
+        handoff_gateway_url=os.environ.get("JCODE_HANDOFF_GATEWAY_URL", Settings.handoff_gateway_url),
+        handoff_stream_url=os.environ.get("JCODE_HANDOFF_STREAM_URL", Settings.handoff_stream_url),
+        handoff_stream_name=os.environ.get("JCODE_HANDOFF_STREAM_NAME", Settings.handoff_stream_name),
+        handoff_start_timeout=_float_env("JCODE_HANDOFF_START_TIMEOUT", Settings.handoff_start_timeout),
+        handoff_network_timeout=_float_env(
+            "JCODE_HANDOFF_NETWORK_TIMEOUT", Settings.handoff_network_timeout
+        ),
+        handoff_no_gateway=os.environ.get("JCODE_HANDOFF_NO_GATEWAY", "").lower()
+        in {"1", "true", "yes", "on"},
         goals_dir=os.environ.get("JCODE_GOALS_DIR", Settings.goals_dir),
         goal_judge_model=os.environ.get("JCODE_GOAL_JUDGE_MODEL", Settings.goal_judge_model),
         goal_judge_effort=os.environ.get("JCODE_GOAL_JUDGE_EFFORT", Settings.goal_judge_effort),

@@ -484,6 +484,7 @@ def test_create_session_and_action_routes_return_service_results(monkeypatch):
         "detail": None,
         "deduplicated": False,
         "client_op_id": None,
+        "handoff": None,
     }
     assert dispatched[0]["images"] == [
         {"mime_type": "image/jpeg", "data_base64": "/9j/"}

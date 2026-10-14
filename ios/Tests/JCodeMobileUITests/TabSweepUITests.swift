@@ -104,12 +104,18 @@ final class TabSweepUITests: XCTestCase {
         let chatTitle = app.buttons["chat_title"]
         XCTAssertTrue(chatTitle.waitForExistence(timeout: 5), "Chat title should be tappable")
         chatTitle.tap()
-        let renameAlert = app.alerts["Rename session"]
-        XCTAssertTrue(renameAlert.waitForExistence(timeout: 5), "Tapping the chat title should open Rename session")
-        XCTAssertTrue(renameAlert.textFields["Title"].exists, "Rename alert should offer a title field")
+        let detailsTitle = app.buttons["session_details_title"]
+        XCTAssertTrue(detailsTitle.waitForExistence(timeout: 5), "Tapping the chat title should open session details")
+        XCTAssertTrue(app.buttons["session_details_handoff"].exists, "Session details should offer the Discord handoff")
+        capture("chat_session_details", app)
+        detailsTitle.tap()
+        let titleField = app.textFields["session_details_title_field"]
+        XCTAssertTrue(titleField.waitForExistence(timeout: 5), "Tapping the session name should start an inline rename")
         capture("chat_rename", app)
-        renameAlert.buttons["Cancel"].tap()
-        XCTAssertTrue(renameAlert.waitForNonExistence(timeout: 5), "Cancel should dismiss the rename alert")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(titleField.waitForNonExistence(timeout: 5), "Cancel should end the inline rename")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(detailsTitle.waitForNonExistence(timeout: 5), "Close should dismiss session details")
 
         let composer = app.textFields["composer_field"]
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "Chat composer should be available")

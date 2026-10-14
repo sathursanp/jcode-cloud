@@ -764,10 +764,12 @@ public struct CloudSessionActionResponse: Codable, Equatable, Sendable {
     public var detail: String?
     public var deduplicated: Bool?
     public var clientOpId: String?
+    /// The Discord thread, on a successful `handoff` action.
+    public var handoff: CloudHandoffThread?
 
     private enum CodingKeys: String, CodingKey {
         case ok, sessionId = "session_id", action, delivery, detail
-        case deduplicated, clientOpId = "client_op_id"
+        case deduplicated, clientOpId = "client_op_id", handoff
     }
 
     public init(from decoder: Decoder) throws {
@@ -779,6 +781,27 @@ public struct CloudSessionActionResponse: Codable, Equatable, Sendable {
         detail = c.optional(String.self, forKey: .detail)
         deduplicated = c.optional(Bool.self, forKey: .deduplicated)
         clientOpId = c.optional(String.self, forKey: .clientOpId)
+        handoff = c.optional(CloudHandoffThread.self, forKey: .handoff)
+    }
+}
+
+public struct CloudHandoffThread: Codable, Equatable, Sendable {
+    public var threadURL: String
+    public var threadName: String
+    public var channelName: String
+    public var guildName: String
+
+    private enum CodingKeys: String, CodingKey {
+        case threadURL = "thread_url", threadName = "thread_name"
+        case channelName = "channel_name", guildName = "guild_name"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        threadURL = c.value(String.self, forKey: .threadURL, default: "")
+        threadName = c.value(String.self, forKey: .threadName, default: "")
+        channelName = c.value(String.self, forKey: .channelName, default: "")
+        guildName = c.value(String.self, forKey: .guildName, default: "")
     }
 }
 

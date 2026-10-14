@@ -88,6 +88,14 @@ extension AppModel {
         else { send { .clear(id: $0) } }
     }
 
+    /// Commands suggested while the first word of the draft is typed, e.g. "/" or "/pl".
+    var slashSuggestions: [ComposerCommand] {
+        guard draft.hasPrefix("/"), !draft.contains(where: \.isWhitespace) else { return [] }
+        return ComposerCommand.all.filter { $0.name.hasPrefix(draft) }
+    }
+
+    var slashSuggestionsVisible: Bool { !slashSuggestions.isEmpty }
+
     func executeSlashCommand(_ input: String) async {
         let parts = input.split(maxSplits: 1, whereSeparator: \.isWhitespace).map(String.init)
         let command = parts.first ?? input
@@ -99,11 +107,52 @@ extension AppModel {
         case "/clear": clearConversation()
         case "/new": await createNewSession(title: argument.isEmpty ? nil : argument)
         case "/rename": renameSession(argument)
-        case "/model": if !argument.isEmpty { setModel(argument) }
-        case "/effort": if !argument.isEmpty { setReasoningEffort(argument) }
+        case "/model":
+            if argument.isEmpty { showModelPicker = true } else { setModel(argument) }
+        case "/effort":
+            if argument.isEmpty { showModelPicker = true } else { setReasoningEffort(argument) }
         case "/goal": await runGoalCommand(argument)
+        case "/handoff": await handOffSession(label: argument, announce: true)
         default: sendMessage(input)
         }
+    }
+
+    /// Hands the lead session off to a Discord thread. `announce` posts the outcome in the chat,
+    /// for `/handoff`; the details sheet shows it from `handoffs` instead.
+    func handOffSession(label: String? = nil, announce: Bool = false) async {
+        guard let client = cloudClient, let sessionID = parentSessionID ?? session.sessionID else { return }
+        let cleaned = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        handoffs[sessionID] = .sending
+        let failure: String
+        do {
+            let result = try await client.performSessionAction(
+                sessionID: sessionID,
+                action: "handoff",
+                content: cleaned.isEmpty ? nil : cleaned,
+                clientOpId: UUID().uuidString
+            )
+            if result.ok {
+                let threadURL = result.detail.flatMap { URL(string: $0) }.flatMap { $0.scheme?.hasPrefix("http") == true ? $0 : nil }
+                let thread = result.handoff
+                let fallbackName = cleaned.isEmpty ? (session.sessionTitle ?? "Session") : cleaned
+                let threadName = thread.map(\.threadName).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackName
+                let channel = thread.map(\.channelName).flatMap { $0.isEmpty ? nil : "#\($0)" }
+                let guild = thread.map(\.guildName).flatMap { $0.isEmpty ? nil : $0 }
+                let place = [guild, channel].compactMap { $0 }.joined(separator: " › ")
+                handoffs[sessionID] = .handedOff(
+                    threadURL: threadURL, threadName: threadName, place: place.isEmpty ? nil : place, at: Date()
+                )
+                if announce {
+                    session.notices.append(Notice(message: threadURL.map { "Handed off to Discord: \($0.absoluteString)" } ?? "Handed off to Discord"))
+                }
+                return
+            }
+            failure = result.detail ?? "Handoff failed."
+        } catch {
+            failure = error.localizedDescription
+        }
+        handoffs[sessionID] = .failed(failure)
+        if announce { session.errorBanner = "Handoff failed: \(failure)" }
     }
 
     func createNewSession(title: String? = nil) async {

@@ -39,7 +39,8 @@ extension AppModel {
                 in: session,
                 with: messages,
                 session: hydratedSession,
-                tokenTotals: page.tokenTotals
+                tokenTotals: page.tokenTotals,
+                socketOwnsTurn: session.phase == .connected && inspectingWorker?.id != sessionID
             )
             if inspectingWorker?.id == sessionID {
                 workerTranscript = hydrated.transcript

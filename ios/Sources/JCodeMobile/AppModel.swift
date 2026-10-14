@@ -12,6 +12,8 @@ final class AppModel {
     var servers: [ServerCredential]
     var activeServer: ServerCredential?
     var draft = ""
+    /// Model and reasoning effort sheet; opened by the model pill and by `/model` or `/effort` with no argument.
+    var showModelPicker = false
     var inspectingWorker: CloudSwarmWorker?
     var parentSessionID: String?
     var workerTranscript: [TranscriptEntry] = []
@@ -29,6 +31,8 @@ final class AppModel {
     var goalPollTask: Task<Void, Never>?
     /// A send tapped while `.elsewhere`: it goes out once the takeover connects.
     var sendAfterTakeover = false
+    /// Discord handoff per lead session ID, shown in the session details sheet.
+    var handoffs: [String: HandoffState] = [:]
 
     init(store: any CredentialStore = KeychainCredentialStore()) {
         self.store = store
@@ -38,6 +42,13 @@ final class AppModel {
     }
 
     var isConnected: Bool { session.phase == .connected }
+}
+
+enum HandoffState: Equatable {
+    case sending
+    /// `place` is "Server › #channel" when the API could look the names up.
+    case handedOff(threadURL: URL?, threadName: String, place: String?, at: Date)
+    case failed(String)
 }
 
 enum AppTab: String, CaseIterable, Identifiable {

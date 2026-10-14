@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -12,7 +13,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 try:
-    from . import attachments, brain, gateway_token, goals, graphs, sessions, tokens, usage
+    from . import attachments, brain, gateway_token, goals, graphs, handoff, sessions, tokens, usage
     from .models import (
         CreateSessionRequest,
         CreateSessionResponse,
@@ -34,6 +35,7 @@ except ImportError:  # pragma: no cover - supports `cd api` local imports
     import gateway_token
     import goals
     import graphs
+    import handoff
     import sessions
     import tokens
     import usage
@@ -103,8 +105,24 @@ def _live_commit() -> str | None:
     return result.stdout.strip()
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    handoff.start_services()
+    try:
+        yield
+    finally:
+        handoff.stop_services()
+
+
+def _require_loopback(request: Request) -> None:
+    # Loopback-only: proxied tailnet requests carry X-Forwarded-For.
+    client_host = request.client.host if request.client else ""
+    if client_host not in {"127.0.0.1", "::1", "testclient"} or request.headers.get("x-forwarded-for"):
+        raise HTTPException(403, "Forbidden")
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title="jcode API", version=API_VERSION)
+    app = FastAPI(title="jcode API", version=API_VERSION, lifespan=_lifespan)
     app.state.started_at = time.monotonic()
     app.state.commit = _live_commit()
 
@@ -139,6 +157,11 @@ def create_app() -> FastAPI:
             "uptime_secs": max(0.0, time.monotonic() - request.app.state.started_at),
             "commit": request.app.state.commit,
         }
+
+    @router.get("/handoff/status")
+    def get_handoff_status(request: Request):
+        _require_loopback(request)
+        return handoff.get_bridge().status()
 
     @router.get("/usage", response_model=UsageResponse)
     def get_usage(request: Request):

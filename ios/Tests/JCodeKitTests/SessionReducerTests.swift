@@ -665,3 +665,98 @@ private func event(_ line: String) -> ConnectionOutput {
     let none = try JSONDecoder().decode(CloudGoal?.self, from: Data("null".utf8))
     #expect(none == nil)
 }
+
+// MARK: - Turn phase
+
+@Test func turnPhaseFollowsLiveEvents() {
+    var state = SessionReducer.reduce(SessionState(), intent: .userSentMessage("go"))
+    #expect(state.turnPhase == "sending message")
+    state = run([event(#"{"type":"reasoning_delta","text":"hmm"}"#)], from: state)
+    #expect(state.turnPhase == "thinking")
+    state = run([event(#"{"type":"text_delta","text":"Running it"}"#)], from: state)
+    #expect(state.turnPhase == "streaming")
+    state = run([event(#"{"type":"tool_start","id":"t1","name":"bash"}"#)], from: state)
+    #expect(state.turnPhase == "bash")
+    state = run([event(#"{"type":"tool_done","id":"t1","name":"bash","output":"ok"}"#)], from: state)
+    #expect(state.turnPhase == "sending context")
+    state = run([event(#"{"type":"connection_phase","phase":"authenticating"}"#)], from: state)
+    #expect(state.turnPhase == "authenticating")
+    state = run([event(#"{"type":"done","id":1}"#)], from: state)
+    #expect(state.turnPhase == nil)
+    #expect(state.isProcessing == false)
+}
+
+@Test func messageEndBetweenModelCallsReadsSendingContext() {
+    var state = SessionReducer.reduce(SessionState(), intent: .userSentMessage("go"))
+    state = run([event(#"{"type":"text_delta","text":"x"}"#), event(#"{"type":"message_end"}"#)], from: state)
+    #expect(state.turnPhase == "sending context")
+    #expect(state.isProcessing)
+}
+
+@Test func statusDetailLabelsARunningTurn() {
+    var state = SessionReducer.reduce(SessionState(), intent: .userSentMessage("go"))
+    state = run([event(#"{"type":"status_detail","detail":"compacting"}"#)], from: state)
+    #expect(state.turnPhase == "compacting")
+}
+
+@Test func statusDetailLeavesAnIdleSessionUnlabelled() {
+    let state = run([event(#"{"type":"status_detail","detail":"compacting"}"#)])
+    #expect(state.turnPhase == nil)
+}
+
+@Test func interruptedClearsTurnPhase() {
+    var state = SessionReducer.reduce(SessionState(), intent: .userSentMessage("go"))
+    state = run([event(#"{"type":"tool_start","id":"t1","name":"bash"}"#), event(#"{"type":"interrupted"}"#)], from: state)
+    #expect(state.turnPhase == nil)
+    #expect(state.isProcessing == false)
+}
+
+@Test func errorClearsTurnPhase() {
+    var state = SessionReducer.reduce(SessionState(), intent: .userSentMessage("go"))
+    state = run([event(#"{"type":"error","id":1,"message":"boom"}"#)], from: state)
+    #expect(state.turnPhase == nil)
+}
+
+// MARK: - REST refresh during a turn
+
+private func idleSummary(_ id: String, status: String = "Active") -> CloudSessionSummary {
+    var summary = CloudSessionSummary()
+    summary.id = id
+    summary.status = status
+    return summary
+}
+
+private func busyState(_ id: String) -> SessionState {
+    var state = SessionState()
+    state.sessionID = id
+    state = SessionReducer.reduce(state, intent: .userSentMessage("go"))
+    return state
+}
+
+@Test func refreshKeepsBusyWhileSocketOwnsTurn() {
+    let state = SessionReducer.replaceTranscript(
+        in: busyState("s1"), with: [], session: idleSummary("s1"), socketOwnsTurn: true)
+    #expect(state.isProcessing)
+    #expect(state.turnStartedAt != nil)
+}
+
+@Test func refreshClearsBusyWithoutSocket() {
+    let state = SessionReducer.replaceTranscript(
+        in: busyState("s1"), with: [], session: idleSummary("s1"), socketOwnsTurn: false)
+    #expect(state.isProcessing == false)
+    #expect(state.turnPhase == nil)
+}
+
+@Test func refreshOfAnotherSessionDoesNotInheritBusy() {
+    let state = SessionReducer.replaceTranscript(
+        in: busyState("s1"), with: [], session: idleSummary("s2"), socketOwnsTurn: true)
+    #expect(state.isProcessing == false)
+}
+
+@Test func refreshRaisesBusyFromServerStatus() {
+    var state = SessionState()
+    state.sessionID = "s1"
+    state = SessionReducer.replaceTranscript(
+        in: state, with: [], session: idleSummary("s1", status: "running"), socketOwnsTurn: true)
+    #expect(state.isProcessing)
+}

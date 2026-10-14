@@ -12,6 +12,8 @@ struct TranscriptView: View {
     var keyboardVisible = false
     var onSuggestion: ((String) -> Void)? = nil
     var bottomInset: CGFloat = 0
+    /// Set while the composer shows slash suggestions, so the scroll-to-bottom button steps aside.
+    var hidesScrollToBottom = false
 
     @State private var isPinnedToBottom = true
 
@@ -97,14 +99,13 @@ struct TranscriptView: View {
                 guard keyboardVisible else { return }
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
-            .overlay(alignment: .bottomTrailing) {
-                if !isPinnedToBottom {
+            .overlay(alignment: .bottom) {
+                if !isPinnedToBottom && !hidesScrollToBottom {
                     ScrollToBottomButton {
                         withAnimation(.easeOut(duration: 0.15)) {
                             proxy.scrollTo("bottom", anchor: .bottom)
                         }
                     }
-                    .padding(.trailing, 16)
                     .padding(.bottom, 8)
                 }
             }
