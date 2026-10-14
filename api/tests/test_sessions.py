@@ -1690,13 +1690,29 @@ def test_handoff_action_posts_label_and_returns_thread_url(tmp_path, monkeypatch
 
     def start_handoff(sid, label):
         calls.append((sid, label))
-        return {"thread_url": "https://discord.com/channels/g/t", "already": False}
+        return {
+            "thread_url": "https://discord.com/channels/g/t",
+            "thread_name": "Custom label",
+            "channel_name": "handoffs",
+            "guild_name": "jcode",
+            "already": False,
+        }
 
     monkeypatch.setattr(handoff, "start_handoff", start_handoff)
 
     result = sessions.perform_session_action(session_id, {"action": "handoff", "content": "Custom label"})
 
-    assert result == {"ok": True, "delivery": "handoff", "detail": "https://discord.com/channels/g/t"}
+    assert result == {
+        "ok": True,
+        "delivery": "handoff",
+        "detail": "https://discord.com/channels/g/t",
+        "handoff": {
+            "thread_url": "https://discord.com/channels/g/t",
+            "thread_name": "Custom label",
+            "channel_name": "handoffs",
+            "guild_name": "jcode",
+        },
+    }
     assert calls == [(session_id, "Custom label")]
 
 

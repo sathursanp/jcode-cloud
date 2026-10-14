@@ -123,8 +123,15 @@ extension AppModel {
             )
             if result.ok {
                 let threadURL = result.detail.flatMap { URL(string: $0) }.flatMap { $0.scheme?.hasPrefix("http") == true ? $0 : nil }
-                let threadName = cleaned.isEmpty ? (session.sessionTitle ?? "Session") : cleaned
-                handoffs[sessionID] = .handedOff(threadURL: threadURL, threadName: threadName, at: Date())
+                let thread = result.handoff
+                let fallbackName = cleaned.isEmpty ? (session.sessionTitle ?? "Session") : cleaned
+                let threadName = thread.map(\.threadName).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackName
+                let channel = thread.map(\.channelName).flatMap { $0.isEmpty ? nil : "#\($0)" }
+                let guild = thread.map(\.guildName).flatMap { $0.isEmpty ? nil : $0 }
+                let place = [guild, channel].compactMap { $0 }.joined(separator: " › ")
+                handoffs[sessionID] = .handedOff(
+                    threadURL: threadURL, threadName: threadName, place: place.isEmpty ? nil : place, at: Date()
+                )
                 if announce {
                     session.notices.append(Notice(message: threadURL.map { "Handed off to Discord: \($0.absoluteString)" } ?? "Handed off to Discord"))
                 }

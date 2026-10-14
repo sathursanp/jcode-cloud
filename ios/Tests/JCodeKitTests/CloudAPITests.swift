@@ -277,6 +277,15 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     #expect(action.sessionId == "session_abc")
     #expect(action.deduplicated == true)
     #expect(action.clientOpId == "op-123")
+    #expect(action.handoff == nil)
+
+    let handoff = try decode(
+        CloudSessionActionResponse.self,
+        #"{"ok":true,"session_id":"session_abc","action":"handoff","delivery":"handoff","detail":"https://discord.com/channels/g/t","handoff":{"thread_url":"https://discord.com/channels/g/t","thread_name":"Fix reconnect","channel_name":"handoffs","guild_name":"jcode"}}"#
+    )
+    #expect(handoff.handoff?.threadName == "Fix reconnect")
+    #expect(handoff.handoff?.channelName == "handoffs")
+    #expect(handoff.handoff?.guildName == "jcode")
 
     let request = CloudSessionActionRequest(action: "message", content: "hello", clientOpId: "op-123")
     let requestJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any]

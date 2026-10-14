@@ -82,7 +82,9 @@ class FakeDiscord:
             return 200, {"id": "message-1", "content": body.get("content")}, 0
         if method == "GET" and re.search(r"/channels/[^/]+$", path):
             channel_id = path.rsplit("/", 1)[1]
-            return 200, {"id": channel_id, "guild_id": "guild-1"}, 0
+            return 200, {"id": channel_id, "guild_id": "guild-1", "name": "handoffs"}, 0
+        if method == "GET" and re.search(r"/guilds/[^/]+$", path):
+            return 200, {"id": path.rsplit("/", 1)[1], "name": "jcode"}, 0
         return 404, {"message": "Unknown route", "code": 0}, 0
 
     def start(self):
@@ -176,6 +178,8 @@ def test_start_returns_thread_url_with_guild_and_label_name(tmp_path, env):
         "thread_id": "thread-1",
         "thread_name": "Fix the login bug",
         "thread_url": "https://discord.com/channels/guild-1/thread-1",
+        "channel_name": "handoffs",
+        "guild_name": "jcode",
         "already": False,
     }
     assert env.discord.creates() == [{"name": "Fix the login bug", "type": 11}]
@@ -531,3 +535,35 @@ def test_ensure_log_handler_adds_one_handler_and_is_idempotent(monkeypatch):
     assert len(logger.handlers) == 1
     assert logger.propagate is False
     assert logger.level == logging.INFO
+
+
+def test_place_lookup_failure_still_hands_off_and_retries_later(env):
+    make_session(env.sessions_dir)
+    failing = {"on": True}
+
+    def hook(method, path, body):
+        if failing["on"] and method == "GET" and path.endswith("/guilds/guild-1"):
+            return 500, {"message": "boom"}, 0
+        return None
+
+    env.discord.hook = hook
+
+    first = handoff.start_handoff(SESSION_ID, "label")
+    assert first["thread_url"] == "https://discord.com/channels/guild-1/thread-1"
+    assert (first["channel_name"], first["guild_name"]) == ("", "")
+
+    failing["on"] = False
+    second = handoff.start_handoff(SESSION_ID, "label")
+    assert second["already"] is True
+    assert (second["channel_name"], second["guild_name"]) == ("handoffs", "jcode")
+
+
+def test_place_names_are_looked_up_once(env):
+    make_session(env.sessions_dir)
+    make_session(env.sessions_dir, "session_other_1700000000000_cd")
+
+    handoff.start_handoff(SESSION_ID, "one")
+    handoff.start_handoff("session_other_1700000000000_cd", "two")
+
+    guild_gets = [r for r in env.discord.requests if r["method"] == "GET" and "/guilds/" in r["path"]]
+    assert len(guild_gets) == 1

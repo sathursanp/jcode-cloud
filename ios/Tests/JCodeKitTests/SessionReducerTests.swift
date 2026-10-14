@@ -676,7 +676,7 @@ private func event(_ line: String) -> ConnectionOutput {
     state = run([event(#"{"type":"text_delta","text":"Running it"}"#)], from: state)
     #expect(state.turnPhase == "streaming")
     state = run([event(#"{"type":"tool_start","id":"t1","name":"bash"}"#)], from: state)
-    #expect(state.turnPhase == "running bash")
+    #expect(state.turnPhase == "bash")
     state = run([event(#"{"type":"tool_done","id":"t1","name":"bash","output":"ok"}"#)], from: state)
     #expect(state.turnPhase == "sending context")
     state = run([event(#"{"type":"connection_phase","phase":"authenticating"}"#)], from: state)

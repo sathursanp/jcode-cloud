@@ -338,6 +338,13 @@ class SessionActionRequest(APIModel):
         return self
 
 
+class HandoffThread(APIModel):
+    thread_url: str = ""
+    thread_name: str = ""
+    channel_name: str = ""
+    guild_name: str = ""
+
+
 class SessionActionResponse(APIModel):
     ok: bool
     session_id: str
@@ -346,6 +353,7 @@ class SessionActionResponse(APIModel):
     detail: str | None = None
     deduplicated: bool = False
     client_op_id: str | None = None
+    handoff: HandoffThread | None = None
 
 
 class SessionCounts(APIModel):

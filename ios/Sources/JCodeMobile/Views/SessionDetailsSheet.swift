@@ -297,8 +297,8 @@ struct SessionDetailsSheet: View {
     @ViewBuilder
     private var handoffSection: some View {
         switch handoff {
-        case .handedOff(let threadURL, let threadName, let at):
-            threadCard(url: threadURL, name: threadName, at: at)
+        case .handedOff(let threadURL, let threadName, let place, let at):
+            threadCard(url: threadURL, name: threadName, place: place, at: at)
         case .failed(let message):
             handoffButton
             VStack(alignment: .leading, spacing: 4) {
@@ -352,7 +352,7 @@ struct SessionDetailsSheet: View {
         .accessibilityIdentifier("session_details_handoff")
     }
 
-    private func threadCard(url: URL?, name: String, at: Date) -> some View {
+    private func threadCard(url: URL?, name: String, place: String?, at: Date) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 Image(systemName: "bubble.left.and.bubble.right.fill")
@@ -373,7 +373,8 @@ struct SessionDetailsSheet: View {
                         .font(Theme.sans(15, weight: .semibold))
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
-                    Text("Discord thread")
+                    Text(place ?? "Discord thread")
+                        .lineLimit(1)
                         .font(Theme.sans(12))
                         .foregroundStyle(Theme.textSecondary)
                 }

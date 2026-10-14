@@ -132,8 +132,8 @@ public struct SessionState: Equatable, Sendable {
     public var statusDetail: String?
     /// Live turn-level provider phase (e.g. "authenticating", "waiting").
     public var serverPhase: String?
-    /// What the running turn is doing, as the web chat header labels it: "thinking", "streaming",
-    /// "running bash", "sending context". Nil when no turn is running.
+    /// What the running turn is doing: "thinking", "streaming", a tool name such as "bash",
+    /// "sending context". Nil when no turn is running.
     public var turnPhase: String?
     public var errorBanner: String?
     public var notices: [Notice]
@@ -402,7 +402,7 @@ public enum SessionReducer {
             withStreamingAssistant(&state) { $0.text = text }
 
         case .toolStart(let id, let name):
-            state.turnPhase = "running \(name)"
+            state.turnPhase = name
             withStreamingAssistant(&state) { entry in
                 entry.toolCalls.append(.init(id: id, name: name))
             }
@@ -415,7 +415,7 @@ public enum SessionReducer {
             }
 
         case .toolExec(let id, let name):
-            state.turnPhase = "running \(name)"
+            state.turnPhase = name
             withStreamingAssistant(&state) { entry in
                 if let index = entry.toolCalls.firstIndex(where: { $0.id == id }) {
                     entry.toolCalls[index].status = .running

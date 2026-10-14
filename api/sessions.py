@@ -2267,7 +2267,17 @@ def _send_handoff(session_id: str, content: str, data: dict) -> dict:
         result = handoff.start_handoff(session_id, label)
     except Exception as exc:
         return {"ok": False, "detail": str(exc) or type(exc).__name__}
-    return {"ok": True, "delivery": "handoff", "detail": str(result.get("thread_url") or "Handoff started")}
+    return {
+        "ok": True,
+        "delivery": "handoff",
+        "detail": str(result.get("thread_url") or "Handoff started"),
+        "handoff": {
+            "thread_url": str(result.get("thread_url") or ""),
+            "thread_name": str(result.get("thread_name") or label),
+            "channel_name": str(result.get("channel_name") or ""),
+            "guild_name": str(result.get("guild_name") or ""),
+        },
+    }
 
 
 def _get_session_dispatch_lock(session_id: str) -> threading.Lock:

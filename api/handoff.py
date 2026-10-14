@@ -269,6 +269,9 @@ class DiscordREST:
     def get_channel(self, channel_id: str, timeout: float | None = None) -> dict:
         return self.request("GET", "/channels/%s" % channel_id, timeout=timeout)
 
+    def get_guild(self, guild_id: str, timeout: float | None = None) -> dict:
+        return self.request("GET", "/guilds/%s" % guild_id, timeout=timeout)
+
     def post_message(self, channel_id: str, content: str) -> dict:
         return self.request("POST", "/channels/%s/messages" % channel_id, {"content": content})
 
@@ -515,6 +518,7 @@ class Bridge:
         self._sequence: int | None = None
         self._resume_url = self.gateway_url
         self._guild_id: str | None = None
+        self._place_names: dict[str, str] | None = None
         self._session_locks: dict[str, threading.Lock] = {}
         self._session_locks_guard = threading.Lock()
         self.gateway_thread: threading.Thread | None = None
@@ -608,6 +612,26 @@ class Bridge:
         self._guild_id = str(guild_id)
         return self._guild_id
 
+    def _place(self) -> dict[str, str]:
+        """Server and channel names for the handoff channel, for display only.
+
+        Best effort: a failed lookup returns empty names and is retried on the next handoff.
+        """
+        if self._place_names is not None:
+            return self._place_names
+        try:
+            channel = self.rest.get_channel(self.channel_id, timeout=THREAD_LOOKUP_TIMEOUT)
+            guild_id = str(channel.get("guild_id") or self._guild_id or "")
+            guild = self.rest.get_guild(guild_id, timeout=THREAD_LOOKUP_TIMEOUT) if guild_id else {}
+        except DiscordError:
+            LOG.warning("could not look up the handoff channel and server names")
+            return {"channel_name": "", "guild_name": ""}
+        self._place_names = {
+            "channel_name": str(channel.get("name") or ""),
+            "guild_name": str(guild.get("name") or ""),
+        }
+        return self._place_names
+
     def _create_record(self, session_id: str, label: str, short_name: str) -> dict:
         name = self._thread_name(session_id, label, short_name)
         try:
@@ -625,6 +649,7 @@ class Bridge:
             "label": label,
             "session_id": session_id,
             "started_at": int(time.time()),
+            **self._place(),
         }
 
     def start_handoff(self, session_id, label="") -> dict:
@@ -638,7 +663,11 @@ class Bridge:
             if record is not None:
                 alive = self._thread_alive(record)
                 if alive is not False:
-                    return _start_result(record, already=True)
+                    place = self._place()
+                    return _start_result(
+                        {**record, **{key: record.get(key) or value for key, value in place.items()}},
+                        already=True,
+                    )
                 self.state.remove(session_id)
             short_name = self._short_name(self._session_path(session_id))
             record = self._create_record(session_id, label, short_name)
@@ -933,6 +962,8 @@ def _start_result(record: dict, already: bool) -> dict:
         "thread_id": str(record.get("thread_id", "")),
         "thread_name": str(record.get("thread_name", "")),
         "thread_url": str(record.get("thread_url", "")),
+        "channel_name": str(record.get("channel_name", "")),
+        "guild_name": str(record.get("guild_name", "")),
         "already": bool(already),
     }
 

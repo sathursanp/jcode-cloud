@@ -44,7 +44,8 @@ final class AppModel {
 
 enum HandoffState: Equatable {
     case sending
-    case handedOff(threadURL: URL?, threadName: String, at: Date)
+    /// `place` is "Server › #channel" when the API could look the names up.
+    case handedOff(threadURL: URL?, threadName: String, place: String?, at: Date)
     case failed(String)
 }
 
