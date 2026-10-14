@@ -1476,3 +1476,107 @@ pre.activity-pill-body,
 .goal-pill button svg { width: 13px; height: 13px; }
 @keyframes goal-pulse { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .goal-pill-judging { animation: none; } }
+
+/* Slash-command suggestions above the composer. */
+.slash-popover {
+  position: absolute;
+  z-index: 8;
+  bottom: calc(100% + 6px);
+  left: 14px;
+  right: 14px;
+  display: grid;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-float);
+  scrollbar-color: var(--hairline) transparent;
+  scrollbar-width: thin;
+}
+
+.slash-command-row {
+  display: flex;
+  min-height: 40px;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.slash-command-row.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
+}
+
+.slash-command-name,
+.slash-command-args {
+  flex: 0 0 auto;
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+}
+
+.slash-command-name { color: var(--ink); font-weight: 550; }
+.slash-command-args { color: var(--ink-muted); font-size: 11px; }
+
+.slash-command-hint {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 12px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Transcript wrapper that anchors the jump-to-latest button. */
+.chat-stream-wrap {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.chat-jump-latest {
+  position: absolute;
+  z-index: 2;
+  bottom: 14px;
+  left: 50%;
+  display: inline-flex;
+  height: 36px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-float);
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 550;
+  transform: translateX(-50%);
+  animation: chat-jump-in var(--dur-fast) var(--ease-out);
+}
+
+.chat-jump-latest:hover { color: var(--accent); }
+
+.chat-jump-latest:focus-visible,
+.slash-command-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@keyframes chat-jump-in {
+  from { opacity: 0; transform: translate(-50%, 6px) scale(0.96); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-jump-latest { animation: none; }
+}
