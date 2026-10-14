@@ -27,6 +27,7 @@ import struct
 import threading
 import time
 import tomllib
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -36,6 +37,11 @@ try:
 except ImportError:  # pragma: no cover - supports `cd api` local imports
     import config as _config
 
+try:
+    from . import handoff_embeds as he
+except ImportError:  # pragma: no cover - supports `cd api` local imports
+    import handoff_embeds as he
+
 LOG = logging.getLogger("jcode.handoff")
 GATEWAY_INTENTS = 37377
 MESSAGE_LIMIT = 2000
@@ -43,6 +49,10 @@ MAX_HTTP_BODY = 4 * 1024 * 1024
 THREAD_NAME_LIMIT = 100
 THREAD_LOOKUP_TIMEOUT = 3.0
 RELAY_ATTEMPTS = 3
+LIVE_MAX_SECONDS = 3 * 3600
+LIVE_REFRESH_SECONDS = 30.0
+REPLY_MEMORY = 20
+FAILURE_MEMORY = 20
 SESSION_ID_PATTERN = re.compile(r"session_[A-Za-z0-9_-]+")
 GATEWAY_RESUME_QUERY = "v=10&encoding=json"
 
@@ -56,6 +66,13 @@ class HandoffError(RuntimeError):
         self.message = message
 
 
+def _float_or_none(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class DiscordError(RuntimeError):
     def __init__(
         self,
@@ -64,11 +81,13 @@ class DiscordError(RuntimeError):
         status: int | None = None,
         discord_message: str | None = None,
         timeout: bool = False,
+        retry_after: float | None = None,
     ):
         super().__init__(message)
         self.status = status
         self.discord_message = discord_message
         self.timeout = timeout
+        self.retry_after = retry_after
 
 
 def _sessions_module():
@@ -78,6 +97,38 @@ def _sessions_module():
     except ImportError:  # pragma: no cover - supports `cd api` local imports
         import sessions
     return sessions
+
+
+def _goals_module():
+    try:
+        from . import goals
+    except ImportError:  # pragma: no cover - supports `cd api` local imports
+        import goals
+    return goals
+
+
+def _models_module():
+    try:
+        from . import models
+    except ImportError:  # pragma: no cover - supports `cd api` local imports
+        import models
+    return models
+
+
+def _usage_module():
+    try:
+        from . import usage
+    except ImportError:  # pragma: no cover - supports `cd api` local imports
+        import usage
+    return usage
+
+
+def _tokens_module():
+    try:
+        from . import tokens
+    except ImportError:  # pragma: no cover - supports `cd api` local imports
+        import tokens
+    return tokens
 
 
 def _validate_session_id(session_id) -> str:
@@ -94,6 +145,13 @@ def _read_safety_config(path: str) -> dict:
         return {}
     safety = config.get("safety") if isinstance(config, dict) else None
     return safety if isinstance(safety, dict) else {}
+
+
+def _live_interval(value: str | None) -> float:
+    try:
+        return max(1.0, float(value)) if value else 5.0
+    except ValueError:
+        return 5.0
 
 
 def load_settings() -> dict:
@@ -124,6 +182,9 @@ def load_settings() -> dict:
         "start_timeout": base.handoff_start_timeout,
         "network_timeout": base.handoff_network_timeout,
         "no_gateway": base.handoff_no_gateway,
+        "allowed_users": {part.strip() for part in os.environ.get("JCODE_HANDOFF_ALLOWED_USERS", "").split(",")} - {""},
+        "web_url": os.environ.get("JCODE_HANDOFF_WEB_URL", "").strip(),
+        "live_interval": _live_interval(os.environ.get("JCODE_HANDOFF_LIVE_INTERVAL")),
     }
 
 
@@ -191,6 +252,20 @@ class StateStore:
             self._write_unlocked(active)
             return True
 
+    def update(self, session_id: str, fn: Callable[[dict], dict | None]) -> dict | None:
+        """Apply ``fn`` to a copy of the record under the lock.  A None result means no change."""
+        with self.lock:
+            active = self._read_unlocked()
+            record = active.get(session_id)
+            if record is None:
+                return None
+            updated = fn(dict(record))
+            if updated is None:
+                return record
+            active[session_id] = dict(updated)
+            self._write_unlocked(active)
+            return dict(updated)
+
 
 class DiscordREST:
     def __init__(self, base_url: str, token: str, timeout: float):
@@ -214,7 +289,7 @@ class DiscordREST:
             )
         return http.client.HTTPConnection(self.host, self.port, timeout=timeout)
 
-    def request(self, method: str, path: str, payload: dict | None = None, timeout: float | None = None) -> dict:
+    def request(self, method: str, path: str, payload: dict | list | None = None, timeout: float | None = None) -> dict:
         if not self.token:
             raise DiscordError("Discord bot token is not configured")
         target = self.prefix + "/" + path.lstrip("/")
@@ -239,16 +314,21 @@ class DiscordREST:
             connection.close()
         if not 200 <= response.status < 300:
             discord_message = None
+            retry_after = None
             try:
                 parsed = json.loads(raw.decode("utf-8")) if raw else {}
-                if isinstance(parsed, dict) and parsed.get("message"):
-                    discord_message = str(parsed["message"])
             except (UnicodeDecodeError, ValueError):
-                discord_message = None
+                parsed = {}
+            if isinstance(parsed, dict):
+                if parsed.get("message"):
+                    discord_message = str(parsed["message"])
+                if response.status == 429:
+                    retry_after = _float_or_none(parsed.get("retry_after"))
             raise DiscordError(
                 "Discord HTTP %d" % response.status,
                 status=response.status,
                 discord_message=discord_message,
+                retry_after=retry_after,
             )
         if not raw:
             return {}
@@ -272,8 +352,24 @@ class DiscordREST:
     def get_guild(self, guild_id: str, timeout: float | None = None) -> dict:
         return self.request("GET", "/guilds/%s" % guild_id, timeout=timeout)
 
-    def post_message(self, channel_id: str, content: str) -> dict:
-        return self.request("POST", "/channels/%s/messages" % channel_id, {"content": content})
+    def post_message(self, channel_id: str, payload: str | dict) -> dict:
+        body = {"content": payload} if isinstance(payload, str) else payload
+        return self.request("POST", "/channels/%s/messages" % channel_id, body)
+
+    def edit_message(self, channel_id: str, message_id: str, payload: dict) -> dict:
+        return self.request("PATCH", "/channels/%s/messages/%s" % (channel_id, message_id), payload)
+
+    def edit_channel(self, channel_id: str, payload: dict) -> dict:
+        return self.request("PATCH", "/channels/%s" % channel_id, payload)
+
+    def interaction_callback(self, interaction_id: str, token: str, payload: dict) -> dict:
+        return self.request("POST", "/interactions/%s/%s/callback" % (interaction_id, token), payload)
+
+    def edit_original(self, application_id: str, token: str, payload: dict) -> dict:
+        return self.request("PATCH", "/webhooks/%s/%s/messages/@original" % (application_id, token), payload)
+
+    def put_guild_commands(self, application_id: str, guild_id: str, commands: list) -> dict:
+        return self.request("PUT", "/applications/%s/guilds/%s/commands" % (application_id, guild_id), commands)
 
 
 def split_discord_text(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
@@ -496,6 +592,133 @@ def _to_handoff_error(exc: DiscordError) -> HandoffError:
     return HandoffError(502, "Discord network request failed")
 
 
+_LIVE_KEYS = ("live_message_id", "live_started_at", "live_hash", "live_edited_at", "turn_started_at")
+# command or component name -> (option name, session action, action key, label)
+_SETTINGS = {
+    "model": ("model", "set_model", "model", "Model"),
+    "effort": ("level", "set_reasoning_effort", "effort", "Effort"),
+}
+_SESSION_COMMANDS = frozenset({"status", "model", "effort", "usage", "swarm", "goal", "plan", "rename", "stop", "release"})
+
+
+def plan_prompt(goal: str) -> str:
+    """Planning instructions for /plan.  The wording matches planPrompt in the web app."""
+    goal = goal.strip()
+    if goal:
+        goal_line = f"Goal: {goal}\n\n"
+    else:
+        goal_line = (
+            "Goal: produce a plan for the task or request currently in focus in this session. If the goal is "
+            "ambiguous, infer the most useful interpretation from the recent conversation and repo state, and "
+            "state your assumption.\n\n"
+        )
+    return (
+        "You are entering planning mode.\n\n"
+        + goal_line
+        + "Your job is to produce a clear, concrete, actionable plan. Do NOT implement anything yet: do not edit "
+        "files, write patches, or change git state. You may freely read, search, run read-only commands, and "
+        "analyze the codebase so the plan is grounded in how things actually work.\n\n"
+        "When the plan is ready, present it directly in your reply inside a fenced code block whose language is "
+        "`plan` (```plan ... ```). Structure the plan inside the block with these sections: a top-level "
+        "`# <short plan title>` heading, then Goal, Scope / affected areas, Approach (concrete ordered steps), "
+        "Validation (how each part will be verified), and Open questions / decisions.\n\n"
+        "Keep it tight and high-signal. Avoid speculative rewrites and busywork. After presenting the plan card, "
+        "stop and wait for the user. Do not start implementing.\n\n"
+        "Only once the user approves, use the `todo` tool to turn the plan into an executable todo list and then "
+        "begin the work."
+    )
+
+
+def _live_hash(payload: dict) -> str:
+    """Hash of a live card without its author line, which carries the elapsed time."""
+    embeds = [{key: value for key, value in embed.items() if key != "author"} for embed in payload.get("embeds", [])]
+    return hashlib.sha1(json.dumps({**payload, "embeds": embeds}, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _strip_live(record: dict) -> dict:
+    for key in _LIVE_KEYS:
+        record.pop(key, None)
+    return record
+
+
+def _act(session_id: str, action: dict) -> dict:
+    """perform_session_action as a result dict.  Exceptions become a failed result."""
+    try:
+        result = _sessions_module().perform_session_action(session_id, action)
+    except Exception as exc:
+        detail = getattr(exc, "detail", None) or str(exc) or type(exc).__name__
+        return {"ok": False, "detail": str(detail)}
+    return result if isinstance(result, dict) else {"ok": False, "detail": "no result"}
+
+
+def _switch_notice(label: str, value: str, result: dict) -> dict:
+    if result.get("ok") is True:
+        return he.notice_payload(f"{label} switched to `{value}`", "", he.GREEN)
+    return he.notice_payload(f"Couldn't switch {label.lower()}", str(result.get("detail") or "Unknown error"), he.RED)
+
+
+def _focused_option(interaction_data: dict) -> dict | None:
+    for option in interaction_data.get("options") or []:
+        if option.get("focused"):
+            return option
+        for child in option.get("options") or []:
+            if child.get("focused"):
+                return child
+    return None
+
+
+def _autocomplete_choices(interaction_data: dict) -> list[dict]:
+    focused = _focused_option(interaction_data)
+    if not focused:
+        return []
+    raw = str(focused.get("value") or "").strip()
+    try:
+        if focused.get("name") == "model":
+            entries = (_sessions_module().get_models() or {}).get("models") or []
+            choices = []
+            for entry in entries:
+                if not isinstance(entry, dict) or not entry.get("available") or not entry.get("id"):
+                    continue
+                model_id = str(entry["id"])
+                label = str(entry.get("label") or entry.get("model") or model_id)
+                texts = (model_id, label, str(entry.get("model") or ""))
+                if raw and not any(raw.lower() in text.lower() for text in texts):
+                    continue
+                choices.append({"name": label[:100], "value": model_id[:100]})
+            return choices[:25]
+        if focused.get("name") == "session":
+            found = _sessions_module().get_sessions(limit=25, query=raw or None)
+            choices = []
+            for entry in found.get("sessions") or []:
+                session_id = str(entry.get("id") or "")
+                if session_id:
+                    title = str(entry.get("title") or entry.get("short_name") or session_id)
+                    choices.append({"name": title[:100], "value": session_id[:100]})
+            return choices[:25]
+    except Exception:
+        LOG.warning("handoff autocomplete failed", exc_info=True)
+    return []
+
+
+def _usage_now() -> dict:
+    try:
+        usage = _usage_module().get_usage()
+    except Exception as exc:
+        usage = {"error": str(exc) or type(exc).__name__}
+    try:
+        tokens = _tokens_module().get_tokens()
+    except Exception:
+        tokens = {}
+    return he.usage_payload(usage, tokens)
+
+
+def _models_now() -> dict:
+    try:
+        return _sessions_module().get_models() or {}
+    except Exception:
+        return {}
+
+
 class Bridge:
     def __init__(self, settings: dict | None = None):
         self.settings = settings if settings is not None else load_settings()
@@ -508,6 +731,9 @@ class Bridge:
         self.channel_id = str(self.settings["channel"])
         self.start_timeout = float(self.settings["start_timeout"])
         self.gateway_url = str(self.settings["gateway"])
+        self.allowed_users: set[str] = set(self.settings.get("allowed_users") or ())
+        self.web_url = str(self.settings.get("web_url") or "")
+        self.live_interval = float(self.settings.get("live_interval", 5.0))
         self.relay_backoff = 1.0
         self.stop_event = threading.Event()
         self._connected = False
@@ -518,12 +744,16 @@ class Bridge:
         self._sequence: int | None = None
         self._resume_url = self.gateway_url
         self._guild_id: str | None = None
+        self._application_id: str | None = None
+        # Earliest next edit of each live card.  Kept in memory so idle ticks never rewrite the state file.
+        self._live_next: dict[str, float] = {}
         self._place_names: dict[str, str] | None = None
         self._session_locks: dict[str, threading.Lock] = {}
         self._session_locks_guard = threading.Lock()
         self.gateway_thread: threading.Thread | None = None
         self._relay_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="handoff-relay")
         self._post_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="handoff-post")
+        self._interaction_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="handoff-interaction")
 
     # Gateway state -------------------------------------------------------
 
@@ -672,13 +902,7 @@ class Bridge:
             short_name = self._short_name(self._session_path(session_id))
             record = self._create_record(session_id, label, short_name)
             self.state.put(session_id, record)
-            self._post_pool.submit(
-                self._post_text,
-                record["thread_id"],
-                "Jcode handoff: %s\nSession: %s\n"
-                "Reply here to send text to the session.\n"
-                "Messages beginning with ! stay in Discord and are not injected." % (label or session_id, session_id),
-            )
+            self._post_pool.submit(self._post_opened, record)
             return _start_result(record, already=False)
 
     def stop_handoff(self, session_id) -> dict:
@@ -694,22 +918,226 @@ class Bridge:
         record = self.state.get(session_id)
         if record is None:
             raise HandoffError(404, "no active handoff")
-        self._post_pool.submit(self._post_text, str(record.get("thread_id", "")), text)
+        self._post_pool.submit(self._post_reply, session_id, text)
 
     def _post_text(self, thread_id: str, text: str) -> bool:
-        for chunk in split_discord_text(text):
+        return self._post_chunks(thread_id, split_discord_text(text))
+
+    def _post_chunks(self, channel_id: str, chunks: list[str]) -> bool:
+        for chunk in chunks:
             try:
-                self.rest.post_message(thread_id, chunk)
+                self.rest.post_message(channel_id, chunk)
             except DiscordError as exc:
-                LOG.warning("handoff post to thread %s failed: %s", thread_id, exc)
+                LOG.warning("handoff post to %s failed: %s", channel_id, exc)
                 return False
         return True
+
+    def _meta(self, session_id: str) -> dict | None:
+        try:
+            return _sessions_module().get_session_meta(session_id)
+        except Exception:
+            return None
+
+    def _goal(self, session_id: str) -> dict | None:
+        try:
+            goals = _goals_module()
+            goal = goals.load_goal(session_id)
+            return goals.public_goal(goal) if goal else None
+        except Exception:
+            return None
+
+    def _post_payload(self, channel_id: str, payload: dict, fallback_text: str) -> str | None:
+        """Post an embed card and return its message id.  A 400 is retried as plain text."""
+        try:
+            posted = self.rest.post_message(channel_id, payload)
+        except DiscordError as exc:
+            if exc.status != 400:
+                LOG.warning("handoff post to %s failed: %s", channel_id, exc)
+                return None
+            LOG.warning("handoff card rejected by Discord, posting plain text: %s", exc)
+            self._post_chunks(channel_id, he.plain_fallback(fallback_text))
+            return None
+        return str(posted.get("id") or "") or None
+
+    def _post_opened(self, record: dict) -> None:
+        session_id = str(record["session_id"])
+        label = str(record.get("label") or "")
+        web_link = f"{self.web_url.rstrip('/')}/chat?session={session_id}" if self.web_url else None
+        fallback = (
+            "Jcode handoff: %s\nSession: %s\n"
+            "Reply here to send text to the session.\n"
+            "Messages beginning with ! stay in Discord and are not injected." % (label or session_id, session_id)
+        )
+        payload = he.opened_payload(record, self._meta(session_id), web_link)
+        self._post_payload(str(record["thread_id"]), payload, fallback)
+
+    def _edit_quietly(self, channel_id: str, message_id: str, payload: dict) -> None:
+        try:
+            self.rest.edit_message(channel_id, message_id, payload)
+        except DiscordError as exc:
+            LOG.warning("could not edit handoff card %s: %s", message_id, exc)
+
+    def _set_live(self, session_id: str, **fields) -> None:
+        self.state.update(session_id, lambda record: {**record, **fields})
+
+    def _record_failure(self, session_id: str, thread_id: str, message_id: str, text: str, reason: str) -> None:
+        def keep(record: dict) -> dict:
+            failed = dict(record.get("failed") or {})
+            failed.pop(message_id, None)
+            failed[message_id] = text
+            record["failed"] = dict(list(failed.items())[-FAILURE_MEMORY:])
+            return record
+
+        self.state.update(session_id, keep)
+        self._post_payload(
+            thread_id,
+            he.error_payload(reason, retry_custom_id="jc:retry:" + message_id),
+            "[handoff] Unable to deliver that message (%s)" % reason,
+        )
+
+    # Live "Working…" card -------------------------------------------------
+
+    def start_live_loop(self) -> None:
+        threading.Thread(target=self._live_loop, name="handoff-live", daemon=True).start()
+
+    def _live_loop(self) -> None:
+        while not self.stop_event.wait(self.live_interval):
+            for session_id, record in self.state.snapshot().items():
+                if not record.get("live_message_id"):
+                    continue
+                try:
+                    self._tick_live(session_id)
+                except Exception:
+                    LOG.warning("live card update failed for %s", session_id, exc_info=True)
+
+    def _start_live(self, session_id: str, thread_id: str, started: float) -> None:
+        with self._session_lock(session_id):
+            record = self.state.get(session_id)
+            if record is None or float(record.get("last_reply_at") or 0) >= started:
+                return
+            if record.get("live_message_id"):
+                if not record.get("turn_started_at"):
+                    self._set_live(session_id, turn_started_at=started)
+                return
+            now = time.time()
+            payload = he.live_payload(session_id, self._meta(session_id), self._goal(session_id), 0)
+            message_id = self._post_payload(thread_id, payload, "Working…")
+            if message_id:
+                self._set_live(
+                    session_id,
+                    live_message_id=message_id,
+                    live_started_at=started,
+                    turn_started_at=started,
+                    live_hash=_live_hash(payload),
+                    live_edited_at=now,
+                )
+                self._live_next[session_id] = now + self.live_interval
+
+    def _tick_live(self, session_id: str) -> None:
+        with self._session_lock(session_id):
+            record = self.state.get(session_id)
+            if not record or not record.get("live_message_id"):
+                return
+            now = time.time()
+            if now < self._live_next.get(session_id, 0.0):
+                return
+            started = float(record.get("live_started_at") or now)
+            if now - started > LIVE_MAX_SECONDS:
+                notice = he.notice_payload("No reply received", "The turn ran too long to track here.", he.GREY)
+                self._edit_quietly(str(record.get("thread_id", "")), str(record["live_message_id"]), notice)
+                self.state.update(session_id, _strip_live)
+                return
+            thread_id = str(record.get("thread_id", ""))
+            message_id = str(record["live_message_id"])
+            payload = he.live_payload(session_id, self._meta(session_id), self._goal(session_id), now - started)
+            digest = _live_hash(payload)
+            if digest == record.get("live_hash") and now - float(record.get("live_edited_at") or 0) < LIVE_REFRESH_SECONDS:
+                self._live_next[session_id] = now + self.live_interval
+                return
+            self._live_next[session_id] = now + self.live_interval
+            try:
+                self.rest.edit_message(thread_id, message_id, payload)
+            except DiscordError as exc:
+                if exc.status == 404:
+                    new_id = self._post_payload(thread_id, payload, "Working…")
+                    if new_id:
+                        self._set_live(
+                            session_id,
+                            live_message_id=new_id,
+                            live_hash=digest,
+                            live_edited_at=now,
+                        )
+                    else:
+                        self.state.update(session_id, _strip_live)
+                elif exc.status == 429:
+                    self._live_next[session_id] = now + (exc.retry_after or self.live_interval)
+                else:
+                    LOG.warning("live card edit failed for %s: %s", session_id, exc)
+                return
+            self._set_live(session_id, live_hash=digest, live_edited_at=now)
+
+    def _end_live(self, session_id: str, payload: dict) -> None:
+        with self._session_lock(session_id):
+            record = self.state.get(session_id)
+            if not record or not record.get("live_message_id"):
+                return
+            self._edit_quietly(str(record.get("thread_id", "")), str(record["live_message_id"]), payload)
+            self.state.update(session_id, _strip_live)
+
+    # Turn-end reply -------------------------------------------------------
+
+    def _post_reply(self, session_id: str, text: str) -> None:
+        with self._session_lock(session_id):
+            record = self.state.get(session_id)
+            if record is None:
+                return
+            thread_id = str(record.get("thread_id", ""))
+            live_id = str(record.get("live_message_id") or "")
+            now = time.time()
+            goal = self._goal(session_id)
+            turn_started = record.get("turn_started_at")
+            turn_seconds = now - float(turn_started) if turn_started else None
+            pages = he.paginate(text) or ["(no output)"]
+            fields = he.session_fields(self._meta(session_id), goal, turn_seconds=turn_seconds)
+            goal_text = he.goal_line(goal)
+            payload = he.reply_payload(session_id, pages, 0, fields, goal_text=goal_text)
+            message_id: str | None = None
+            if live_id:
+                try:
+                    self.rest.edit_message(thread_id, live_id, payload)
+                    message_id = live_id
+                except DiscordError as exc:
+                    if exc.status == 400:
+                        LOG.warning("reply card rejected, posting plain text: %s", exc)
+                        self._post_chunks(thread_id, he.plain_fallback(text))
+                        notice = he.notice_payload("Turn complete", "The reply is posted below as plain text.")
+                        self._edit_quietly(thread_id, live_id, notice)
+                    else:
+                        message_id = self._post_payload(thread_id, payload, text)
+                        if exc.status != 404:
+                            notice = he.notice_payload("Turn complete", "The reply is posted below.")
+                            self._edit_quietly(thread_id, live_id, notice)
+            else:
+                message_id = self._post_payload(thread_id, payload, text)
+
+            def finish(current: dict) -> dict:
+                _strip_live(current)
+                current["last_reply_at"] = now
+                if message_id:
+                    by_id = dict(current.get("pages") or {})
+                    by_id.pop(message_id, None)
+                    by_id[message_id] = {"pages": pages, "fields": fields, "goal_text": goal_text}
+                    current["pages"] = dict(list(by_id.items())[-REPLY_MEMORY:])
+                return current
+
+            self.state.update(session_id, finish)
 
     # Inbound relay ------------------------------------------------------
 
     def _relay(self, session_id: str, thread_id: str, message_id: str, text: str) -> None:
         last_reason = "unknown"
         for attempt in range(RELAY_ATTEMPTS):
+            started = time.time()
             try:
                 result = _sessions_module().perform_session_action(
                     session_id,
@@ -725,13 +1153,14 @@ class Bridge:
             else:
                 if isinstance(result, dict) and result.get("ok") is True:
                     LOG.info("inbound relay delivered to %s", session_id)
+                    self._start_live(session_id, thread_id, started)
                     return
                 last_reason = str(result.get("detail") or "session rejected the message") if isinstance(result, dict) else "session rejected the message"
                 LOG.warning("inbound relay failed (attempt %d): %s", attempt + 1, last_reason)
             if attempt < RELAY_ATTEMPTS - 1:
                 time.sleep(self.relay_backoff * (attempt + 1))
         LOG.error("inbound relay gave up for %s: %s", session_id, last_reason)
-        self._post_text(thread_id, "[handoff] Unable to deliver that message (%s)" % last_reason)
+        self._record_failure(session_id, thread_id, message_id, text, last_reason)
 
     def _channel_command(self, kind: str, reference: str, channel_id: str) -> None:
         try:
@@ -757,11 +1186,21 @@ class Bridge:
         ]
         return matches[0] if len(matches) == 1 else reference
 
+    def _session_for_channel(self, channel_id: str) -> tuple[str, dict] | tuple[None, None]:
+        for session_id, record in self.state.snapshot().items():
+            if str(record.get("thread_id", "")) == channel_id:
+                return session_id, record
+        return None, None
+
     def _handle_message_create(self, data: dict) -> None:
         if not isinstance(data, dict):
             return
         author = data.get("author") or {}
         if isinstance(author, dict) and author.get("bot"):
+            return
+        author_id = str(author.get("id") or "") if isinstance(author, dict) else ""
+        if self.allowed_users and author_id not in self.allowed_users:
+            LOG.info("Discord message from a user outside JCODE_HANDOFF_ALLOWED_USERS ignored")
             return
         channel_id = str(data.get("channel_id", ""))
         content = str(data.get("content") or "")
@@ -774,14 +1213,8 @@ class Bridge:
             if start_match:
                 self._post_pool.submit(self._channel_command, "start", start_match.group(1), channel_id)
                 return
-        record = None
-        session_id = ""
-        for candidate_session_id, candidate in self.state.snapshot().items():
-            if str(candidate.get("thread_id", "")) == channel_id:
-                session_id = candidate_session_id
-                record = candidate
-                break
-        if record is None:
+        session_id, record = self._session_for_channel(channel_id)
+        if record is None or session_id is None:
             return
         if not content.strip():
             LOG.info("Discord empty message ignored")
@@ -849,6 +1282,7 @@ class Bridge:
 
     def _on_ready(self, data: dict) -> None:
         self._resume_session_id = str(data.get("session_id") or "") or None
+        self._application_id = str((data.get("application") or {}).get("id") or "") or None
         self._resume_url = _resume_url(str(data.get("resume_gateway_url") or ""), self.gateway_url)
         self._set_gateway_connected(True)
         LOG.info("gateway READY")
@@ -920,6 +1354,8 @@ class Bridge:
                 data = event.get("d") or {}
                 if event_name == "READY":
                     self._on_ready(data)
+                    if self._application_id:
+                        self._post_pool.submit(self._register_commands)
                     stream_url = str(self.settings.get("stream_url") or "")
                     if stream_url:
                         # Discord shows a presence with a stream URL as STREAMING.
@@ -941,6 +1377,8 @@ class Bridge:
                     LOG.info("gateway RESUMED")
                 elif event_name == "MESSAGE_CREATE":
                     self._handle_message_create(data)
+                elif event_name == "INTERACTION_CREATE":
+                    self._interaction_pool.submit(self._handle_interaction, data)
         return client
 
     def stop(self) -> None:
@@ -951,10 +1389,319 @@ class Bridge:
             client.close()
         self._set_gateway_connected(False)
 
+    # Slash commands and buttons -------------------------------------------
+
+    def _register_commands(self) -> None:
+        application_id = self._application_id
+        if not application_id:
+            return
+        try:
+            guild_id = self._resolve_guild_id({})
+            self.rest.put_guild_commands(application_id, guild_id, he.COMMANDS)
+        except Exception as exc:
+            LOG.warning("slash command registration failed: %s", exc)
+            return
+        LOG.info("registered slash commands in guild %s", guild_id)
+
+    def _respond(self, data: dict, cb_type: int, payload: dict | None = None, ephemeral: bool = False) -> None:
+        body = dict(payload) if payload is not None else {}
+        if ephemeral:
+            body["flags"] = he.EPHEMERAL
+        callback: dict = {"type": cb_type}
+        if payload is not None or ephemeral:
+            callback["data"] = body
+        self.rest.interaction_callback(str(data["id"]), str(data["token"]), callback)
+
+    def _defer(self, data: dict, ephemeral: bool = False) -> None:
+        self._respond(data, he.CB_DEFERRED, None, ephemeral)
+
+    def _finish(self, data: dict, payload: dict) -> None:
+        self.rest.edit_original(str(data["application_id"]), str(data["token"]), payload)
+
+    def _handle_interaction(self, data: dict) -> None:
+        try:
+            self._dispatch_interaction(data)
+        except Exception:
+            LOG.exception("handoff interaction failed")
+            notice = he.notice_payload("Something went wrong.", "", he.RED)
+            try:
+                self._respond(data, he.CB_MESSAGE, notice, ephemeral=True)
+            except Exception:
+                try:
+                    self._finish(data, notice)
+                except Exception:
+                    LOG.debug("could not report interaction failure", exc_info=True)
+
+    def _dispatch_interaction(self, data: dict) -> None:
+        user = (data.get("member") or {}).get("user") or data.get("user") or {}
+        kind = data.get("type")
+        if self.allowed_users and str(user.get("id") or "") not in self.allowed_users:
+            if kind == 4:
+                self._respond(data, he.CB_AUTOCOMPLETE, {"choices": []})
+            else:
+                denied = he.notice_payload("Not allowed", "You're not allowed to use jcode here.", he.RED)
+                self._respond(data, he.CB_MESSAGE, denied, ephemeral=True)
+            return
+        channel_id = str(data.get("channel_id") or "")
+        session_id, record = self._session_for_channel(channel_id)
+        if kind == 4:
+            self._respond(data, he.CB_AUTOCOMPLETE, {"choices": _autocomplete_choices(data.get("data") or {})})
+        elif kind == 2:
+            self._run_command(data, channel_id, session_id, record)
+        elif kind == 3:
+            self._run_component(data, channel_id, session_id, record)
+
+    def _run_command(self, data: dict, channel_id: str, session_id: str | None, record: dict | None) -> None:
+        d = data.get("data") or {}
+        name = str(d.get("name") or "")
+        if name == "help":
+            self._respond(data, he.CB_MESSAGE, he.help_payload(), ephemeral=True)
+        elif name == "handoff":
+            self._handoff_command(data, d, channel_id)
+        elif name not in _SESSION_COMMANDS:
+            self._respond(data, he.CB_MESSAGE, he.notice_payload("Unknown command", "", he.YELLOW), ephemeral=True)
+        elif session_id is None:
+            notice = he.notice_payload("Run this inside a handoff thread.", "", he.YELLOW)
+            self._respond(data, he.CB_MESSAGE, notice, ephemeral=True)
+        elif name in ("status", "usage", "swarm"):
+            self._defer(data)
+            self._finish(data, self._info_payload(name, session_id))
+        elif name in _SETTINGS:
+            self._setting_command(data, session_id, name, d)
+        elif name == "goal":
+            self._defer(data)
+            self._finish(data, self._goal_command(session_id, d))
+        elif name == "plan":
+            self._plan_command(data, session_id, channel_id, d)
+        elif name == "rename":
+            self._rename_command(data, session_id, channel_id, record or {}, d)
+        elif name == "stop":
+            self._defer(data)
+            self._stop_turn(data, session_id)
+        else:  # release
+            self._release(data, session_id, channel_id)
+
+    def _handoff_command(self, data: dict, d: dict, channel_id: str) -> None:
+        if channel_id != self.channel_id:
+            notice = he.notice_payload("Use /handoff in the handoff channel", "", he.YELLOW)
+            self._respond(data, he.CB_MESSAGE, notice, ephemeral=True)
+            return
+        self._defer(data, ephemeral=True)
+        result = _act(str(he.option_value(d, "session") or ""), {"action": "handoff"})
+        url = str((result.get("handoff") or {}).get("thread_url") or "")
+        if result.get("ok") is True and url:
+            payload = he.notice_payload("Handed off", url, he.GREEN)
+        else:
+            payload = he.notice_payload("Couldn't hand off", str(result.get("detail") or "Unknown error"), he.RED)
+        self._finish(data, payload)
+
+    def _info_payload(self, kind: str, session_id: str) -> dict:
+        if kind == "usage":
+            return _usage_now()
+        meta = self._meta(session_id)
+        if kind == "status":
+            return he.status_payload(session_id, meta, self._goal(session_id))
+        return he.swarm_payload(session_id, (meta or {}).get("swarm_workers"))
+
+    def _picker_payload(self, session_id: str) -> dict:
+        session = (self._meta(session_id) or {}).get("session") or {}
+        return he.model_picker_payload(
+            session_id,
+            _models_now(),
+            str(session.get("model") or ""),
+            str(session.get("reasoning_effort") or "default"),
+        )
+
+    def _setting_command(self, data: dict, session_id: str, name: str, d: dict) -> None:
+        option, action, key, label = _SETTINGS[name]
+        value = he.option_value(d, option)
+        if not value:
+            self._defer(data, ephemeral=True)
+            self._finish(data, self._picker_payload(session_id))
+            return
+        self._defer(data)
+        result = _act(session_id, {"action": action, key: str(value)})
+        self._finish(data, _switch_notice(label, str(value), result))
+
+    def _goal_command(self, session_id: str, d: dict) -> dict:
+        sub = he.subcommand(d)
+        try:
+            goals = _goals_module()
+            if sub == "set":
+                objective = str(he.option_value(d, "objective") or "").strip()
+                if not objective:
+                    return he.notice_payload("Goal objective is required", "", he.RED)
+                goals.put_goal(session_id, _models_module().GoalSetRequest(objective=objective))
+                return he.notice_payload("Goal set", objective, he.YELLOW)
+            if sub == "status":
+                goal = self._goal(session_id)
+                if not goal:
+                    return he.notice_payload("No goal set.", "", he.GREY)
+                turns = goal.get("turns") or 0
+                limit = goal.get("max_turns")
+                text = f"Status · pass {turns}" + (f" / {limit}" if limit else "") + f" · {goal.get('status')}"
+                return he.notice_payload(str(goal.get("objective") or "Goal"), text, he.BLURPLE)
+            if sub == "pause":
+                goals.pause_goal(session_id)
+                return he.notice_payload("Goal paused", "", he.YELLOW)
+            if sub == "resume":
+                goals.resume_goal(session_id)
+                return he.notice_payload("Goal resumed", "", he.GREEN)
+            if sub == "clear":
+                goals.clear_goal(session_id)
+                return he.notice_payload("Goal cleared", "", he.GREY)
+        except Exception as exc:
+            detail = getattr(exc, "detail", None) or str(exc) or "Goal command failed"
+            return he.notice_payload("Couldn't update the goal", str(detail), he.RED)
+        return he.notice_payload("Unknown goal command", "", he.YELLOW)
+
+    def _plan_command(self, data: dict, session_id: str, channel_id: str, d: dict) -> None:
+        started = time.time()
+        self._defer(data)
+        content = plan_prompt(str(he.option_value(d, "task") or ""))
+        action = {"action": "message", "content": content, "client_op_id": "discord-int-" + str(data["id"])}
+        result = _act(session_id, action)
+        if result.get("ok") is True:
+            planning = he.notice_payload(
+                "Planning…", "The session will propose a plan and wait for your go-ahead.", he.BLURPLE
+            )
+            self._finish(data, planning)
+            self._start_live(session_id, channel_id, started)
+        else:
+            detail = str(result.get("detail") or "Unknown error")
+            self._finish(data, he.notice_payload("Couldn't start planning", detail, he.RED))
+
+    def _rename_command(self, data: dict, session_id: str, channel_id: str, record: dict, d: dict) -> None:
+        title = str(he.option_value(d, "title") or "").strip()
+        if not title:
+            self._respond(data, he.CB_MESSAGE, he.notice_payload("Give the session a title.", "", he.YELLOW), ephemeral=True)
+            return
+        self._defer(data)
+        result = _act(session_id, {"action": "rename", "content": title})
+        if result.get("ok") is not True:
+            detail = str(result.get("detail") or "Unknown error")
+            self._finish(data, he.notice_payload("Couldn't rename the session", detail, he.RED))
+            return
+        old = str(record.get("thread_name") or session_id)
+        note = ""
+        try:
+            self.rest.edit_channel(channel_id, {"name": title[:100]})
+        except DiscordError:
+            note = "\nThread name not changed: Discord limits renames"
+        else:
+            self.state.update(session_id, lambda current: {**current, "thread_name": title[:100]})
+        self._finish(data, he.notice_payload("Session renamed", f"{old} → **{title}**{note}", he.GREEN))
+
+    def _stop_turn(self, data: dict, session_id: str) -> None:
+        result = _act(session_id, {"action": "cancel"})
+        if result.get("ok") is True:
+            self._end_live(session_id, he.notice_payload("Turn stopped", "", he.RED))
+            self._finish(data, he.notice_payload("Turn stopped", "", he.RED))
+        else:
+            detail = str(result.get("detail") or "Unknown error")
+            self._finish(data, he.notice_payload("Couldn't stop the turn", detail, he.RED))
+
+    def _release(self, data: dict, session_id: str, channel_id: str) -> None:
+        ended = he.notice_payload(
+            "Handoff ended",
+            "This thread no longer talks to the session. Use /handoff in the channel to start again.",
+            he.GREY,
+        )
+        self._respond(data, he.CB_MESSAGE, ended)
+        self._end_live(session_id, he.notice_payload("Handoff ended", "", he.GREY))
+        self.stop_handoff(session_id)
+        try:
+            self.rest.edit_channel(channel_id, {"archived": True})
+        except DiscordError as exc:
+            LOG.info("could not archive handoff thread %s: %s", channel_id, exc)
+
+    def _run_component(self, data: dict, channel_id: str, session_id: str | None, record: dict | None) -> None:
+        d = data.get("data") or {}
+        action, args = he.parse_custom_id(str(d.get("custom_id") or ""))
+        values = [str(value) for value in d.get("values") or []]
+        if session_id is None:
+            gone = he.notice_payload("This thread is no longer handed off.", "", he.YELLOW)
+            self._respond(data, he.CB_MESSAGE, gone, ephemeral=True)
+        elif action == "page":
+            self._page_component(data, session_id, record or {}, args)
+        elif action in ("status", "usage", "swarm"):
+            self._defer(data, ephemeral=True)
+            self._finish(data, self._info_payload(action, session_id))
+        elif action == "stop":
+            self._defer(data)
+            self._stop_turn(data, session_id)
+        elif action in _SETTINGS:
+            self._setting_component(data, session_id, channel_id, action, values)
+        elif action == "inspect":
+            self._inspect_component(data, session_id, values)
+        elif action == "retry":
+            self._retry_component(data, session_id, channel_id, args)
+        else:  # pageno (disabled) and anything unknown
+            self._respond(data, he.CB_DEFERRED_UPDATE)
+
+    def _page_component(self, data: dict, session_id: str, record: dict, args: list[str]) -> None:
+        try:
+            index = int(args[0])
+        except (IndexError, ValueError):
+            index = 0
+        message_id = str((data.get("message") or {}).get("id") or "")
+        entry = (record.get("pages") or {}).get(message_id)
+        if not entry:
+            stale = he.notice_payload("This reply is too old to page — open it in the web app.", "", he.YELLOW)
+            self._respond(data, he.CB_MESSAGE, stale, ephemeral=True)
+            return
+        page = he.reply_payload(session_id, entry["pages"], index, entry["fields"], goal_text=entry.get("goal_text"))
+        self._respond(data, he.CB_UPDATE, page)
+
+    def _setting_component(
+        self, data: dict, session_id: str, channel_id: str, action: str, values: list[str]
+    ) -> None:
+        if not values:
+            self._respond(data, he.CB_DEFERRED_UPDATE)
+            return
+        _, act, key, label = _SETTINGS[action]
+        value = values[0]
+        result = _act(session_id, {"action": act, key: value})
+        self._respond(data, he.CB_UPDATE, _switch_notice(label, value, result))
+        if result.get("ok") is True:
+            text = f"{label} switched to `{value}`"
+            self._post_payload(channel_id, he.notice_payload(text, "", he.GREEN), text)
+
+    def _inspect_component(self, data: dict, session_id: str, values: list[str]) -> None:
+        value = values[0] if values else ""
+        workers = (self._meta(session_id) or {}).get("swarm_workers") or []
+        worker = next((w for w in workers if str(w.get("id")) == value), None)
+        if worker is None:
+            gone = he.notice_payload("That subagent has finished and is no longer listed.", "", he.YELLOW)
+            self._respond(data, he.CB_MESSAGE, gone, ephemeral=True)
+        else:
+            self._respond(data, he.CB_MESSAGE, he.worker_payload(worker), ephemeral=True)
+
+    def _retry_component(self, data: dict, session_id: str, channel_id: str, args: list[str]) -> None:
+        key = args[0] if args else ""
+        taken: dict[str, str] = {}
+
+        def take(record: dict) -> dict | None:
+            failed = dict(record.get("failed") or {})
+            if key not in failed:
+                return None
+            taken["text"] = str(failed.pop(key))
+            record["failed"] = failed
+            return record
+
+        self.state.update(session_id, take)
+        text = taken.get("text")
+        if text is None:
+            self._respond(data, he.CB_MESSAGE, he.notice_payload("Nothing to retry.", "", he.YELLOW), ephemeral=True)
+            return
+        self._respond(data, he.CB_UPDATE, he.notice_payload("Retrying…", "", he.BLURPLE))
+        self._relay_pool.submit(self._relay, session_id, channel_id, key + "-retry", text)
+
     def shutdown(self) -> None:
         self.stop()
         self._relay_pool.shutdown(wait=False, cancel_futures=True)
         self._post_pool.shutdown(wait=False, cancel_futures=True)
+        self._interaction_pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _start_result(record: dict, already: bool) -> dict:
@@ -1096,6 +1843,7 @@ def start_services() -> None:
         return
     bridge = get_bridge()
     bridge.start_gateway()
+    bridge.start_live_loop()
     _listener = start_compat_listener(bridge, int(settings["port"]))
 
 

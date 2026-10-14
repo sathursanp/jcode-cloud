@@ -121,6 +121,9 @@ The API reads its settings from environment variables (`api/config.py`). The def
 | `JCODE_HANDOFF_DISCORD_TOKEN` / `JCODE_HANDOFF_CHANNEL_ID` | unset | Discord bot token and handoff channel. Falls back to `DISCORD_BOT_TOKEN` / `DISCORD_CHANNEL_ID`, then `[safety]` `discord_bot_token` / `discord_channel_id` in `~/.jcode/config.toml` |
 | `JCODE_HANDOFF_STATE` | `~/.jcode/handoff.json` | Handoff thread records |
 | `JCODE_HANDOFF_STREAM_URL` / `JCODE_HANDOFF_STREAM_NAME` | `https://www.twitch.tv/5txtic`, `working` | Bot presence; set the URL to empty to disable |
+| `JCODE_HANDOFF_ALLOWED_USERS` | unset (everyone) | Comma-separated Discord user IDs allowed to use the handoff bot |
+| `JCODE_HANDOFF_WEB_URL` | unset | Web app base URL. When set, the opened card gets an "Open in web" link |
+| `JCODE_HANDOFF_LIVE_INTERVAL` | `5` | Seconds between edits of the "Working…" card (minimum 1) |
 | `USAGE_TTL_SECS` | `20` | Usage cache lifetime |
 | `JCODE_USAGE_TZ` | `America/Toronto` | Timezone that defines a usage "day" |
 | `JCODE_API_VERSION` | `2.0` | Version reported by `/health` |
@@ -130,6 +133,25 @@ In this table `~` stands for `/home/ubuntu`, which is what the code defaults to;
 ### Discord handoff
 
 The Discord handoff runs inside `jcode-api-beta`. Each handoff creates one thread in the configured channel, named after the label. Messages typed in that thread go to the session through the same path as the web UI. Messages starting with `!` and empty messages are not delivered.
+
+Cards are Discord embeds. The opened card shows the session's model, effort, subagents, tokens and todos. While a turn runs, a "Working…" card is edited in place every `JCODE_HANDOFF_LIVE_INTERVAL` seconds with elapsed time and todos. When the turn ends, that card becomes the reply, with Prev/Next buttons for long replies. A reply that fails to deliver gets a Retry button.
+
+Slash commands, registered for the server on connect:
+
+- `/status`: Session card: model, subagents, todos
+- `/model`: Switch model
+- `/effort`: Set reasoning effort
+- `/usage`: Provider limits and today's tokens
+- `/swarm`: Subagents and what each is doing
+- `/goal`: Work until a judge says it's done
+- `/plan`: Plan before changing anything
+- `/rename`: Rename the session and this thread
+- `/stop`: Cancel the running turn
+- `/release`: End the handoff for this thread
+- `/handoff`: Open a handoff thread for a session (channel only)
+- `/help`: List these commands
+
+The commands are visible to members with Manage Server. Invite the bot with the `bot` and `applications.commands` scopes, or the commands do not appear. Commands and buttons arrive over the gateway, so leave the app's Interactions Endpoint URL empty in the Discord developer portal. Discord limits thread renames to 2 per 10 minutes, so `/rename` may leave the thread name unchanged while the session title still changes.
 
 - The Discord gateway runs on one daemon thread. Discord's resume URL is stored with `?v=10&encoding=json`.
 - The turn-end hook posts replies to `127.0.0.1:${JCODE_HANDOFF_PORT}` (`/handoff/post`, `/handoff/start`, `/handoff/stop`, `/health`). This listener is loopback-only. If the port is taken, the API logs an error and starts without it.
