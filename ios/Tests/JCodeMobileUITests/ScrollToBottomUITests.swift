@@ -65,6 +65,7 @@ final class ScrollToBottomUITests: XCTestCase {
             .completed,
             "Scroll-to-bottom button should hide after tapping it"
         )
+        XCTAssertTrue(transcript.staticTexts.allElementsBoundByIndex.contains(where: { $0.isHittable }), "Transcript should still show messages after jumping to the bottom")
 
         // Momentum case: tap the arrow while a fast fling is still moving; the jump must still land on the bottom.
         transcript.swipeDown(velocity: .fast)
@@ -80,12 +81,34 @@ final class ScrollToBottomUITests: XCTestCase {
             .completed,
             "Scroll-to-bottom button should hide after tapping it mid-momentum"
         )
+        XCTAssertTrue(transcript.staticTexts.allElementsBoundByIndex.contains(where: { $0.isHittable }), "Transcript should still show messages after jumping to the bottom")
         // Lazy rows load and unload while scrolling, so look up the last message again.
         XCTAssertEqual(
             transcript.staticTexts.allElementsBoundByIndex.last?.isHittable,
             true,
             "Tapping the button mid-momentum should leave the latest message on screen"
         )
+
+        // Double-tap case: a second tap right after the first must not leave the transcript blank.
+        transcript.swipeDown(velocity: .fast)
+        XCTAssertTrue(scrollToBottom.waitForExistence(timeout: 2), "Scroll-to-bottom button should appear after a fast fling")
+        scrollToBottom.tap()
+        if scrollToBottom.exists { scrollToBottom.tap() }
+        let hiddenAfterDoubleTap = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: scrollToBottom
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [hiddenAfterDoubleTap], timeout: 5),
+            .completed,
+            "Scroll-to-bottom button should hide after a double tap"
+        )
+        XCTAssertEqual(
+            transcript.staticTexts.allElementsBoundByIndex.last?.isHittable,
+            true,
+            "A double tap should leave the latest message on screen"
+        )
+        XCTAssertTrue(transcript.staticTexts.allElementsBoundByIndex.contains(where: { $0.isHittable }), "Transcript should still show messages after jumping to the bottom")
 
         let composer = app.textFields["composer_field"]
         XCTAssertTrue(composer.waitForExistence(timeout: 10), "Chat composer should be available")
