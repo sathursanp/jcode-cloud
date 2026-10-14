@@ -493,6 +493,7 @@ public enum SessionReducer {
 
         case .statusDetail(let detail):
             state.statusDetail = detail
+            if state.isProcessing, !detail.isEmpty { state.turnPhase = detail }
 
         case .state(_, let sessionID, _, let isProcessing):
             state.sessionID = sessionID

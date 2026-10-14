@@ -693,6 +693,24 @@ private func event(_ line: String) -> ConnectionOutput {
     #expect(state.isProcessing)
 }
 
+@Test func statusDetailLabelsARunningTurn() {
+    var state = SessionReducer.reduce(SessionState(), intent: .userSentMessage("go"))
+    state = run([event(#"{"type":"status_detail","detail":"compacting"}"#)], from: state)
+    #expect(state.turnPhase == "compacting")
+}
+
+@Test func statusDetailLeavesAnIdleSessionUnlabelled() {
+    let state = run([event(#"{"type":"status_detail","detail":"compacting"}"#)])
+    #expect(state.turnPhase == nil)
+}
+
+@Test func interruptedClearsTurnPhase() {
+    var state = SessionReducer.reduce(SessionState(), intent: .userSentMessage("go"))
+    state = run([event(#"{"type":"tool_start","id":"t1","name":"bash"}"#), event(#"{"type":"interrupted"}"#)], from: state)
+    #expect(state.turnPhase == nil)
+    #expect(state.isProcessing == false)
+}
+
 @Test func errorClearsTurnPhase() {
     var state = SessionReducer.reduce(SessionState(), intent: .userSentMessage("go"))
     state = run([event(#"{"type":"error","id":1,"message":"boom"}"#)], from: state)
