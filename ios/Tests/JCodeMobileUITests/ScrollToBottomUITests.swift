@@ -31,13 +31,26 @@ final class ScrollToBottomUITests: XCTestCase {
         let scrollToBottom = app.buttons["Scroll to bottom"]
         XCTAssertFalse(scrollToBottom.exists, "Scroll-to-bottom button should stay hidden while pinned to the bottom")
 
-        let firstText = transcript.staticTexts.firstMatch
-        XCTAssertTrue(firstText.waitForExistence(timeout: 10), "Transcript should render message text")
-        let restingMinY = firstText.frame.minY
+        XCTAssertTrue(transcript.staticTexts.firstMatch.waitForExistence(timeout: 10), "Transcript should render message text")
+        guard let lastText = transcript.staticTexts.allElementsBoundByIndex.last else {
+            XCTFail("Transcript should render message text")
+            return
+        }
+        let openedAtBottom = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isHittable == true"),
+            object: lastText
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [openedAtBottom], timeout: 5),
+            .completed,
+            "Transcript should open scrolled to the latest message"
+        )
+
+        let restingMinY = lastText.frame.minY
         for _ in 0..<3 {
             transcript.swipeDown()
         }
-        if firstText.exists && abs(firstText.frame.minY - restingMinY) < 1 {
+        if lastText.exists && abs(lastText.frame.minY - restingMinY) < 1 {
             throw XCTSkip("Transcript fixture is too short to scroll, so the scroll-to-bottom button cannot be exercised")
         }
 
@@ -51,6 +64,27 @@ final class ScrollToBottomUITests: XCTestCase {
             XCTWaiter.wait(for: [hiddenAfterTap], timeout: 5),
             .completed,
             "Scroll-to-bottom button should hide after tapping it"
+        )
+
+        // Momentum case: tap the arrow while a fast fling is still moving; the jump must still land on the bottom.
+        transcript.swipeDown(velocity: .fast)
+        transcript.swipeDown(velocity: .fast)
+        XCTAssertTrue(scrollToBottom.waitForExistence(timeout: 2), "Scroll-to-bottom button should appear after a fast fling")
+        scrollToBottom.tap()
+        let hiddenAfterMomentumTap = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: scrollToBottom
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [hiddenAfterMomentumTap], timeout: 5),
+            .completed,
+            "Scroll-to-bottom button should hide after tapping it mid-momentum"
+        )
+        // Lazy rows load and unload while scrolling, so look up the last message again.
+        XCTAssertEqual(
+            transcript.staticTexts.allElementsBoundByIndex.last?.isHittable,
+            true,
+            "Tapping the button mid-momentum should leave the latest message on screen"
         )
 
         let composer = app.textFields["composer_field"]

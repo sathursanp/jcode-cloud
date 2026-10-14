@@ -78,7 +78,9 @@ struct TranscriptView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .defaultScrollAnchor(.bottom)
             .accessibilityIdentifier("transcript_scroll")
+            .onAppear { jumpToBottom(proxy) }
             .onChange(of: lastAnswerText) {
                 guard isPinnedToBottom else { return }
                 proxy.scrollTo("bottom", anchor: .bottom)
@@ -91,20 +93,26 @@ struct TranscriptView: View {
             }
             .onChange(of: keyboardVisible) {
                 guard keyboardVisible else { return }
-                proxy.scrollTo("bottom", anchor: .bottom)
+                jumpToBottom(proxy)
+            }
+            .onChange(of: entries.first?.id) {
+                jumpToBottom(proxy)
             }
             .overlay(alignment: .bottom) {
                 if !isPinnedToBottom && !keyboardVisible && !hidesScrollToBottom {
                     ScrollToBottomButton {
-                        isPinnedToBottom = true
-                        withAnimation(.easeOut(duration: 0.15)) {
-                            proxy.scrollTo("bottom", anchor: .bottom)
-                        }
+                        jumpToBottom(proxy)
                     }
                     .padding(.bottom, 8)
                 }
             }
         }
+    }
+
+    /// Unanimated jump: the first call stops momentum and lays out the lazy rows, the second lands on the real bottom once heights are known.
+    private func jumpToBottom(_ proxy: ScrollViewProxy) {
+        proxy.scrollTo("bottom", anchor: .bottom)
+        Task { @MainActor in proxy.scrollTo("bottom", anchor: .bottom) }
     }
 
     private func dismissKeyboard() {
