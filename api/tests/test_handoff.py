@@ -175,7 +175,6 @@ def env(tmp_path, monkeypatch, discord):
         "DISCORD_BOT_TOKEN",
         "DISCORD_CHANNEL_ID",
         "JCODE_HANDOFF_START_TIMEOUT",
-        "JCODE_HANDOFF_STREAM_URL",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("JCODE_HANDOFF_DISCORD_API", discord.base_url)
@@ -183,7 +182,6 @@ def env(tmp_path, monkeypatch, discord):
     monkeypatch.setenv("JCODE_HANDOFF_CHANNEL_ID", "chan-1")
     monkeypatch.setenv("JCODE_HANDOFF_STATE", str(tmp_path / "handoff.json"))
     monkeypatch.setenv("JCODE_HANDOFF_CONFIG", str(tmp_path / "missing.toml"))
-    monkeypatch.setenv("JCODE_HANDOFF_STREAM_URL", "")
     monkeypatch.setattr(handoff, "_bridge", None)
     monkeypatch.setattr(sessions, "get_session_meta", lambda session_id, **kwargs: copy.deepcopy(META))
     yield SimpleNamespace(sessions_dir=sessions_dir, monkeypatch=monkeypatch, discord=discord)
@@ -891,3 +889,187 @@ def test_plan_prompt_matches_web_wording():
     assert text.startswith("You are entering planning mode.")
     assert "Goal: x" in text
     assert "Goal: produce a plan" in handoff.plan_prompt("  ")
+
+
+def _reply_embeds(env, title: str) -> list[dict]:
+    return [embed for embed in env.discord.embeds_to("thread-1") if (embed.get("author") or {}).get("name") == title]
+
+
+def test_split_status_takes_last_status_and_strips_blank_edges():
+    text = "\n✅ ok · m · 1.5s\nbody\n❌ error · m · 2s\n\n"
+    assert handoff._split_status(text) == ("body", "error", 2.0)
+    assert handoff._split_status("a · b · c") == ("a · b · c", None, None)
+
+
+def test_status_lines_at_start_and_end_are_removed_from_the_reply(env):
+    bridge = _start_session(env)
+
+    bridge.queue_post(SESSION_ID, "✅ ok · claude-opus-5-5 · 43.847s\n\nfirst line\nsecond line\n✅ ok · m · 43.8s\n")
+
+    assert wait_for(lambda: _reply_embeds(env, "Turn complete"))
+    assert _reply_embeds(env, "Turn complete")[0]["description"] == "first line\nsecond line"
+
+
+def test_error_status_line_marks_the_reply_failed(env):
+    bridge = _start_session(env)
+
+    bridge.queue_post(SESSION_ID, "❌ error · m · 3.2s\nboom")
+
+    assert wait_for(lambda: _reply_embeds(env, "Turn failed"))
+    embed = _reply_embeds(env, "Turn failed")[0]
+    assert embed["color"] == he.RED
+    assert embed["description"] == "boom"
+    assert _reply_embeds(env, "Turn complete") == []
+
+
+def test_status_only_post_closes_live_card_and_posts_no_reply(env):
+    bridge = _start_session(env)
+    _fake_perform(env)
+    bridge._handle_message_create({"id": "81", "channel_id": "thread-1", "content": "go", "author": {}})
+    assert wait_for(lambda: _live_id(bridge))
+    live_id = _live_id(bridge)
+
+    bridge.queue_post(SESSION_ID, "✅ ok · claude-opus-5-5 · 43.847s")
+
+    assert wait_for(lambda: (bridge.state.get(SESSION_ID) or {}).get("last_reply_at"))
+    patch = env.discord.requests_matching("PATCH", r"/messages/%s$" % live_id)[-1]["body"]
+    assert patch["embeds"][0]["title"] == "Turn complete"
+    assert not any("(no output)" in text for text in env.discord.posts_to("thread-1"))
+    assert "live_message_id" not in bridge.state.get(SESSION_ID)
+
+
+def test_status_only_post_without_live_card_posts_nothing(env):
+    bridge = _start_session(env)
+    assert wait_for(lambda: "Session handed off" in _authors(env))
+
+    bridge.queue_post(SESSION_ID, "❌ error · m · 2.0s")
+
+    assert wait_for(lambda: (bridge.state.get(SESSION_ID) or {}).get("last_reply_at"))
+    assert len(env.discord.bodies_to("thread-1")) == 1  # only the opened card
+    assert not bridge.state.get(SESSION_ID).get("pages")
+
+
+def test_plain_dot_line_is_not_treated_as_a_status_line(env):
+    bridge = _start_session(env)
+
+    bridge.queue_post(SESSION_ID, "a · b · c")
+
+    assert wait_for(lambda: _reply_embeds(env, "Turn complete"))
+    assert _reply_embeds(env, "Turn complete")[0]["description"] == "a · b · c"
+
+
+def test_status_seconds_fill_turn_time_when_no_turn_started(env):
+    bridge = _start_session(env)
+
+    bridge.queue_post(SESSION_ID, "✅ ok · m · 43.8s\nreply")
+
+    assert wait_for(lambda: _reply_embeds(env, "Turn complete"))
+    fields = {field["name"]: field["value"] for field in _reply_embeds(env, "Turn complete")[0]["fields"]}
+    assert fields["Turn time"] == "43s"
+
+
+class FakeSocket:
+    def __init__(self):
+        self.sent: list[dict] = []
+
+    def send_json(self, value):
+        self.sent.append(value)
+
+    def close(self):
+        return None
+
+
+class BrokenSocket(FakeSocket):
+    def send_json(self, value):
+        raise OSError("connection reset")
+
+
+def _presence(bridge) -> tuple[str, str]:
+    payload = bridge._presence_payload()
+    return payload["status"], payload["activities"][0]["state"]
+
+
+def test_presence_is_idle_when_nothing_is_live(env):
+    bridge = _start_session(env)
+    assert _presence(bridge) == ("idle", "Waiting for you")
+
+
+def test_presence_names_the_single_live_session_and_its_subagents(env):
+    bridge = _start_session(env)
+    env.monkeypatch.setattr(
+        sessions,
+        "get_session_meta",
+        lambda session_id, **kwargs: {
+            **copy.deepcopy(META),
+            "swarm_workers": [{"id": "a", "alive": True}, {"id": "b", "alive": True}, {"id": "c", "alive": False}],
+        },
+    )
+    bridge.state.update(SESSION_ID, lambda r: {**r, "live_message_id": "live-1", "thread_name": "Fix login"})
+
+    assert _presence(bridge) == ("online", "Working on Fix login · 2 subagents")
+
+
+def test_presence_uses_singular_subagent_and_counts_sessions(env):
+    bridge = _start_session(env)
+    env.monkeypatch.setattr(
+        sessions,
+        "get_session_meta",
+        lambda session_id, **kwargs: {**copy.deepcopy(META), "swarm_workers": [{"id": "a", "alive": True}]},
+    )
+    bridge.state.update(SESSION_ID, lambda r: {**r, "live_message_id": "live-1", "thread_name": "Fix login"})
+    assert _presence(bridge) == ("online", "Working on Fix login · 1 subagent")
+
+    bridge.state.put("session_other_1700000000000_cd", {"thread_id": "thread-2", "live_message_id": "live-2"})
+    assert _presence(bridge) == ("online", "Working on 2 sessions")
+
+
+def test_presence_clips_long_names_to_100_characters(env):
+    bridge = _start_session(env)
+    bridge.state.update(SESSION_ID, lambda r: {**r, "live_message_id": "live-1", "thread_name": "x" * 150})
+
+    assert _presence(bridge) == ("online", "Working on " + "x" * 100)
+
+
+def test_presence_is_sent_once_per_change_and_throttled(env):
+    bridge = _start_session(env)
+    socket = FakeSocket()
+    bridge._gateway_socket = socket
+    bridge._presence_at = -1000.0
+
+    bridge._sync_presence()
+    bridge._sync_presence()
+    assert len(socket.sent) == 1
+    assert socket.sent[0]["op"] == 3
+    assert socket.sent[0]["d"]["activities"][0]["state"] == "Waiting for you"
+
+    bridge.state.update(SESSION_ID, lambda r: {**r, "live_message_id": "live-1", "thread_name": "Fix"})
+    bridge._sync_presence()
+    assert len(socket.sent) == 1  # changed, but sent within 15 s of the last send
+
+    bridge._presence_at = time.monotonic() - handoff.PRESENCE_MIN_SECONDS - 1
+    bridge._sync_presence()
+    assert len(socket.sent) == 2
+    assert socket.sent[1]["d"]["activities"][0]["state"] == "Working on Fix"
+
+
+def test_forced_presence_resends_unchanged_state(env):
+    bridge = _start_session(env)
+    socket = FakeSocket()
+    bridge._gateway_socket = socket
+
+    bridge._sync_presence(force=True)
+    bridge._sync_presence(force=True)
+
+    assert len(socket.sent) == 2
+
+
+def test_presence_without_a_usable_socket_is_silent(env):
+    bridge = _start_session(env)
+
+    bridge._gateway_socket = None
+    bridge._sync_presence(force=True)
+    assert bridge._presence_sent is None
+
+    bridge._gateway_socket = BrokenSocket()
+    bridge._sync_presence(force=True)
+    assert bridge._presence_sent is None
