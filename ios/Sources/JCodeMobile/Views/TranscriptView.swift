@@ -56,7 +56,16 @@ struct TranscriptView: View {
                     if isReasoning && turns.isEmpty {
                         thinkingRow
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    // Bottom sentinel: appear/disappear tracks whether the bottom of the transcript is on screen.
+                    Color.clear
+                        .frame(height: Self.pinThreshold)
+                        .id("bottom")
+                        .onAppear {
+                            if !isPinnedToBottom { isPinnedToBottom = true }
+                        }
+                        .onDisappear {
+                            if isPinnedToBottom { isPinnedToBottom = false }
+                        }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .padding(.horizontal, 16)
@@ -67,24 +76,9 @@ struct TranscriptView: View {
                         .contentShape(Rectangle())
                         .onTapGesture(perform: dismissKeyboard)
                 }
-                .background(
-                    GeometryReader { content in
-                        Color.clear.preference(
-                            key: BottomDistanceKey.self,
-                            value: content.frame(in: .named("transcript")).maxY - viewportHeight
-                        )
-                    }
-                )
             }
-            .coordinateSpace(name: "transcript")
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("transcript_scroll")
-            .onPreferenceChange(BottomDistanceKey.self) { distance in
-                MainActor.assumeIsolated {
-                    let pinned = distance < Self.pinThreshold
-                    if pinned != isPinnedToBottom { isPinnedToBottom = pinned }
-                }
-            }
             .onChange(of: lastAnswerText) {
                 guard isPinnedToBottom else { return }
                 proxy.scrollTo("bottom", anchor: .bottom)
@@ -100,8 +94,9 @@ struct TranscriptView: View {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
             .overlay(alignment: .bottom) {
-                if !isPinnedToBottom && !hidesScrollToBottom {
+                if !isPinnedToBottom && !keyboardVisible && !hidesScrollToBottom {
                     ScrollToBottomButton {
+                        isPinnedToBottom = true
                         withAnimation(.easeOut(duration: 0.15)) {
                             proxy.scrollTo("bottom", anchor: .bottom)
                         }
@@ -126,9 +121,4 @@ struct TranscriptView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Thinking")
     }
-}
-
-private struct BottomDistanceKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
