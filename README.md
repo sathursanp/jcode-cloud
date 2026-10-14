@@ -120,7 +120,6 @@ The API reads its settings from environment variables (`api/config.py`). The def
 | `JCODE_HANDOFF_PORT` | `8090` | Loopback port of the turn-end compatibility listener |
 | `JCODE_HANDOFF_DISCORD_TOKEN` / `JCODE_HANDOFF_CHANNEL_ID` | unset | Discord bot token and handoff channel. Falls back to `DISCORD_BOT_TOKEN` / `DISCORD_CHANNEL_ID`, then `[safety]` `discord_bot_token` / `discord_channel_id` in `~/.jcode/config.toml` |
 | `JCODE_HANDOFF_STATE` | `~/.jcode/handoff.json` | Handoff thread records |
-| `JCODE_HANDOFF_STREAM_URL` / `JCODE_HANDOFF_STREAM_NAME` | `https://www.twitch.tv/5txtic`, `working` | Bot presence; set the URL to empty to disable |
 | `JCODE_HANDOFF_ALLOWED_USERS` | unset (everyone) | Comma-separated Discord user IDs allowed to use the handoff bot |
 | `JCODE_HANDOFF_WEB_URL` | unset | Web app base URL. When set, the opened card gets an "Open in web" link |
 | `JCODE_HANDOFF_LIVE_INTERVAL` | `5` | Seconds between edits of the "Working…" card (minimum 1) |
@@ -134,7 +133,7 @@ In this table `~` stands for `/home/ubuntu`, which is what the code defaults to;
 
 The Discord handoff runs inside `jcode-api-beta`. Each handoff creates one thread in the configured channel, named after the label. Messages typed in that thread go to the session through the same path as the web UI. Messages starting with `!` and empty messages are not delivered.
 
-Cards are Discord embeds. The opened card shows the session's model, effort, subagents, tokens and todos. While a turn runs, a "Working…" card is edited in place every `JCODE_HANDOFF_LIVE_INTERVAL` seconds with elapsed time and todos. When the turn ends, that card becomes the reply, with Prev/Next buttons for long replies. A reply that fails to deliver gets a Retry button.
+Cards are Discord embeds. The opened card shows the session's model, effort, subagents, tokens and todos. While a turn runs, a "Working…" card is edited in place every `JCODE_HANDOFF_LIVE_INTERVAL` seconds with elapsed time and todos. When the turn ends, that card becomes the reply, with Prev/Next buttons for long replies. A reply that fails to deliver gets a Retry button. The bot's status shows "Working on <session>" (online) while a turn runs and "Waiting for you" (idle) otherwise, updated at most every 15 s.
 
 Slash commands, registered for the server on connect:
 

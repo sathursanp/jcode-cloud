@@ -37,8 +37,6 @@ class Settings:
     handoff_state: str = "/home/ubuntu/.jcode/handoff.json"
     handoff_discord_api: str = "https://discord.com/api/v10"
     handoff_gateway_url: str = "wss://gateway.discord.gg/?v=10&encoding=json"
-    handoff_stream_url: str = "https://www.twitch.tv/5txtic"
-    handoff_stream_name: str = "working"
     handoff_start_timeout: float = 7.0
     handoff_network_timeout: float = 20.0
     handoff_no_gateway: bool = False
@@ -99,8 +97,6 @@ def load_settings() -> Settings:
         ),
         handoff_discord_api=os.environ.get("JCODE_HANDOFF_DISCORD_API", Settings.handoff_discord_api),
         handoff_gateway_url=os.environ.get("JCODE_HANDOFF_GATEWAY_URL", Settings.handoff_gateway_url),
-        handoff_stream_url=os.environ.get("JCODE_HANDOFF_STREAM_URL", Settings.handoff_stream_url),
-        handoff_stream_name=os.environ.get("JCODE_HANDOFF_STREAM_NAME", Settings.handoff_stream_name),
         handoff_start_timeout=_float_env("JCODE_HANDOFF_START_TIMEOUT", Settings.handoff_start_timeout),
         handoff_network_timeout=_float_env(
             "JCODE_HANDOFF_NETWORK_TIMEOUT", Settings.handoff_network_timeout

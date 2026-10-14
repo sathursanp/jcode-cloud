@@ -51,10 +51,13 @@ THREAD_LOOKUP_TIMEOUT = 3.0
 RELAY_ATTEMPTS = 3
 LIVE_MAX_SECONDS = 3 * 3600
 LIVE_REFRESH_SECONDS = 30.0
+PRESENCE_MIN_SECONDS = 15.0
 REPLY_MEMORY = 20
 FAILURE_MEMORY = 20
 SESSION_ID_PATTERN = re.compile(r"session_[A-Za-z0-9_-]+")
 GATEWAY_RESUME_QUERY = "v=10&encoding=json"
+# jcode's turn-end status line, e.g. "✅ ok · claude-opus-5-5 · 43.847s".
+_STATUS_LINE = re.compile(r"^\s*(?:✅|❌|⚠️?|⛔)\s*(\w+)\s*·.*·\s*(\d+(?:\.\d+)?)s\s*$")
 
 
 class HandoffError(RuntimeError):
@@ -177,8 +180,6 @@ def load_settings() -> dict:
         "state": base.handoff_state,
         "api": base.handoff_discord_api,
         "gateway": base.handoff_gateway_url,
-        "stream_url": base.handoff_stream_url,
-        "stream_name": base.handoff_stream_name,
         "start_timeout": base.handoff_start_timeout,
         "network_timeout": base.handoff_network_timeout,
         "no_gateway": base.handoff_no_gateway,
@@ -641,6 +642,25 @@ def _strip_live(record: dict) -> dict:
     return record
 
 
+def _split_status(text: str) -> tuple[str, str | None, float | None]:
+    """Remove jcode's status lines from a reply.  Returns (text, last status word, last seconds)."""
+    kept: list[str] = []
+    status: str | None = None
+    seconds: float | None = None
+    for line in text.splitlines():
+        match = _STATUS_LINE.match(line)
+        if match is None:
+            kept.append(line)
+        else:
+            status = match.group(1).lower()
+            seconds = float(match.group(2))
+    while kept and not kept[0].strip():
+        kept.pop(0)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    return "\n".join(kept), status, seconds
+
+
 def _act(session_id: str, action: dict) -> dict:
     """perform_session_action as a result dict.  Exceptions become a failed result."""
     try:
@@ -754,6 +774,9 @@ class Bridge:
         self._relay_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="handoff-relay")
         self._post_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="handoff-post")
         self._interaction_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="handoff-interaction")
+        self._presence_sent: str | None = None
+        self._presence_at = 0.0
+        self._presence_lock = threading.Lock()
 
     # Gateway state -------------------------------------------------------
 
@@ -770,6 +793,56 @@ class Bridge:
 
     def status(self) -> dict:
         return {"gateway_connected": self.gateway_connected(), "active": self.state.snapshot()}
+
+    # Presence ------------------------------------------------------------
+
+    def _presence_payload(self) -> dict:
+        live = [(sid, record) for sid, record in self.state.snapshot().items() if record.get("live_message_id")]
+        if not live:
+            status, text = "idle", "Waiting for you"
+        else:
+            status = "online"
+            if len(live) == 1:
+                session_id, record = live[0]
+                name = str(record.get("thread_name") or record.get("label") or session_id)
+                text = "Working on " + name[:100]
+                workers = (self._meta(session_id) or {}).get("swarm_workers") or []
+                alive = sum(1 for worker in workers if worker.get("alive") is True)
+                if alive:
+                    text += f" · {alive} subagent{'' if alive == 1 else 's'}"
+            else:
+                text = f"Working on {len(live)} sessions"
+        return {
+            "since": None,
+            "activities": [{"type": 4, "name": "Custom Status", "state": text}],
+            "status": status,
+            "afk": False,
+        }
+
+    def _sync_presence(self, force: bool = False) -> None:
+        """Send the bot's presence if it changed, at most every PRESENCE_MIN_SECONDS.  Never raises."""
+        try:
+            with self._presence_lock:
+                d = self._presence_payload()
+                key = json.dumps(d, sort_keys=True)
+                if key == self._presence_sent and not force:
+                    return
+                now = time.monotonic()
+                if not force and now - self._presence_at < PRESENCE_MIN_SECONDS:
+                    return  # the live loop retries on its next pass
+                with self._gateway_socket_lock:
+                    client = self._gateway_socket
+                if client is None:
+                    return
+                try:
+                    client.send_json({"op": 3, "d": d})
+                except (OSError, WebSocketError):
+                    LOG.debug("could not send handoff presence", exc_info=True)
+                    return
+                self._presence_sent = key
+                self._presence_at = now
+        except Exception:
+            LOG.debug("handoff presence sync failed", exc_info=True)
 
     # Handoffs ------------------------------------------------------------
 
@@ -1009,6 +1082,7 @@ class Bridge:
                     self._tick_live(session_id)
                 except Exception:
                     LOG.warning("live card update failed for %s", session_id, exc_info=True)
+            self._sync_presence()
 
     def _start_live(self, session_id: str, thread_id: str, started: float) -> None:
         with self._session_lock(session_id):
@@ -1032,6 +1106,7 @@ class Bridge:
                     live_edited_at=now,
                 )
                 self._live_next[session_id] = now + self.live_interval
+                self._sync_presence()
 
     def _tick_live(self, session_id: str) -> None:
         with self._session_lock(session_id):
@@ -1046,6 +1121,7 @@ class Bridge:
                 notice = he.notice_payload("No reply received", "The turn ran too long to track here.", he.GREY)
                 self._edit_quietly(str(record.get("thread_id", "")), str(record["live_message_id"]), notice)
                 self.state.update(session_id, _strip_live)
+                self._sync_presence()
                 return
             thread_id = str(record.get("thread_id", ""))
             message_id = str(record["live_message_id"])
@@ -1083,10 +1159,29 @@ class Bridge:
                 return
             self._edit_quietly(str(record.get("thread_id", "")), str(record["live_message_id"]), payload)
             self.state.update(session_id, _strip_live)
+            self._sync_presence()
 
     # Turn-end reply -------------------------------------------------------
 
+    def _finish_turn(self, session_id: str, now: float, message_id: str | None = None, entry: dict | None = None) -> None:
+        """Clear the live card's state and record the turn end.  Stores the reply's pages when one was posted."""
+
+        def finish(current: dict) -> dict:
+            _strip_live(current)
+            current["last_reply_at"] = now
+            if message_id and entry is not None:
+                by_id = dict(current.get("pages") or {})
+                by_id.pop(message_id, None)
+                by_id[message_id] = entry
+                current["pages"] = dict(list(by_id.items())[-REPLY_MEMORY:])
+            return current
+
+        self.state.update(session_id, finish)
+        self._sync_presence()
+
     def _post_reply(self, session_id: str, text: str) -> None:
+        text, status, seconds = _split_status(text)
+        failed = status in ("error", "failed")
         with self._session_lock(session_id):
             record = self.state.get(session_id)
             if record is None:
@@ -1094,13 +1189,23 @@ class Bridge:
             thread_id = str(record.get("thread_id", ""))
             live_id = str(record.get("live_message_id") or "")
             now = time.time()
-            goal = self._goal(session_id)
             turn_started = record.get("turn_started_at")
             turn_seconds = now - float(turn_started) if turn_started else None
+            if turn_seconds is None:
+                turn_seconds = seconds
+            if not text.strip():
+                # Only the status line arrived: close the live card and post no reply.
+                if live_id:
+                    title, color = ("Turn failed", he.RED) if failed else ("Turn complete", he.GREEN)
+                    self._edit_quietly(thread_id, live_id, he.notice_payload(title, "", color))
+                self._finish_turn(session_id, now)
+                return
+            goal = self._goal(session_id)
             pages = he.paginate(text) or ["(no output)"]
             fields = he.session_fields(self._meta(session_id), goal, turn_seconds=turn_seconds)
             goal_text = he.goal_line(goal)
-            payload = he.reply_payload(session_id, pages, 0, fields, goal_text=goal_text)
+            payload = he.reply_payload(session_id, pages, 0, fields, goal_text=goal_text, error=failed)
+            title, color = ("Turn failed", he.RED) if failed else ("Turn complete", he.GREEN)
             message_id: str | None = None
             if live_id:
                 try:
@@ -1110,27 +1215,17 @@ class Bridge:
                     if exc.status == 400:
                         LOG.warning("reply card rejected, posting plain text: %s", exc)
                         self._post_chunks(thread_id, he.plain_fallback(text))
-                        notice = he.notice_payload("Turn complete", "The reply is posted below as plain text.")
+                        notice = he.notice_payload(title, "The reply is posted below as plain text.", color)
                         self._edit_quietly(thread_id, live_id, notice)
                     else:
                         message_id = self._post_payload(thread_id, payload, text)
                         if exc.status != 404:
-                            notice = he.notice_payload("Turn complete", "The reply is posted below.")
+                            notice = he.notice_payload(title, "The reply is posted below.", color)
                             self._edit_quietly(thread_id, live_id, notice)
             else:
                 message_id = self._post_payload(thread_id, payload, text)
-
-            def finish(current: dict) -> dict:
-                _strip_live(current)
-                current["last_reply_at"] = now
-                if message_id:
-                    by_id = dict(current.get("pages") or {})
-                    by_id.pop(message_id, None)
-                    by_id[message_id] = {"pages": pages, "fields": fields, "goal_text": goal_text}
-                    current["pages"] = dict(list(by_id.items())[-REPLY_MEMORY:])
-                return current
-
-            self.state.update(session_id, finish)
+            entry = {"pages": pages, "fields": fields, "goal_text": goal_text, "error": failed}
+            self._finish_turn(session_id, now, message_id, entry)
 
     # Inbound relay ------------------------------------------------------
 
@@ -1284,6 +1379,8 @@ class Bridge:
         self._resume_session_id = str(data.get("session_id") or "") or None
         self._application_id = str((data.get("application") or {}).get("id") or "") or None
         self._resume_url = _resume_url(str(data.get("resume_gateway_url") or ""), self.gateway_url)
+        with self._presence_lock:
+            self._presence_sent = None
         self._set_gateway_connected(True)
         LOG.info("gateway READY")
 
@@ -1356,25 +1453,11 @@ class Bridge:
                     self._on_ready(data)
                     if self._application_id:
                         self._post_pool.submit(self._register_commands)
-                    stream_url = str(self.settings.get("stream_url") or "")
-                    if stream_url:
-                        # Discord shows a presence with a stream URL as STREAMING.
-                        client.send_json({
-                            "op": 3,
-                            "d": {
-                                "activities": [{
-                                    "name": str(self.settings.get("stream_name") or "jcode"),
-                                    "type": 1,
-                                    "url": stream_url,
-                                }],
-                                "status": "online",
-                                "afk": False,
-                                "since": None,
-                            },
-                        })
+                    self._sync_presence(force=True)
                 elif event_name == "RESUMED":
                     self._set_gateway_connected(True)
                     LOG.info("gateway RESUMED")
+                    self._sync_presence(force=True)
                 elif event_name == "MESSAGE_CREATE":
                     self._handle_message_create(data)
                 elif event_name == "INTERACTION_CREATE":
@@ -1650,7 +1733,14 @@ class Bridge:
             stale = he.notice_payload("This reply is too old to page — open it in the web app.", "", he.YELLOW)
             self._respond(data, he.CB_MESSAGE, stale, ephemeral=True)
             return
-        page = he.reply_payload(session_id, entry["pages"], index, entry["fields"], goal_text=entry.get("goal_text"))
+        page = he.reply_payload(
+            session_id,
+            entry["pages"],
+            index,
+            entry["fields"],
+            goal_text=entry.get("goal_text"),
+            error=entry.get("error", False),
+        )
         self._respond(data, he.CB_UPDATE, page)
 
     def _setting_component(
