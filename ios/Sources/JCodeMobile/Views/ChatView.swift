@@ -6,7 +6,6 @@ struct ChatView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.compactEdgePads) private var edgePads
     @State private var showSettings = false
-    @State private var showModelPicker = false
     @State private var showSwarm = false
     @State private var showUsage = false
     @State private var showDetails = false
@@ -91,7 +90,8 @@ struct ChatView: View {
                 lastTurnDurationSeconds: model.session.lastTurnDurationSeconds,
                 keyboardVisible: keyboardVisible,
                 onSuggestion: { model.draft = $0 },
-                bottomInset: keyboardOverlap
+                bottomInset: keyboardOverlap,
+                hidesScrollToBottom: model.slashSuggestionsVisible
             )
             if model.inspectingWorker == nil, model.session.hasPendingInterrupts {
                 QueuedInterruptChip(count: model.session.pendingInterrupts.count) { model.cancelQueuedInterrupts() }
@@ -102,10 +102,11 @@ struct ChatView: View {
                 isProcessing: isProcessing,
                 canSend: model.canSendDraft,
                 attachments: model.draftAttachments,
+                suggestions: model.slashSuggestions,
                 modelID: modelID,
                 effort: model.session.reasoningEffort,
                 dictation: model.dictation,
-                onModelTap: { showModelPicker = true },
+                onModelTap: { model.showModelPicker = true },
                 onSend: { sendCount += 1; model.sendDraft() },
                 onInterrupt: model.interrupt,
                 onAddFile: { model.addAttachment(data: $0, filename: $1, mimeType: $2) },
@@ -138,7 +139,7 @@ struct ChatView: View {
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
-        .sheet(isPresented: $showModelPicker) { ModelEffortPickerSheet().presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $model.showModelPicker) { ModelEffortPickerSheet().presentationDetents([.medium, .large]) }
         .sheet(isPresented: $showSwarm) {
             SwarmInspectorSheet()
                 .presentationDetents([.medium, .large])

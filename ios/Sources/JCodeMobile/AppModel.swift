@@ -12,6 +12,8 @@ final class AppModel {
     var servers: [ServerCredential]
     var activeServer: ServerCredential?
     var draft = ""
+    /// Model and reasoning effort sheet; opened by the model pill and by `/model` or `/effort` with no argument.
+    var showModelPicker = false
     var inspectingWorker: CloudSwarmWorker?
     var parentSessionID: String?
     var workerTranscript: [TranscriptEntry] = []
