@@ -43,6 +43,7 @@ class Settings:
     goals_dir: str = "/home/ubuntu/.jcode/goals"
     goal_judge_model: str = "claude:claude-opus-5-5"
     goal_judge_effort: str = "high"
+    push_devices: str = "/home/ubuntu/.jcode/push-devices.json"
 
 
 def _int_env(name: str, default: int) -> int:
@@ -106,6 +107,7 @@ def load_settings() -> Settings:
         goals_dir=os.environ.get("JCODE_GOALS_DIR", Settings.goals_dir),
         goal_judge_model=os.environ.get("JCODE_GOAL_JUDGE_MODEL", Settings.goal_judge_model),
         goal_judge_effort=os.environ.get("JCODE_GOAL_JUDGE_EFFORT", Settings.goal_judge_effort),
+        push_devices=os.environ.get("JCODE_PUSH_DEVICES_PATH", Settings.push_devices),
     )
 
 
