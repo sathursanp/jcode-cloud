@@ -52,6 +52,12 @@ Run it on a private network such as a tailnet, or behind your own auth. Nothing 
 - Serves Graphify JSON from `JCODE_GRAPHS_DIR`. Rebuilds run as background jobs whose status you can poll.
 - A nightly AST-only refresh (no AI) is available as a systemd timer.
 
+### Across the app
+- **Tab titles and icon:** every web page is titled `<Page> - jcode Cloud`, with the jcode Cloud mark as the favicon. The favicon switches to a light version when the computer or browser is in light mode (Chrome, Edge and Firefox; Safari keeps the dark one).
+- **Loading screen:** while the API is starting, the web UI and the iOS app show the mark on a plain background until `GET /api/v2/health` answers. After 8 s it adds "Waiting for the jcode API…".
+- **Light mode:** web and iOS follow the system's light or dark setting by default. On the web, the button at the bottom of the left icon bar cycles System, Light and Dark, and the browser remembers it. On iOS it is Settings › Appearance.
+- **Push notifications (iOS):** the API can send pushes when a turn finishes or fails, a goal is met, fails or stops, or a session stops or crashes. Each iPhone picks its events in Settings › Notifications. See [Push notifications](#push-notifications).
+
 ## API reference
 
 All routes are under `/api/v2`.
@@ -156,6 +162,24 @@ The commands are visible to members with Manage Server. Invite the bot with the 
 - The turn-end hook posts replies to `127.0.0.1:${JCODE_HANDOFF_PORT}` (`/handoff/post`, `/handoff/start`, `/handoff/stop`, `/health`). This listener is loopback-only. If the port is taken, the API logs an error and starts without it.
 - `GET /api/v2/handoff/status` is loopback-only. It returns `gateway_connected` and the active records.
 - Missing config returns 503 and names the setting. Discord 401/403/404 return 502, and timeouts return 504.
+
+### Push notifications
+
+The API sends iOS pushes through Apple Push Notification service (APNs). It needs an APNs auth key from the Apple Developer account that signs the app:
+
+1. In Certificates, Identifiers & Profiles, enable **Push Notifications** for the app ID (`com.jcode.cloud` by default).
+2. Under Keys, create a key with **Apple Push Notifications service (APNs)** and download the `.p8` file. Note its Key ID and your Team ID.
+3. Copy the `.p8` to the server (for example `~/.jcode/AuthKey_<KEYID>.p8`, mode 600) and set:
+
+| Variable | `[push]` key in `config.toml` | Meaning |
+|---|---|---|
+| `JCODE_APNS_KEY_PATH` | `apns_key_path` | Path to the `.p8` key |
+| `JCODE_APNS_KEY_ID` | `apns_key_id` | The key's ID |
+| `JCODE_APNS_TEAM_ID` | `apns_team_id` | Your Apple Team ID |
+| `JCODE_APNS_TOPIC` | `apns_topic` | App bundle ID, default `com.jcode.cloud` |
+| `JCODE_PUSH_DEVICES_PATH` | | Registered devices, default `~/.jcode/push-devices.json` |
+
+Without a key, push is off and the iOS Settings screen says so. Turn events need the `turn_end` hook (`scripts/goal-turn-end.sh`). "Turn finished" is not sent while a goal is running; the goal's own result is. Stopped and crashed sessions are found by a watcher that checks every 15 s. Routes: `GET /push/status`, `POST /push/devices`, `DELETE /push/devices/{token}`.
 
 Web:
 

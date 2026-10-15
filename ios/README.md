@@ -18,6 +18,20 @@ The Mac or iPhone must be connected to the same Tailscale network as Jcode
 Cloud, and the configured API and gateway addresses must be reachable from that
 device.
 
+## Appearance and notifications
+
+Settings has an **Appearance** picker (System, Light, Dark; System is the
+default) and a **Notifications** section. Turning notifications on asks iOS
+for permission, then registers the device's APNs token with the active
+server. The four event switches choose what that server sends. Switching
+servers moves the registration; removing a server or turning notifications
+off removes it. Debug builds register as `sandbox`, release builds as
+`production`.
+
+Push needs the Push Notifications capability on the app ID (the app ships
+`JCodeMobile.entitlements` with `aps-environment`) and an APNs key on the
+server; see "Push notifications" in the root README.
+
 ## Build, test, and install from a Mac
 
 From the repository root, connect an iPhone by USB or Wi-Fi and run:

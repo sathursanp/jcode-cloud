@@ -30,6 +30,57 @@
   font-family: Inter, "Inter Tight", system-ui, sans-serif;
 }
 
+/* Light theme: pinned with data-theme="light", or followed from the system when no theme is pinned. */
+:root[data-theme="light"] {
+  --canvas: #fafafa;
+  --surface-1: #ffffff;
+  --surface-2: #f2f2f2;
+  --hairline: #e3e3e3;
+  --hairline-soft: #ededed;
+  --ink: #0d0d0d;
+  --ink-muted: #5c5c5c;
+  --ink-faint: #737373;
+  --accent: #0077cc;
+  --accent-hover: #0099ff;
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-float: 0 12px 40px rgba(0, 0, 0, 0.12);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --canvas: #fafafa;
+    --surface-1: #ffffff;
+    --surface-2: #f2f2f2;
+    --hairline: #e3e3e3;
+    --hairline-soft: #ededed;
+    --ink: #0d0d0d;
+    --ink-muted: #5c5c5c;
+    --ink-faint: #737373;
+    --accent: #0077cc;
+    --accent-hover: #0099ff;
+    --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.06);
+    --shadow-float: 0 12px 40px rgba(0, 0, 0, 0.12);
+    color-scheme: light;
+  }
+}
+
+/* Gradient tiles keep their dark look (white text on the gradient) in either theme. */
+.gradient-tile,
+.spotlight-panel {
+  --canvas: #090909;
+  --surface-1: #141414;
+  --surface-2: #1c1c1c;
+  --hairline: #262626;
+  --hairline-soft: #1a1a1a;
+  --ink: #ffffff;
+  --ink-muted: #999999;
+  --ink-faint: #666666;
+  --accent: #0099ff;
+  --accent-hover: #33adff;
+  color-scheme: dark;
+}
+
 *,
 *::before,
 *::after {
@@ -127,6 +178,57 @@ select {
 .rail-link svg {
   width: 20px;
   height: 20px;
+}
+
+.rail-theme {
+  margin-top: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.boot-screen {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  background: var(--canvas);
+  color: var(--ink);
+  transition: opacity var(--dur-med) var(--ease-out);
+}
+
+.boot-screen[data-leaving="true"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.boot-screen__mark {
+  width: 112px;
+  height: 112px;
+}
+
+.boot-screen__mark .accent {
+  stroke: var(--accent);
+}
+
+.boot-screen__mark .dot {
+  fill: var(--accent);
+}
+
+.boot-screen__mark .stem {
+  stroke: var(--ink);
+}
+
+.boot-screen__status {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 14px;
 }
 
 .app-main {

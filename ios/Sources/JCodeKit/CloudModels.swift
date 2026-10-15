@@ -440,6 +440,36 @@ public struct CloudGoalClearResponse: Codable, Equatable, Sendable {
     public var deleted: Bool
 }
 
+/// Session events a device can ask to be pushed. Raw values match the API.
+public enum CloudPushEvent: String, Codable, CaseIterable, Sendable {
+    case turnFinished = "turn_finished"
+    case turnFailed = "turn_failed"
+    case goal
+    case sessionStopped = "session_stopped"
+}
+
+/// Which APNs host the server sends to: development builds get sandbox tokens.
+public enum CloudPushEnvironment: String, Codable, Sendable {
+    case sandbox
+    case production
+}
+
+public struct CloudPushStatus: Codable, Equatable, Sendable {
+    public var configured: Bool
+}
+
+public struct CloudPushDevice: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var configured: Bool
+    public var environment: String
+    public var events: [String]
+}
+
+public struct CloudPushDeviceRemoval: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var removed: Bool
+}
+
 public struct CloudTranscriptToolCall: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String

@@ -74,7 +74,7 @@ struct ComposerAttachmentTile: View {
                 Color.black.opacity(0.45)
                 ProgressView()
                     .controlSize(.small)
-                    .tint(Theme.textPrimary)
+                    .tint(.white)
             } else if failed {
                 Color.black.opacity(0.55)
                 Button(action: onRetry) {
@@ -84,7 +84,7 @@ struct ComposerAttachmentTile: View {
                         Text("Retry")
                             .font(Theme.sans(10, weight: .semibold))
                     }
-                    .foregroundStyle(Theme.textPrimary)
+                    .foregroundStyle(.white)
                     .frame(width: 56, height: 56)
                     .contentShape(Rectangle())
                 }
@@ -101,7 +101,7 @@ struct ComposerAttachmentTile: View {
             Image(systemName: "xmark.circle.fill")
                 .font(Theme.icon(18))
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(Theme.textPrimary, Color.black.opacity(0.6))
+                .foregroundStyle(.white, Color.black.opacity(0.6))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }

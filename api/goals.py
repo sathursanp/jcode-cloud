@@ -22,10 +22,11 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException, Request
 
 try:
-    from . import sessions
+    from . import push, sessions
     from .config import settings
     from .models import GoalSetRequest, GoalState
 except ImportError:  # pragma: no cover - supports `cd api` local imports
+    import push
     import sessions
     from config import settings
     from models import GoalSetRequest, GoalState
@@ -66,6 +67,7 @@ def load_goal(session_id: str) -> dict | None:
 
 
 def save_goal(goal: dict) -> dict:
+    previous = load_goal(goal["session_id"])
     goal["updated_at"] = int(time.time())
     path = _path(goal["session_id"])
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -73,6 +75,12 @@ def save_goal(goal: dict) -> dict:
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(goal, handle, ensure_ascii=False)
     os.replace(tmp, path)
+    push.notify_goal_change(
+        goal["session_id"],
+        previous.get("status") if previous else None,
+        goal.get("status"),
+        str(goal.get("last_reason") or ""),
+    )
     return goal
 
 
@@ -394,4 +402,6 @@ async def turn_end(request: Request):
     session_id = str(body.get("session_id") or "") if isinstance(body, dict) else ""
     if not SESSION_ID_RE.fullmatch(session_id):
         raise HTTPException(400, "Invalid session id")
-    return {"result": on_turn_end(session_id, str(body.get("status") or "ok"))}
+    status = str(body.get("status") or "ok")
+    push.notify_turn_end(session_id, status)
+    return {"result": on_turn_end(session_id, status)}
