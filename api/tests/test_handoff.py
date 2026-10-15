@@ -1124,3 +1124,82 @@ def test_presence_without_a_usable_socket_is_silent(env):
     bridge._gateway_socket = BrokenSocket()
     bridge._sync_presence(force=True)
     assert bridge._presence_sent is None
+
+
+def test_structured_post_takes_status_from_the_fields_not_the_text(env):
+    bridge = _start_session(env)
+
+    bridge.queue_post(SESSION_ID, "✅ ok · m · 3s\nThe answer.", status="error", duration_ms=1500)
+
+    assert wait_for(lambda: _reply_embeds(env, "Turn failed"))
+    assert _reply_embeds(env, "Turn complete") == []
+    assert _reply_embeds(env, "Turn failed")[0]["description"] == "The answer."
+
+
+def test_structured_error_post_marks_the_reply_failed_with_the_error(env):
+    bridge = _start_session(env)
+
+    bridge.queue_post(SESSION_ID, "partial output", status="error", duration_ms=3200, error="provider timeout")
+
+    assert wait_for(lambda: _reply_embeds(env, "Turn failed"))
+    embed = _reply_embeds(env, "Turn failed")[0]
+    assert embed["color"] == he.RED
+    assert embed["description"] == "Error: provider timeout\n\npartial output"
+
+
+def test_structured_post_allows_an_empty_reply_and_rejects_a_bad_duration(env):
+    bridge = _start_session(env)
+
+    with pytest.raises(handoff.HandoffError) as excinfo:
+        bridge.queue_post(SESSION_ID, "", status="ok", duration_ms="soon")
+    assert excinfo.value.status == 400
+    with pytest.raises(handoff.HandoffError):
+        bridge.queue_post(SESSION_ID, "")
+    bridge.queue_post(SESSION_ID, "", status="ok", duration_ms=10)
+
+
+def test_truncated_hook_text_is_replaced_by_the_full_reply_from_the_session_file(env):
+    bridge = _start_session(env)
+    full = ("word " * 1200).strip() + " END-OF-REPLY"
+    make_session(
+        env.sessions_dir,
+        messages=[
+            {"role": "user", "content": [{"type": "text", "text": "go"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": full}, {"type": "tool_use", "name": "x"}]},
+        ],
+    )
+
+    bridge.queue_post(SESSION_ID, full[: handoff.HOOK_TEXT_LIMIT], status="ok", duration_ms=10)
+
+    assert wait_for(lambda: _reply_embeds(env, "Turn complete"))
+    entry = next(iter(bridge.state.get(SESSION_ID)["pages"].values()))
+    assert "END-OF-REPLY" in entry["pages"][-1]
+
+
+def test_full_reply_only_replaces_text_it_extends():
+    hook = "x" * handoff.HOOK_TEXT_LIMIT
+    data = {"messages": [{"role": "assistant", "content": "y" * 5000}]}
+    assert handoff._full_reply(data, hook) == hook  # an older message, not this turn's
+    assert handoff._full_reply({"messages": [{"role": "assistant", "content": hook + "z"}]}, hook) == hook + "z"
+    assert handoff._full_reply({"messages": [{"role": "assistant", "content": "long " * 2000}]}, "short") == "short"
+    assert handoff._full_reply({}, hook) == hook
+    cut_on_space = "word " * 800  # jcode's 4000-character cut can end on whitespace
+    longer = cut_on_space + "more"
+    assert handoff._full_reply({"messages": [{"role": "assistant", "content": longer}]}, cut_on_space) == longer
+
+
+def test_compat_listener_passes_structured_fields(env):
+    _start_session(env)
+    server = handoff.start_compat_listener(handoff.get_bridge(), 0)
+    url = "http://127.0.0.1:%d/handoff/post" % server.server_address[1]
+    body = {"session_id": SESSION_ID, "text": "done", "status": "error", "duration_ms": 900, "error": "boom"}
+    request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST")
+    request.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            assert response.status == 202
+        assert wait_for(lambda: _reply_embeds(env, "Turn failed"))
+        assert _reply_embeds(env, "Turn failed")[0]["description"] == "Error: boom\n\ndone"
+    finally:
+        server.shutdown()
+        server.server_close()

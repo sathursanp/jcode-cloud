@@ -28,7 +28,7 @@ Run it on a private network such as a tailnet, or behind your own auth. Nothing 
 | `api/` | FastAPI service: sessions, usage, tokens, Brain, graphs, goals, attachments. Tests are in `api/tests/`. |
 | `web/` | Next.js app (`src/app`: dashboard, `chat`, `brain`, `graphs`). Tests are in `web/tests/`. |
 | `ios/` | SwiftUI app (`JCodeMobile`) and the `JCodeKit` package. See [`ios/README.md`](ios/README.md). |
-| `scripts/` | Deploy, screenshot, graph refresh and goal hook scripts, plus the systemd timer units. |
+| `scripts/` | Deploy, screenshot and graph refresh scripts, the jcode `turn_end` hook scripts, and the systemd timer units. |
 | `graphify-out/` | Generated Graphify output for this repo. |
 
 ## Features
@@ -41,7 +41,7 @@ Run it on a private network such as a tailnet, or behind your own auth. Nothing 
 ### Chat
 - Live sessions over the gateway: streaming text, tool calls, interrupts, and model and effort selection.
 - Transcript images (tool screenshots, sent photos) are served by the API. File attachments can be uploaded and downloaded per session.
-- **Goals:** set a goal on a session, then pause, resume or clear it. After each turn a judge model decides whether the goal is met. This needs the `turn_end` hook (`scripts/goal-turn-end.sh`).
+- **Goals:** set a goal on a session, then pause, resume or clear it. After each turn a judge model decides whether the goal is met. This needs the `turn_end` hook (`scripts/jcode-turn-end-all.sh`).
 
 ### Brain
 - Markdown pages under `JCODE_BRAIN_DIR`, organised in a folder tree. You can create, edit, move pages to trash and restore them.
@@ -159,7 +159,8 @@ Slash commands, registered for the server on connect:
 The commands are visible to members with Manage Server. Invite the bot with the `bot` and `applications.commands` scopes, or the commands do not appear. Commands and buttons arrive over the gateway, so leave the app's Interactions Endpoint URL empty in the Discord developer portal. Discord limits thread renames to 2 per 10 minutes, so `/rename` may leave the thread name unchanged while the session title still changes.
 
 - The Discord gateway runs on one daemon thread. Discord's resume URL is stored with `?v=10&encoding=json`.
-- The turn-end hook posts replies to `127.0.0.1:${JCODE_HANDOFF_PORT}` (`/handoff/post`, `/handoff/start`, `/handoff/stop`, `/health`). This listener is loopback-only. If the port is taken, the API logs an error and starts without it.
+- Replies reach Discord only through the `turn_end` hook (`scripts/jcode-turn-end-all.sh`, which runs `scripts/jcode-turn-end-handoff.sh`). After each turn it posts `{session_id, text, status, duration_ms, error}` to `127.0.0.1:${JCODE_HANDOFF_PORT}/handoff/post`. jcode passes hooks only the first 4000 characters of the reply, so the API reads the full reply from the session file when the text was cut off. Without the hook, each turn's card ends as "No reply received".
+- The listener on that port also serves `/handoff/start`, `/handoff/stop` and `/health`. It is loopback-only. If the port is taken, the API logs an error and starts without it. `/handoff/post` still accepts the older form, a single `text` with jcode's status line in it.
 - `GET /api/v2/handoff/status` is loopback-only. It returns `gateway_connected` and the active records.
 - Missing config returns 503 and names the setting. Discord 401/403/404 return 502, and timeouts return 504.
 
@@ -179,7 +180,7 @@ The API sends iOS pushes through Apple Push Notification service (APNs). It need
 | `JCODE_APNS_TOPIC` | `apns_topic` | App bundle ID, default `com.jcode.cloud` |
 | `JCODE_PUSH_DEVICES_PATH` | | Registered devices, default `~/.jcode/push-devices.json` |
 
-Without a key, push is off and the iOS Settings screen says so. Turn events need the `turn_end` hook (`scripts/goal-turn-end.sh`). "Turn finished" is not sent while a goal is running; the goal's own result is. Stopped and crashed sessions are found by a watcher that checks every 15 s. Routes: `GET /push/status`, `POST /push/devices`, `DELETE /push/devices/{token}`.
+Without a key, push is off and the iOS Settings screen says so. Turn events need the `turn_end` hook (`scripts/jcode-turn-end-all.sh`). "Turn finished" is not sent while a goal is running; the goal's own result is. Stopped and crashed sessions are found by a watcher that checks every 15 s. Routes: `GET /push/status`, `POST /push/devices`, `DELETE /push/devices/{token}`.
 
 Web:
 
@@ -236,7 +237,15 @@ curl -fsS http://127.0.0.1:8080/api/v2/health   # through the Next.js proxy
 
 ### Optional pieces
 - **Nightly graph refresh:** copy `scripts/systemd/jcode-graph-refresh.{service,timer}` to `/etc/systemd/system/`, adjust the paths, then run `systemctl enable --now jcode-graph-refresh.timer`. It runs daily at 03:00 Toronto time.
-- **Goals:** register `scripts/goal-turn-end.sh` as a jcode `turn_end` hook. It posts to `/api/v2/internal/turn-end` and is ignored for sessions without a goal.
+- **Turn-end hook (goals, push and Discord replies):** point jcode's `turn_end` hook at the wrapper in this checkout:
+
+  ```toml
+  # ~/.jcode/config.toml
+  [hooks]
+  turn_end = "/path/to/jcode-cloud/scripts/jcode-turn-end-all.sh"
+  ```
+
+  The wrapper runs `jcode-turn-end-handoff.sh` (sends the reply to the Discord thread; logs to `~/.jcode/handoff-hook.log`), then `goal-turn-end.sh` (posts to `/api/v2/internal/turn-end` for goal judging and push). Each one does nothing for sessions without a handoff or a goal, and neither can fail or delay the turn. A symlink to the wrapper, for example in `/usr/local/bin`, also works.
 
 ## iOS app
 
