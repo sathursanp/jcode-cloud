@@ -23,20 +23,28 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         model.pushConfigured = nil
     }
 
+    // Completion-handler forms, finished on the main actor: the async forms let Swift call
+    // UIKit's completion off the main thread, which trips a UIKit assertion and aborts on tap.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
+    ) {
         let sessionID = notification.request.content.userInfo["session_id"] as? String
-        let present = await MainActor.run { model.shouldPresentPush(for: sessionID) }
-        return present ? [.banner, .list, .sound] : []
+        Task { @MainActor in
+            completionHandler(model.shouldPresentPush(for: sessionID) ? [.banner, .list, .sound] : [])
+        }
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
-        guard let sessionID = response.notification.request.content.userInfo["session_id"] as? String else { return }
-        await MainActor.run { model.openPushedSession(sessionID) }
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping @Sendable () -> Void
+    ) {
+        let sessionID = response.notification.request.content.userInfo["session_id"] as? String
+        Task { @MainActor in
+            if let sessionID { model.openPushedSession(sessionID) }
+            completionHandler()
+        }
     }
 }
