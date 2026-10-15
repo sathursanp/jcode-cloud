@@ -18,6 +18,12 @@ non-negotiable and will be re-checked by the lead.
 
 ## 1. Tokens (iOS `Theme` names, exact values)
 
+These are the dark values. Since the light-mode addition, the neutral and accent
+tokens are dynamic (`Color(light:dark:)`); their light values match the web's
+light theme (`background 0xFAFAFA`, `surface 0xFFFFFF`, `surfaceElevated 0xF2F2F2`,
+`border 0xE3E3E3`, `textPrimary 0x0D0D0D`, `textSecondary 0x5C5C5C`,
+`textTertiary 0x737373`, `accent 0x0077CC`). `GradientTile` always renders dark.
+
 | Web token | iOS `Theme` name | Value | Was |
 |---|---|---|---|
 | `--canvas` | `background` | `0x090909` | `0x060B12` |

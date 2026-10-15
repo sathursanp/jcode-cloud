@@ -6,7 +6,8 @@ import SwiftUI
 /// (first hue top-left, second hue bottom-right), and a 28% `Theme.scrim`.
 /// The layer drifts slowly (~32s, autoreverse, offset and scale only). Under Reduce Motion it is static.
 /// Fixed colors from Theme and no fixed height, so Dynamic Type grows the tile.
-/// White text is the caller's job.
+/// White text is the caller's job. The tile always renders in the dark appearance, so theme
+/// tokens inside it (text, scrim) keep the dark look in Light mode too.
 ///
 /// Usage: `GradientTile(tone: .magenta) { Text("Status") }`
 struct GradientTile<Content: View>: View {
@@ -42,6 +43,7 @@ struct GradientTile<Content: View>: View {
                 TileAmbientLayer(base: tone.base, primary: hues[0], secondary: hues[1])
             }
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
+            .environment(\.colorScheme, .dark)
     }
 }
 

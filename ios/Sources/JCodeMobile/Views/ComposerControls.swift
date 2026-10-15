@@ -20,10 +20,10 @@ struct ComposerCommand: Identifiable, Equatable {
     ]
 }
 
-/// Fill for the round controls: a white overlay that sits a shade lighter than the card.
+/// Fill for the round controls: an overlay that sits a shade off the card (white in dark, black in light).
 /// Visual controls are 36 pt; `hitArea()` pads the tap target to 44 pt without growing the visual.
 enum ComposerChrome {
-    static let controlFill = Color.white.opacity(0.08)
+    static let controlFill = Color(light: .black.withAlphaComponent(0.05), dark: .white.withAlphaComponent(0.08))
     static let controlSize: CGFloat = 36
     static let hitSize: CGFloat = 44
 }

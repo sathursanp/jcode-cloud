@@ -33,11 +33,17 @@ final class AppModel {
     var sendAfterTakeover = false
     /// Discord handoff per lead session ID, shown in the session details sheet.
     var handoffs: [String: HandoffState] = [:]
+    /// False until the API first answers after launch; the launch screen covers the app until then.
+    var apiReady: Bool
+    /// Whether the active server has an APNs key; nil until known.
+    var pushConfigured: Bool?
 
     init(store: any CredentialStore = KeychainCredentialStore()) {
         self.store = store
         servers = store.loadAll()
         activeServer = servers.last
+        // With no paired server the pairing screen shows straight away.
+        apiReady = servers.last == nil
         parentSessionID = UserDefaults.standard.string(forKey: Self.activeSessionDefaultsKey)
     }
 

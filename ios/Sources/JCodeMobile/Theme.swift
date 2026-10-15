@@ -1,17 +1,19 @@
 import SwiftUI
+import UIKit
 
-/// Jcode Cloud's compact, dark terminal palette.
+/// Jcode Cloud's compact terminal palette. Dark values are the original look; light
+/// values apply when the appearance (Settings › Appearance or the system) is light.
 enum Theme {
-    static let background = Color(hex: 0x090909)
-    static let surface = Color(hex: 0x141414)
-    static let surfaceElevated = Color(hex: 0x1C1C1C)
-    static let border = Color(hex: 0x262626)
-    static let borderSoft = Color(hex: 0x1A1A1A)
-    static let borderStrong = Color.white.opacity(0.14)
-    static let mint = Color(hex: 0x0099FF)
-    static let accent = Color(hex: 0x0099FF)
-    static let cyan = Color(hex: 0x33ADFF)
-    static let accentHover = Color(hex: 0x33ADFF)
+    static let background = Color(light: 0xFAFAFA, dark: 0x090909)
+    static let surface = Color(light: 0xFFFFFF, dark: 0x141414)
+    static let surfaceElevated = Color(light: 0xF2F2F2, dark: 0x1C1C1C)
+    static let border = Color(light: 0xE3E3E3, dark: 0x262626)
+    static let borderSoft = Color(light: 0xEDEDED, dark: 0x1A1A1A)
+    static let borderStrong = Color(light: .black.withAlphaComponent(0.14), dark: .white.withAlphaComponent(0.14))
+    static let mint = Color(light: 0x0077CC, dark: 0x0099FF)
+    static let accent = Color(light: 0x0077CC, dark: 0x0099FF)
+    static let cyan = Color(light: 0x0099FF, dark: 0x33ADFF)
+    static let accentHover = Color(light: 0x0099FF, dark: 0x33ADFF)
     static let graphBlue = Color(hex: 0x6A4CF5)
     static let graphSky = Color(hex: 0xD44DF0)
     static let graphTeal = Color(hex: 0xFF7A3D)
@@ -19,11 +21,11 @@ enum Theme {
     static let graphMagenta = Color(hex: 0xD44DF0)
     static let graphOrange = Color(hex: 0xFF7A3D)
     static let graphCoral = Color(hex: 0xFF5577)
-    static let accentTint = Color(hex: 0x0099FF).opacity(0.15)
-    static let mintTint = Color(hex: 0x0099FF).opacity(0.15)
-    static let textPrimary = Color(hex: 0xFFFFFF)
-    static let textSecondary = Color(hex: 0x999999)
-    static let textTertiary = Color(hex: 0x666666)
+    static let accentTint = Color(light: UIColor(hex: 0x0077CC).withAlphaComponent(0.12), dark: UIColor(hex: 0x0099FF).withAlphaComponent(0.15))
+    static let mintTint = accentTint
+    static let textPrimary = Color(light: 0x0D0D0D, dark: 0xFFFFFF)
+    static let textSecondary = Color(light: 0x5C5C5C, dark: 0x999999)
+    static let textTertiary = Color(light: 0x737373, dark: 0x666666)
     static let warning = Color(hex: 0xF7C873)
     static let error = Color(hex: 0xFF5577)
     static let success = Color(hex: 0x22C55E)
@@ -39,7 +41,10 @@ enum Theme {
         endPoint: .bottomTrailing
     )
     static let chrome = LinearGradient(
-        colors: [Color.white.opacity(0.05), Color.white.opacity(0)],
+        colors: [
+            Color(light: .black.withAlphaComponent(0.03), dark: .white.withAlphaComponent(0.05)),
+            Color(light: .black.withAlphaComponent(0), dark: .white.withAlphaComponent(0)),
+        ],
         startPoint: .top,
         endPoint: .bottom
     )
@@ -76,6 +81,48 @@ extension Color {
             green: Double((hex >> 8) & 0xFF) / 255,
             blue: Double(hex & 0xFF) / 255
         )
+    }
+}
+
+extension Color {
+    /// A color that follows the current light/dark appearance.
+    init(light: UInt32, dark: UInt32) {
+        self.init(light: UIColor(hex: light), dark: UIColor(hex: dark))
+    }
+
+    init(light: UIColor, dark: UIColor) {
+        self.init(uiColor: UIColor { traits in traits.userInterfaceStyle == .light ? light : dark })
+    }
+}
+
+extension UIColor {
+    convenience init(hex: UInt32) {
+        self.init(
+            red: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: 1
+        )
+    }
+}
+
+/// Settings › Appearance. System follows the device; Light and Dark pin it.
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    static let storageKey = "jcode.appearance"
+
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
     }
 }
 
@@ -135,8 +182,10 @@ extension Theme {
     }
 
     enum Shadow {
-        static let panel = ShadowStyle(color: .black.opacity(0.4), radius: 1, x: 0, y: 1)
-        static let float = ShadowStyle(color: .black.opacity(0.6), radius: 20, x: 0, y: 12)
+        static let panel = ShadowStyle(
+            color: Color(light: .black.withAlphaComponent(0.06), dark: .black.withAlphaComponent(0.4)), radius: 1, x: 0, y: 1)
+        static let float = ShadowStyle(
+            color: Color(light: .black.withAlphaComponent(0.12), dark: .black.withAlphaComponent(0.6)), radius: 20, x: 0, y: 12)
     }
 
     /// Font plus tracking. Font alone cannot carry letter-spacing, so use `.modifier(Theme.heroDisplay)`.

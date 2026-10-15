@@ -115,7 +115,7 @@ struct SettingsInfoSection: View {
 }
 
 /// 28pt rounded-square tile with a white SF Symbol, as in iOS Settings. Decorative only.
-private struct SettingsIconTile: View {
+struct SettingsIconTile: View {
     let systemName: String
     let color: Color
 

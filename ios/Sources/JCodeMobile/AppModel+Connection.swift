@@ -30,6 +30,7 @@ extension AppModel {
     }
 
     func removeServer(_ credential: ServerCredential) {
+        Task { await unregisterPush(from: credential) }
         store.remove(id: credential.id)
         servers = store.loadAll()
         if activeServer?.id == credential.id {

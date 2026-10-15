@@ -2,18 +2,19 @@ import SwiftUI
 
 @main
 struct JCodeMobileApp: App {
-    @State private var model = AppModel()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootView()
-                .environment(model)
-                .preferredColorScheme(.dark)
+                .environment(appDelegate.model)
+                .preferredColorScheme(appearance.colorScheme)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                model.handleForeground()
+                appDelegate.model.handleForeground()
             }
         }
     }
