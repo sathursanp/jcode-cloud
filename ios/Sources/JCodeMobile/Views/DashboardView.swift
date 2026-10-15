@@ -56,7 +56,11 @@ struct DashboardView: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                Eyebrow("Jcode / Operations")
+                HStack(spacing: 7) {
+                    JCodeMark(heavy: true)
+                        .frame(width: 13, height: 13)
+                    Eyebrow("Jcode / Operations")
+                }
                 Text("Dashboard")
                     .modifier(Theme.pageTitle)
                     .foregroundStyle(Theme.textPrimary)
