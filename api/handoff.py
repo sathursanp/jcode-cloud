@@ -6,9 +6,9 @@ thread are delivered to the session in-process through
 messages are not delivered, so they can talk to the bot without reaching the
 session.
 
-The turn-end hook posts replies through a loopback-only compatibility listener
-(``/handoff/post`` on 127.0.0.1, default port 8090).  The Discord gateway runs
-on one daemon thread.  Everything is stdlib only.
+The turn-end hook (``scripts/jcode-turn-end-handoff.sh``) posts replies through a
+loopback-only compatibility listener (``/handoff/post`` on 127.0.0.1, default port
+8090).  The Discord gateway runs on one daemon thread.  Everything is stdlib only.
 """
 
 from __future__ import annotations
@@ -51,6 +51,8 @@ THREAD_NAME_LIMIT = 100
 THREAD_LOOKUP_TIMEOUT = 3.0
 RELAY_ATTEMPTS = 3
 LIVE_MAX_SECONDS = 3 * 3600
+# jcode exports only this many characters of the reply as JCODE_HOOK_LAST_ASSISTANT_TEXT.
+HOOK_TEXT_LIMIT = 4000
 LIVE_REFRESH_SECONDS = 30.0
 PRESENCE_MIN_SECONDS = 15.0
 REPLY_MEMORY = 20
@@ -677,6 +679,42 @@ def _split_status(text: str) -> tuple[str, str | None, float | None]:
     return "\n".join(kept), status, seconds
 
 
+def _message_text(message: Any) -> str:
+    """Text blocks of one raw session message, joined the way jcode joins them for hooks."""
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    parts = [
+        block if isinstance(block, str) else str(block.get("text") or "")
+        for block in content
+        if isinstance(block, str) or (isinstance(block, dict) and block.get("type") == "text")
+    ]
+    return "\n\n".join(parts).strip()
+
+
+def _full_reply(data: dict, hook_text: str) -> str:
+    """The untruncated reply when hook_text is jcode's cut-off copy of the latest assistant message.
+
+    The hook only carries the first HOOK_TEXT_LIMIT characters.  The session file is used only
+    when its latest assistant text starts with the hook text, so a file saved before the turn's
+    final message never replaces the reply with an older one.
+    """
+    if len(hook_text) < HOOK_TEXT_LIMIT:
+        return hook_text
+    prefix = hook_text.strip()
+    messages = data.get("messages") if isinstance(data, dict) else None
+    for message in reversed(messages if isinstance(messages, list) else []):
+        if not isinstance(message, dict) or str(message.get("role") or "").lower() != "assistant":
+            continue
+        text = _message_text(message)
+        if not text:
+            continue
+        return text if len(text) > len(prefix) and text.startswith(prefix) else hook_text
+    return hook_text
+
+
 def _scrub_text(value: Any) -> Any:
     if not isinstance(value, str) or not _STATUS_HINT.search(value):
         return value
@@ -1024,16 +1062,28 @@ class Bridge:
         session_id = _validate_session_id(session_id)
         return {"ok": True, "stopped": self.state.remove(session_id)}
 
-    def queue_post(self, session_id, text) -> None:
-        """Queue a reply for the handoff thread.  Raises HandoffError if there is no handoff."""
+    def queue_post(self, session_id, text, status=None, duration_ms=None, error=None) -> None:
+        """Queue a reply for the handoff thread.  Raises HandoffError if there is no handoff.
+
+        With ``status`` the text is the bare reply and the turn's status, duration and error come
+        from the fields.  Without it the text may carry jcode's status line, which is parsed out.
+        """
         session_id = _validate_session_id(session_id)
         text = str(text or "")
-        if not text.strip():
+        status = str(status).strip().lower() if status is not None else None
+        if not status and not text.strip():
             raise HandoffError(400, "text is required")
+        seconds = None
+        if duration_ms is not None:
+            try:
+                seconds = max(0.0, float(duration_ms) / 1000)
+            except (TypeError, ValueError) as exc:
+                raise HandoffError(400, "duration_ms must be a number") from exc
         record = self.state.get(session_id)
         if record is None:
             raise HandoffError(404, "no active handoff")
-        self._post_pool.submit(self._post_reply, session_id, text)
+        error = str(error or "").strip()
+        self._post_pool.submit(self._post_reply, session_id, text, status or None, seconds, error)
 
     def _post_text(self, thread_id: str, text: str) -> bool:
         return self._post_chunks(thread_id, split_discord_text(text))
@@ -1221,13 +1271,26 @@ class Bridge:
         self.state.update(session_id, finish)
         self._sync_presence()
 
-    def _post_reply(self, session_id: str, text: str) -> None:
-        text, status, seconds = _split_status(text)
-        if status is None and _STATUS_HINT.search(text):
-            # A status-like line we did not recognise: log it so the pattern can be extended.
-            near = [line for line in text.splitlines() if _STATUS_HINT.search(line)][:2]
-            LOG.warning("reply for %s has an unrecognised status-like line: %r", session_id, near)
+    def _post_reply(
+        self,
+        session_id: str,
+        text: str,
+        status: str | None = None,
+        seconds: float | None = None,
+        error: str = "",
+    ) -> None:
+        if status is None:
+            # Legacy hooks send one Markdown string with jcode's status line in it.
+            text, status, seconds = _split_status(text)
+            if status is None and _STATUS_HINT.search(text):
+                # A status-like line we did not recognise: log it so the pattern can be extended.
+                near = [line for line in text.splitlines() if _STATUS_HINT.search(line)][:2]
+                LOG.warning("reply for %s has an unrecognised status-like line: %r", session_id, near)
+        if len(text) >= HOOK_TEXT_LIMIT:
+            text = _full_reply(_sessions_module()._load_session_file(session_id), text)
         failed = status in ("error", "failed")
+        if failed and error:
+            text = f"Error: {error}\n\n{text}".strip()
         with self._session_lock(session_id):
             record = self.state.get(session_id)
             if record is None:
@@ -1901,7 +1964,13 @@ class _ListenerHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, **result})
             elif method == "POST" and path == "/handoff/post":
                 body = self._read_body()
-                self.bridge.queue_post(body.get("session_id"), body.get("text", ""))
+                self.bridge.queue_post(
+                    body.get("session_id"),
+                    body.get("text", ""),
+                    status=body.get("status"),
+                    duration_ms=body.get("duration_ms"),
+                    error=body.get("error"),
+                )
                 self._send_json(202, {"ok": True, "queued": True})
             elif method == "POST" and path == "/handoff/stop":
                 body = self._read_body()
