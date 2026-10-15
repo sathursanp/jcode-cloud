@@ -217,15 +217,15 @@ Environment=NODE_OPTIONS=--max-old-space-size=1024
 ExecStart=/usr/bin/env npx next start -p 8080
 ```
 
-`scripts/deploy-ui.sh` builds on the host and restarts both services. It:
+Three deploy scripts build on the host. All take an exclusive deploy lock (so two deploys never overlap) and the same flags: `--check-only` runs only the checks, `--no-restart` stops before the restart, and `--allow-dirty` skips the clean-tree check.
 
-1. takes an exclusive build lock;
-2. refuses to run with uncommitted changes in `api/` or `web/`;
-3. runs the API tests and web lint;
-4. checks for at least 1.5 GB of free memory, then runs `npm run build` (memory-capped when a systemd user scope is available);
-5. restarts both units and polls `/api/v2/health` on each.
+| Script | Deploys | Steps |
+|---|---|---|
+| `scripts/deploy-api.sh` | Backend | Refuses uncommitted changes in `api/`; installs `api/requirements.txt` into `api/.venv` (creating it if missing); runs the API tests; restarts `jcode-api-beta` and polls `:8081/api/v2/health`; warns if another process holds the Discord handoff port (`JCODE_HANDOFF_PORT`, default 8090). |
+| `scripts/deploy-ui.sh` | Web UI | Refuses uncommitted changes in `web/`; runs `tsc` and lint; checks for at least 1.5 GB of free memory, then runs `npm run build` (memory-capped when a systemd user scope is available); restarts `jcode-cloud` and polls `:8080/api/v2/health`. |
+| `scripts/deploy.sh` | Both | Runs `deploy-api.sh`, then `deploy-ui.sh`, under one lock. If the backend step fails, the UI is not deployed. |
 
-Flags: `--check-only` runs only the tests and lint, `--no-restart` builds without restarting, and `--allow-dirty` skips the clean-tree check. The script's `ROOT` path and unit names are hardcoded at the top and in the restart line, so edit them for your host.
+The repo path defaults to `/home/ubuntu/jcode-ui-v2`; set `JCODE_UI_ROOT` to use another checkout. The unit names are set at the top of each script, so edit them for your host.
 
 Health checks:
 
@@ -261,7 +261,7 @@ For UI screenshots, `node scripts/shot.mjs <url> <out.png> [--wait …] [--click
 
 ## Troubleshooting
 
-- **Build killed or out of memory:** `next build` needs about 1.5 GB. Free some memory or add swap. `deploy-ui.sh` checks this before it builds.
+- **Build killed or out of memory:** `next build` needs about 1.5 GB. Free some memory or add swap. `deploy-ui.sh` (and so `deploy.sh`) checks this before it builds. For API-only changes, `deploy-api.sh` skips the build entirely.
 - **The UI calls the wrong API:** `API_ORIGIN` is baked in at build time, so rebuild after you change it.
 - **Chat won't connect:** check that the gateway is running on `:7643`, that `JCODE_UI_TOKEN_FILE` exists, and that the API runs as the same user as jcode.
 - **Usage or tokens look stale:** call `/api/v2/usage?refresh=1` or `/api/v2/tokens?refresh=1`. Token totals come from the rollup file, so back it up before you experiment.
