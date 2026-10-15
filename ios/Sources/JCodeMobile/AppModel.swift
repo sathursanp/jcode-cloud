@@ -40,10 +40,11 @@ final class AppModel {
 
     init(store: any CredentialStore = KeychainCredentialStore()) {
         self.store = store
-        servers = store.loadAll()
-        activeServer = servers.last
+        let saved = store.loadAll()
+        servers = saved
+        activeServer = saved.last
         // With no paired server the pairing screen shows straight away.
-        apiReady = servers.last == nil
+        apiReady = saved.last == nil
         parentSessionID = UserDefaults.standard.string(forKey: Self.activeSessionDefaultsKey)
     }
 
