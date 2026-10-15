@@ -935,6 +935,18 @@ def test_split_status_glued_to_the_start_of_the_reply():
     assert handoff._split_status("✅ ok · claude-sonnet-5-5 · 28.02s\nThe answer.") == ("The answer.", "ok", 28.02)
 
 
+def test_every_outgoing_discord_payload_is_scrubbed():
+    payload = {
+        "content": "✅ ok · claude-sonnet-5-5 · 28.02s",
+        "embeds": [{"author": {"name": "Turn complete"}, "description": "✅ ok · claude-sonnet-5-5 · 28.02s\nThe answer."}],
+    }
+    assert handoff._scrub_status(payload) == {"content": "", "embeds": [{"author": {"name": "Turn complete"}, "description": "The answer."}]}
+    callback = {"type": 4, "data": payload}
+    assert handoff._scrub_status(callback)["data"]["embeds"][0]["description"] == "The answer."
+    untouched = {"content": "✅ done", "embeds": [{"title": "Status"}]}
+    assert handoff._scrub_status(untouched) == untouched
+
+
 def test_split_status_keeps_ordinary_text_with_checkmarks():
     for text in ["✅ done", "✅ ok, shipping it", "Times: 1s · 2s · 3s", "✅ tests · all green · v2s release"]:
         assert handoff._split_status(text) == (text, None, None)
