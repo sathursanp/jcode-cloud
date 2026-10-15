@@ -912,6 +912,11 @@ def test_split_status_takes_last_status_and_strips_blank_edges():
         "> ✅ ok · claude-sonnet-5-5 · 28.02s",
         "✅\ufe0f ok · claude-sonnet-5-5 · 28.02 s",
         "✅ ok · claude-sonnet-5-5 · high · 28.02s",
+        "**✅ ok** · claude-sonnet-5-5 · 28.02s",
+        "✅ **ok** · `claude-sonnet-5-5` · *28.02s*",
+        "✅ ok • claude-sonnet-5-5 • 28.02s",
+        "✅ ok ∙ claude-sonnet-5-5 ∙ 28.02s",
+        "-# *✅ ok · claude-sonnet-5-5 · 28.02s*",
     ],
 )
 def test_split_status_handles_discord_markup_variants(line):
@@ -921,6 +926,18 @@ def test_split_status_handles_discord_markup_variants(line):
 def test_split_status_handles_minutes_and_a_status_glued_to_the_last_line():
     assert handoff._split_status("Done. ❌ error · gpt-6 · 1m 3.5s") == ("Done.", "error", 63.5)
     assert handoff._split_status("Use a · b · 2s style lists") == ("Use a · b · 2s style lists", None, None)
+
+
+
+def test_split_status_glued_to_the_start_of_the_reply():
+    text = "✅ ok · claude-sonnet-5-5 · 28.02s The answer.\nMore."
+    assert handoff._split_status(text) == ("The answer.\nMore.", "ok", 28.02)
+    assert handoff._split_status("✅ ok · claude-sonnet-5-5 · 28.02s\nThe answer.") == ("The answer.", "ok", 28.02)
+
+
+def test_split_status_keeps_ordinary_text_with_checkmarks():
+    for text in ["✅ done", "✅ ok, shipping it", "Times: 1s · 2s · 3s", "✅ tests · all green · v2s release"]:
+        assert handoff._split_status(text) == (text, None, None)
 
 
 def test_status_lines_at_start_and_end_are_removed_from_the_reply(env):

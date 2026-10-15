@@ -56,14 +56,16 @@ REPLY_MEMORY = 20
 FAILURE_MEMORY = 20
 SESSION_ID_PATTERN = re.compile(r"session_[A-Za-z0-9_-]+")
 GATEWAY_RESUME_QUERY = "v=10&encoding=json"
-# jcode's turn-end status line, e.g. "✅ ok · claude-opus-5-5 · 43.847s". It may arrive wrapped in
-# Discord markup ("-# ...", "*...*", a code span or quote), with an emoji variation selector,
-# with minutes ("1m 3.2s"), or glued to the end of the reply's last line.
-_STATUS_MARKUP = r"[\s>*_`~|-]*(?:-#\s*)?[\s*_`~]*"
+# jcode's turn-end status, e.g. "✅ ok · claude-opus-5-5 · 43.847s". It can arrive on its own line or
+# glued to the reply's first or last line, wrapped in Discord markup ("-# …", bold, italics, code
+# spans, quotes), with an emoji variation selector, other middle dots, or minutes ("1m 3.2s").
+_MARKUP = r"[\s*_`~]*"
+_DOT = r"[·•∙⋅|]"
 _STATUS_LINE = re.compile(
-    r"(?P<lead>^|.*?\S)" + _STATUS_MARKUP
-    + r"(?:✅|❌|⚠|⛔|❗)\ufe0f?\s*(?P<status>\w+)\s*[·•|]\s*[^\n]*?[·•|]\s*"
-    r"(?:(?P<minutes>\d+)\s*m\s*)?(?P<seconds>\d+(?:\.\d+)?)\s*s\b[\s*_`~|]*$"
+    r"(?:^[\s>]*(?:-#\s*)?)?" + _MARKUP
+    + r"(?:✅|❌|⚠|⛔|❗)\ufe0f?" + _MARKUP + r"(?P<status>[A-Za-z]+)" + _MARKUP
+    + _DOT + r"[^\n]*?" + _DOT + _MARKUP
+    + r"(?:(?P<minutes>\d+)\s*m\s*)?(?P<seconds>\d+(?:\.\d+)?)\s*s(?![A-Za-z0-9])" + _MARKUP
 )
 
 
@@ -655,15 +657,15 @@ def _split_status(text: str) -> tuple[str, str | None, float | None]:
     status: str | None = None
     seconds: float | None = None
     for line in text.splitlines():
-        match = _STATUS_LINE.match(line)
+        match = _STATUS_LINE.search(line)
         if match is None:
             kept.append(line)
             continue
         status = match.group("status").lower()
         seconds = float(match.group("seconds")) + 60 * int(match.group("minutes") or 0)
-        lead = match.group("lead").rstrip()
-        if lead:
-            kept.append(lead)
+        rest = (line[: match.start()].rstrip() + " " + line[match.end() :].lstrip()).strip()
+        if rest:
+            kept.append(rest)
     while kept and not kept[0].strip():
         kept.pop(0)
     while kept and not kept[-1].strip():
