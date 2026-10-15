@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <style>
+    .tile { fill: #121212; }
+    .mark { stroke: #ffffff; }
+    .accent { stroke: #0099ff; }
+    .dot { fill: #0099ff; }
+    @media (prefers-color-scheme: light) {
+      .tile { fill: #f2f2f2; }
+      .mark { stroke: #0d0d0d; }
+      .accent { stroke: #0077cc; }
+      .dot { fill: #0077cc; }
+    }
+  </style>
+  <rect class="tile" width="32" height="32" rx="7"/>
+  <polyline class="accent" points="8,13 12,16.5 8,20" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="mark" d="M21 13 V22 Q21 26 17 26 H16" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle class="dot" cx="21" cy="7.5" r="2.6"/>
+</svg>

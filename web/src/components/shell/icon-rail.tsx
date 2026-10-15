@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import ThemeToggle from "./ThemeToggle";
 
 type IconName = "dashboard" | "chat" | "brain" | "graphs";
 
@@ -36,6 +37,7 @@ export default function IconRail() {
           </Link>
         );
       })}
+      <ThemeToggle />
     </nav>
   );
 }
