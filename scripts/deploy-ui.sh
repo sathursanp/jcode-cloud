@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
+# Deploy the web UI only: typecheck, lint, build, restart jcode-cloud.
 set -euo pipefail
 
-ROOT=/home/ubuntu/jcode-ui-v2
+ROOT="${JCODE_UI_ROOT:-/home/ubuntu/jcode-ui-v2}"
 LOCK_FILE=/home/ubuntu/.jcode/ui-build.lock
+UI_SERVICE=jcode-cloud.service
 check_only=false
 no_restart=false
 allow_dirty=false
@@ -21,26 +23,25 @@ while (($#)); do
   shift
 done
 
-mkdir -p "$(dirname "$LOCK_FILE")"
-exec 9>"$LOCK_FILE"
-printf 'Waiting for exclusive UI build lock...\n'
-flock -x 9
+# deploy.sh holds the lock for the whole run; re-locking here would deadlock.
+if [[ "${JCODE_DEPLOY_LOCK_HELD:-}" != 1 ]]; then
+  mkdir -p "$(dirname "$LOCK_FILE")"
+  exec 9>"$LOCK_FILE"
+  printf 'Waiting for exclusive deploy lock...\n'
+  flock -x 9
+fi
 
 export API_ORIGIN="${API_ORIGIN:-http://127.0.0.1:8081}"
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=2048}"
 
 if [[ "$allow_dirty" != true ]]; then
-  dirty=$(git -C "$ROOT" status --porcelain -- api web)
+  dirty=$(git -C "$ROOT" status --porcelain -- web)
   if [[ -n "$dirty" ]]; then
-    printf 'Refusing to deploy with uncommitted changes under api/ or web/ (pass --allow-dirty to override):\n%s\n' "$dirty" >&2
+    printf 'Refusing to deploy with uncommitted changes under web/ (pass --allow-dirty to override):\n%s\n' "$dirty" >&2
     exit 1
   fi
 fi
 
-(
-  cd "$ROOT/api"
-  "$ROOT/api/.venv/bin/pytest" -q
-)
 (
   cd "$ROOT/web"
   npx tsc --noEmit
@@ -48,7 +49,7 @@ fi
 )
 
 if [[ "$check_only" == true ]]; then
-  printf 'Checks passed; --check-only skips build and restarts.\n'
+  printf 'UI checks passed; --check-only skips build and restart.\n'
   exit 0
 fi
 
@@ -81,24 +82,23 @@ printf 'Build memory check: %d MiB available including swap.\n' "$((memory_kib /
 )
 
 if [[ "$no_restart" == true ]]; then
-  printf 'Build passed; --no-restart skips service restarts.\n'
+  printf 'Build passed; --no-restart skips the restart.\n'
   exit 0
 fi
 
-sudo -n systemctl restart jcode-api-beta.service jcode-cloud.service
+sudo -n systemctl restart "$UI_SERVICE"
 
-api_health=http://127.0.0.1:8081/api/v2/health
+# Health through the Next.js proxy: also proves the UI can reach the API.
 ui_health=http://127.0.0.1:8080/api/v2/health
 for attempt in {1..60}; do
-  api_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$api_health" || true)
   ui_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$ui_health" || true)
-  if [[ "$api_code" == 200 && "$ui_code" == 200 ]]; then
-    printf 'Health checks passed: API and UI returned HTTP 200.\n'
+  if [[ "$ui_code" == 200 ]]; then
+    printf 'Health check passed: UI returned HTTP 200.\n'
     exit 0
   fi
-  printf 'Waiting for health checks (%d/60): API=%s UI=%s\n' "$attempt" "${api_code:-no response}" "${ui_code:-no response}"
+  printf 'Waiting for UI health check (%d/60): %s\n' "$attempt" "${ui_code:-no response}"
   sleep 2
 done
 
-printf 'Health checks did not return HTTP 200 within the retry window.\n' >&2
+printf 'UI health check did not return HTTP 200 within the retry window.\n' >&2
 exit 1
