@@ -56,8 +56,15 @@ REPLY_MEMORY = 20
 FAILURE_MEMORY = 20
 SESSION_ID_PATTERN = re.compile(r"session_[A-Za-z0-9_-]+")
 GATEWAY_RESUME_QUERY = "v=10&encoding=json"
-# jcode's turn-end status line, e.g. "✅ ok · claude-opus-5-5 · 43.847s".
-_STATUS_LINE = re.compile(r"^\s*(?:✅|❌|⚠️?|⛔)\s*(\w+)\s*·.*·\s*(\d+(?:\.\d+)?)s\s*$")
+# jcode's turn-end status line, e.g. "✅ ok · claude-opus-5-5 · 43.847s". It may arrive wrapped in
+# Discord markup ("-# ...", "*...*", a code span or quote), with an emoji variation selector,
+# with minutes ("1m 3.2s"), or glued to the end of the reply's last line.
+_STATUS_MARKUP = r"[\s>*_`~|-]*(?:-#\s*)?[\s*_`~]*"
+_STATUS_LINE = re.compile(
+    r"(?P<lead>^|.*?\S)" + _STATUS_MARKUP
+    + r"(?:✅|❌|⚠|⛔|❗)\ufe0f?\s*(?P<status>\w+)\s*[·•|]\s*[^\n]*?[·•|]\s*"
+    r"(?:(?P<minutes>\d+)\s*m\s*)?(?P<seconds>\d+(?:\.\d+)?)\s*s\b[\s*_`~|]*$"
+)
 
 
 class HandoffError(RuntimeError):
@@ -651,9 +658,12 @@ def _split_status(text: str) -> tuple[str, str | None, float | None]:
         match = _STATUS_LINE.match(line)
         if match is None:
             kept.append(line)
-        else:
-            status = match.group(1).lower()
-            seconds = float(match.group(2))
+            continue
+        status = match.group("status").lower()
+        seconds = float(match.group("seconds")) + 60 * int(match.group("minutes") or 0)
+        lead = match.group("lead").rstrip()
+        if lead:
+            kept.append(lead)
     while kept and not kept[0].strip():
         kept.pop(0)
     while kept and not kept[-1].strip():
