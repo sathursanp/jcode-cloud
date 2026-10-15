@@ -28,6 +28,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable
+from typing import Any
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -56,8 +57,18 @@ REPLY_MEMORY = 20
 FAILURE_MEMORY = 20
 SESSION_ID_PATTERN = re.compile(r"session_[A-Za-z0-9_-]+")
 GATEWAY_RESUME_QUERY = "v=10&encoding=json"
-# jcode's turn-end status line, e.g. "✅ ok · claude-opus-5-5 · 43.847s".
-_STATUS_LINE = re.compile(r"^\s*(?:✅|❌|⚠️?|⛔)\s*(\w+)\s*·.*·\s*(\d+(?:\.\d+)?)s\s*$")
+# jcode's turn-end status, e.g. "✅ ok · claude-opus-5-5 · 43.847s". It can arrive on its own line or
+# glued to the reply's first or last line, wrapped in Discord markup ("-# …", bold, italics, code
+# spans, quotes), with an emoji variation selector, other middle dots, or minutes ("1m 3.2s").
+_STATUS_HINT = re.compile(r"(?:✅|❌|⚠|⛔|❗)")
+_MARKUP = r"[\s*_`~]*"
+_DOT = r"[·•∙⋅|]"
+_STATUS_LINE = re.compile(
+    r"(?:^[\s>]*(?:-#\s*)?)?" + _MARKUP
+    + r"(?:✅|❌|⚠|⛔|❗)\ufe0f?" + _MARKUP + r"(?P<status>[A-Za-z]+)" + _MARKUP
+    + _DOT + r"[^\n]*?" + _DOT + _MARKUP
+    + r"(?:(?P<minutes>\d+)\s*m\s*)?(?P<seconds>\d+(?:\.\d+)?)\s*s(?![A-Za-z0-9])" + _MARKUP
+)
 
 
 class HandoffError(RuntimeError):
@@ -354,20 +365,22 @@ class DiscordREST:
         return self.request("GET", "/guilds/%s" % guild_id, timeout=timeout)
 
     def post_message(self, channel_id: str, payload: str | dict) -> dict:
-        body = {"content": payload} if isinstance(payload, str) else payload
+        body = _scrub_status({"content": payload} if isinstance(payload, str) else payload)
+        if not str(body.get("content") or "").strip() and not body.get("embeds") and not body.get("components"):
+            return {}  # nothing left once the status is gone; Discord rejects empty messages
         return self.request("POST", "/channels/%s/messages" % channel_id, body)
 
     def edit_message(self, channel_id: str, message_id: str, payload: dict) -> dict:
-        return self.request("PATCH", "/channels/%s/messages/%s" % (channel_id, message_id), payload)
+        return self.request("PATCH", "/channels/%s/messages/%s" % (channel_id, message_id), _scrub_status(payload))
 
     def edit_channel(self, channel_id: str, payload: dict) -> dict:
         return self.request("PATCH", "/channels/%s" % channel_id, payload)
 
     def interaction_callback(self, interaction_id: str, token: str, payload: dict) -> dict:
-        return self.request("POST", "/interactions/%s/%s/callback" % (interaction_id, token), payload)
+        return self.request("POST", "/interactions/%s/%s/callback" % (interaction_id, token), _scrub_status(payload))
 
     def edit_original(self, application_id: str, token: str, payload: dict) -> dict:
-        return self.request("PATCH", "/webhooks/%s/%s/messages/@original" % (application_id, token), payload)
+        return self.request("PATCH", "/webhooks/%s/%s/messages/@original" % (application_id, token), _scrub_status(payload))
 
     def put_guild_commands(self, application_id: str, guild_id: str, commands: list) -> dict:
         return self.request("PUT", "/applications/%s/guilds/%s/commands" % (application_id, guild_id), commands)
@@ -648,17 +661,46 @@ def _split_status(text: str) -> tuple[str, str | None, float | None]:
     status: str | None = None
     seconds: float | None = None
     for line in text.splitlines():
-        match = _STATUS_LINE.match(line)
+        match = _STATUS_LINE.search(line)
         if match is None:
             kept.append(line)
-        else:
-            status = match.group(1).lower()
-            seconds = float(match.group(2))
+            continue
+        status = match.group("status").lower()
+        seconds = float(match.group("seconds")) + 60 * int(match.group("minutes") or 0)
+        rest = (line[: match.start()].rstrip() + " " + line[match.end() :].lstrip()).strip()
+        if rest:
+            kept.append(rest)
     while kept and not kept[0].strip():
         kept.pop(0)
     while kept and not kept[-1].strip():
         kept.pop()
     return "\n".join(kept), status, seconds
+
+
+def _scrub_text(value: Any) -> Any:
+    if not isinstance(value, str) or not _STATUS_HINT.search(value):
+        return value
+    cleaned, status, _ = _split_status(value)
+    return cleaned if status is not None else value
+
+
+def _scrub_status(payload: Any) -> Any:
+    """Last gate before Discord: drop jcode's status from message text and embed text."""
+    if not isinstance(payload, dict):
+        return payload
+    out = dict(payload)
+    if "content" in out:
+        out["content"] = _scrub_text(out["content"])
+    if isinstance(out.get("embeds"), list):
+        embeds = []
+        for embed in out["embeds"]:
+            if isinstance(embed, dict) and "description" in embed:
+                embed = {**embed, "description": _scrub_text(embed["description"])}
+            embeds.append(embed)
+        out["embeds"] = embeds
+    if isinstance(out.get("data"), dict):  # interaction callbacks wrap the message in "data"
+        out["data"] = _scrub_status(out["data"])
+    return out
 
 
 def _act(session_id: str, action: dict) -> dict:
@@ -1181,6 +1223,10 @@ class Bridge:
 
     def _post_reply(self, session_id: str, text: str) -> None:
         text, status, seconds = _split_status(text)
+        if status is None and _STATUS_HINT.search(text):
+            # A status-like line we did not recognise: log it so the pattern can be extended.
+            near = [line for line in text.splitlines() if _STATUS_HINT.search(line)][:2]
+            LOG.warning("reply for %s has an unrecognised status-like line: %r", session_id, near)
         failed = status in ("error", "failed")
         with self._session_lock(session_id):
             record = self.state.get(session_id)

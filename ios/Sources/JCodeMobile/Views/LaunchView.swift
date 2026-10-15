@@ -32,9 +32,15 @@ struct LaunchView: View {
 }
 
 /// The jcode Cloud mark: a prompt chevron and a "j", drawn on a 1024-unit grid.
+/// `heavy` thickens the strokes so the mark holds up at label sizes (under ~20 pt).
 struct JCodeMark: View {
+    var heavy = false
+
     var body: some View {
-        Canvas { context, size in
+        let chevronWidth: CGFloat = heavy ? 110 : 84
+        let stemWidth: CGFloat = heavy ? 120 : 96
+        let dotRadius: CGFloat = heavy ? 74 : 58
+        return Canvas { context, size in
             let scale = min(size.width, size.height) / 1024
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * scale, y: y * scale) }
 
@@ -43,7 +49,7 @@ struct JCodeMark: View {
             chevron.addLine(to: point(412, 525))
             chevron.addLine(to: point(282, 640))
             context.stroke(chevron, with: .color(Theme.accent),
-                style: StrokeStyle(lineWidth: 84 * scale, lineCap: .round, lineJoin: .round))
+                style: StrokeStyle(lineWidth: chevronWidth * scale, lineCap: .round, lineJoin: .round))
 
             var stem = Path()
             stem.move(to: point(712, 420))
@@ -51,9 +57,11 @@ struct JCodeMark: View {
             stem.addQuadCurve(to: point(596, 806), control: point(712, 806))
             stem.addLine(to: point(560, 806))
             context.stroke(stem, with: .color(Theme.textPrimary),
-                style: StrokeStyle(lineWidth: 96 * scale, lineCap: .round, lineJoin: .round))
+                style: StrokeStyle(lineWidth: stemWidth * scale, lineCap: .round, lineJoin: .round))
 
-            let dot = CGRect(x: (712 - 58) * scale, y: (272 - 58) * scale, width: 116 * scale, height: 116 * scale)
+            let dot = CGRect(
+                x: (712 - dotRadius) * scale, y: (272 - dotRadius) * scale,
+                width: dotRadius * 2 * scale, height: dotRadius * 2 * scale)
             context.fill(Path(ellipseIn: dot), with: .color(Theme.accent))
         }
         .accessibilityHidden(true)
