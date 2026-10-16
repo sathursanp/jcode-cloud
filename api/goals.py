@@ -30,12 +30,21 @@ except ImportError:  # pragma: no cover - supports `cd api` local imports
     from config import settings
     from models import GoalSetRequest, GoalState
 
+try:
+    from . import accounting
+except ImportError:  # pragma: no cover - supports `cd api` local imports
+    try:
+        import accounting
+    except ImportError:
+        accounting = None
+
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 JUDGE_TITLE = "autojudge"
 JUDGE_TIMEOUT_SECS = 10 * 60
+JUDGE_POLL_SECS = 5
 MAX_JUDGE_FAILURES = 3
 TRANSCRIPT_EXCERPT_CHARS = 24_000
 CONTINUE_PREFIX = "[auto] Goal judge"
@@ -158,6 +167,18 @@ def _history_last_assistant(history: dict) -> str:
     return ""
 
 
+def _poll_judge_text(client: sessions.GatewayWebSocket, sent_at: float) -> str:
+    """Wait on a re-attached judge socket until its turn is idle, then return the last reply."""
+    deadline = sent_at + JUDGE_TIMEOUT_SECS
+    while True:
+        history = sessions._gateway_history(client, timeout=15)
+        if sessions._history_is_processing(history) is not True:
+            return _history_last_assistant(history)
+        if time.monotonic() >= deadline:
+            raise sessions.GatewayError("judge turn did not finish in time")
+        time.sleep(JUDGE_POLL_SECS)
+
+
 def _gateway_judge(goal: dict) -> tuple[str, str]:
     """Run one judge pass in a fresh session. Returns (judge_session_id, final_text)."""
     data = sessions._load_session_file(goal["session_id"])
@@ -176,8 +197,21 @@ def _gateway_judge(goal: dict) -> tuple[str, str]:
             client, {"type": "set_reasoning_effort", "id": 30, "effort": settings.goal_judge_effort}
         )
         client.send_json({"type": "message", "id": 40, "content": prompt})
-        sessions._wait_gateway_done(client, 40, timeout=JUDGE_TIMEOUT_SECS, request_type="message")
-        text = _history_last_assistant(sessions._gateway_history(client, timeout=15))
+        sent_at = time.monotonic()
+        try:
+            sessions._wait_gateway_done(client, 40, timeout=JUDGE_TIMEOUT_SECS, request_type="message")
+            text = _history_last_assistant(sessions._gateway_history(client, timeout=15))
+        except sessions.GatewayError as exc:
+            # The socket dropped mid-judge. continue_on_disconnect keeps the judge turn running,
+            # so re-attach to the same judge session and wait for its reply.
+            client.close()
+            try:
+                client = sessions._connect_and_subscribe(working_dir, judge_id, timeout=10)
+            except Exception:
+                logger.warning("could not re-attach goal judge %s after: %s", judge_id, exc)
+                raise exc
+            logger.warning("re-attached goal judge %s after: %s", judge_id, exc)
+            text = _poll_judge_text(client, sent_at)
     finally:
         client.close()
     if not text:
@@ -187,6 +221,21 @@ def _gateway_judge(goal: dict) -> tuple[str, str]:
             "",
         )
     return judge_id, text
+
+
+def _cap_reached() -> str | None:
+    if accounting is None:
+        return None
+    return accounting.cap_exceeded()
+
+
+def _pause_if_capped(session_id: str) -> bool:
+    """Pause the goal and return True when a token cap blocks the next turn."""
+    capped = _cap_reached()
+    if not capped:
+        return False
+    _update(session_id, status="paused", last_reason=f"Usage cap reached ({capped})")
+    return True
 
 
 def _send_continue(session_id: str, content: str) -> dict:
@@ -275,6 +324,8 @@ def _run_judge_cycle(session_id: str) -> None:
 
     if snapshot["status"] != "active":
         return
+    if _pause_if_capped(session_id):
+        return
     result = message_sender(session_id, continue_message(snapshot, reason if verdict == "CONTINUE" else ""))
     if result.get("ok") is not True:
         _update(session_id, status="paused", last_reason=f"Could not send the next step: {result.get('detail')}")
@@ -346,9 +397,12 @@ def put_goal(session_id: str, body: GoalSetRequest):
             "created_at": int(time.time()),
         })
     if body.kickoff:
-        result = message_sender(session_id, kickoff_message(objective))
-        if result.get("ok") is not True:
-            goal = _update(session_id, status="paused", last_reason=f"Could not send the goal: {result.get('detail')}") or goal
+        if _pause_if_capped(session_id):
+            goal = load_goal(session_id) or goal
+        else:
+            result = message_sender(session_id, kickoff_message(objective))
+            if result.get("ok") is not True:
+                goal = _update(session_id, status="paused", last_reason=f"Could not send the goal: {result.get('detail')}") or goal
     return public_goal(goal)
 
 

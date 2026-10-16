@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
+import socket
 import sqlite3
 import threading
 import time
@@ -1210,7 +1212,7 @@ def test_create_session_subscribes_without_takeover_and_renames(tmp_path, monkey
         "id": 1,
         "working_dir": "/tmp/project",
         "allow_session_takeover": False,
-        "crash_on_disconnect": False,
+        "continue_on_disconnect": True,
     }
     assert gateway.sent[1] == {"type": "rename_session", "id": 2, "title": "Session title"}
     assert gateway.closed
@@ -1445,7 +1447,7 @@ def test_message_falls_back_to_persistent_gateway_delivery(tmp_path, monkeypatch
     assert gateway.sent[-1] == {"type": "message", "id": 2, "content": "hello"}
     assert gateway.sent[0]["target_session_id"] == session_id
     assert gateway.sent[0]["allow_session_takeover"] is False
-    assert gateway.sent[0]["crash_on_disconnect"] is False
+    assert gateway.sent[0]["continue_on_disconnect"] is True
 
 
 def test_session_message_dispatch_is_serialized_per_session(tmp_path, monkeypatch):
@@ -2258,7 +2260,7 @@ def _patch_gateway_connect(monkeypatch, outcomes):
     clock = _FakeClock()
     attempts = []
 
-    def fake_connect(url, timeout):
+    def fake_connect(url, timeout, token=None):
         attempts.append(url)
         outcome = outcomes.pop(0)
         if isinstance(outcome, BaseException):
@@ -2266,6 +2268,7 @@ def _patch_gateway_connect(monkeypatch, outcomes):
         return outcome
 
     monkeypatch.setattr(sessions, "_gateway_url", lambda: "ws://127.0.0.1:7643/ws")
+    monkeypatch.setattr(sessions, "_gateway_token", lambda: "tok")
     monkeypatch.setattr(sessions.GatewayWebSocket, "connect", staticmethod(fake_connect))
     monkeypatch.setattr(sessions.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(sessions.time, "sleep", clock.sleep)
@@ -2485,7 +2488,7 @@ def test_subscribe_payload_is_unchanged_by_default_and_takeover_adds_flags():
         "id": 1,
         "working_dir": "/tmp/project",
         "allow_session_takeover": False,
-        "crash_on_disconnect": False,
+        "continue_on_disconnect": True,
         "target_session_id": "session_x",
     }
 
@@ -2763,3 +2766,198 @@ def _wait_for(predicate, timeout=5.0):
             return True
         time.sleep(0.01)
     return predicate()
+
+
+class _FakeAccounting:
+    def __init__(self, capped=None):
+        self.capped = capped
+        self.recorded = []
+
+    def record_tokens(self, input, output):
+        self.recorded.append((input, output))
+
+    def cap_exceeded(self):
+        return self.capped
+
+
+def test_subscribe_requests_continue_on_disconnect_only():
+    gateway = _AttachGateway(
+        [{"type": "session", "session_id": "session_x"}, {"type": "done", "id": 1}]
+    )
+    sessions._gateway_subscribe(gateway, working_dir="/tmp/project")
+
+    request = gateway.sent[0]
+    assert request["continue_on_disconnect"] is True
+    assert "crash_on_disconnect" not in request
+
+
+def test_gateway_handshake_sends_bearer_header_and_keeps_token_out_of_url(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    token_file = tmp_path / "ui-token"
+    token_file.write_text("secret-token\n", encoding="utf-8")
+    monkeypatch.setattr(
+        sessions,
+        "settings",
+        SimpleNamespace(gateway_ws="ws://127.0.0.1:7643/ws", token_file=str(token_file)),
+    )
+    sent = bytearray()
+
+    class RawSocket:
+        def __init__(self):
+            self.response = b""
+            self.position = 0
+
+        def sendall(self, data):
+            sent.extend(data)
+            text = data.decode("ascii")
+            key = next(
+                line.split(":", 1)[1].strip()
+                for line in text.split("\r\n")
+                if line.lower().startswith("sec-websocket-key:")
+            )
+            accept = base64.b64encode(
+                hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+            ).decode("ascii")
+            self.response = f"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode("ascii")
+
+        def recv(self, length):
+            chunk = self.response[self.position : self.position + length]
+            self.position += len(chunk)
+            return chunk
+
+        def shutdown(self, how):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sessions.socket, "create_connection", lambda *args, **kwargs: RawSocket())
+
+    client = sessions._gateway_connect(timeout=1)
+
+    request = sent.decode("ascii")
+    request_line = request.split("\r\n", 1)[0]
+    assert request_line == "GET /ws HTTP/1.1"
+    assert "\r\nAuthorization: Bearer secret-token\r\n" in request
+    assert "token" not in request_line
+    client.close()
+
+
+def test_socket_read_error_is_wrapped_as_gateway_error():
+    class BrokenSocket:
+        def recv(self, length):
+            raise ConnectionResetError("reset by peer")
+
+    client = sessions.GatewayWebSocket(BrokenSocket())
+
+    with pytest.raises(sessions.GatewayError, match="^gateway connection lost: reset by peer$") as info:
+        client.recv_json()
+    assert isinstance(info.value.__cause__, ConnectionResetError)
+
+
+def test_socket_send_error_is_wrapped_as_gateway_error():
+    class BrokenSocket:
+        def sendall(self, data):
+            raise BrokenPipeError("pipe gone")
+
+    client = sessions.GatewayWebSocket(BrokenSocket())
+
+    with pytest.raises(sessions.GatewayError, match="^gateway connection lost: pipe gone$"):
+        client.send_json({"type": "message"})
+
+
+def test_socket_timeout_and_eof_keep_their_types():
+    class TimingOutSocket:
+        def recv(self, length):
+            raise socket.timeout("timed out")
+
+    with pytest.raises(socket.timeout):
+        sessions.GatewayWebSocket(TimingOutSocket()).recv_json()
+
+    class ClosedSocket:
+        def recv(self, length):
+            return b""
+
+    with pytest.raises(sessions.GatewayError, match="^gateway socket closed$"):
+        sessions.GatewayWebSocket(ClosedSocket()).recv_json()
+
+
+def test_late_dispatch_after_caller_timeout_never_sends(monkeypatch):
+    monkeypatch.setattr(sessions, "DISPATCH_TIMEOUT_SECS", 0.1)
+    release_history = threading.Event()
+    worker_finished = threading.Event()
+
+    class LateGateway:
+        def __init__(self):
+            self.sent = []
+
+        def send_json(self, value):
+            self.sent.append(value)
+
+        def recv_json(self):
+            raise AssertionError("late worker must not read after cancellation")
+
+        def close(self):
+            worker_finished.set()
+
+    gateway = LateGateway()
+
+    def slow_history(client, timeout=8):
+        release_history.wait(3)
+        return {"activity": {"is_processing": False}}
+
+    monkeypatch.setattr(sessions, "_connect_and_subscribe", lambda *args, **kwargs: gateway)
+    monkeypatch.setattr(sessions, "_gateway_history", slow_history)
+
+    result = sessions._send_message_in_background("session_late_1700000000000_ab", "/tmp/project", "hello")
+
+    assert result == {"ok": False, "detail": "Gateway did not dispatch the message in time"}
+    release_history.set()
+    assert worker_finished.wait(3)
+    assert gateway.sent == []
+
+
+def test_dispatch_just_before_timeout_reports_success(monkeypatch):
+    monkeypatch.setattr(sessions, "DISPATCH_TIMEOUT_SECS", 2)
+    release_history = threading.Event()
+    gateway = _AttachGateway([{"type": "done", "id": 2}])
+
+    def history(client, timeout=8):
+        release_history.wait(3)
+        return {"activity": {"is_processing": False}}
+
+    monkeypatch.setattr(sessions, "_connect_and_subscribe", lambda *args, **kwargs: gateway)
+    monkeypatch.setattr(sessions, "_gateway_history", history)
+    threading.Timer(0.1, release_history.set).start()
+
+    result = sessions._send_message_in_background("session_edge_1700000000000_ab", "/tmp/project", "hello")
+
+    assert result == {"ok": True, "delivery": "gateway_background", "detail": "message"}
+    assert gateway.sent == [{"type": "message", "id": 2, "content": "hello"}]
+
+
+def test_tokens_events_are_recorded_and_accounting_errors_are_ignored(monkeypatch):
+    fake = _FakeAccounting()
+    monkeypatch.setattr(sessions, "accounting", fake)
+    gateway = _AttachGateway(
+        [
+            {"type": "tokens", "input": 123, "output": 45},
+            {"type": "tokens", "input": "7"},
+            {"type": "done", "id": 5},
+        ]
+    )
+
+    assert sessions._wait_gateway_done(gateway, 5, timeout=5)["type"] == "done"
+    assert fake.recorded == [(123, 45), (7, 0)]
+
+    class BrokenAccounting:
+        def record_tokens(self, input, output):
+            raise RuntimeError("disk full")
+
+    monkeypatch.setattr(sessions, "accounting", BrokenAccounting())
+    gateway = _AttachGateway(
+        [{"type": "tokens", "input": 1, "output": 2}, {"type": "done", "id": 6}]
+    )
+    assert sessions._wait_gateway_done(gateway, 6, timeout=5)["type"] == "done"
+
