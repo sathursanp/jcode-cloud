@@ -44,6 +44,8 @@ sequenceDiagram
 - Login stores only a SHA-256 hash of each device token, and passwords use scrypt (`api/auth.py`). Login attempts are rate limited per client IP and username.
 - The browser never sees the gateway token. `GET /api/v2/gateway/focus` names the session to attach to when a subscribe names none.
 - Files: `web/src/lib/gateway.ts`, `web/src/lib/gateway-url.ts`, `web/src/lib/gateway-subscribe.ts`, `api/auth.py`, `api/main.py` (login, `tailnet_request_guard`, `gateway_focus`), `api/gateway_proxy.py`; *jcode* `crates/jcode-base/src/gateway.rs`, `gateway/auth.rs`.
+- The browser dials `/api/v2/gateway/ws` on its own page host, or on `NEXT_PUBLIC_API_WS_ORIGIN` when that is set (`web/src/lib/gateway-url.ts`).
+- Next forwards the upgrade to the `API_ORIGIN` baked in at `next build` time (default `http://127.0.0.1:8081`), because rewrites are fixed at build. Rebuild after changing it, or point `NEXT_PUBLIC_API_WS_ORIGIN` at the API.
 
 ## iOS sign-in
 
@@ -92,8 +94,9 @@ sequenceDiagram
   H->>A: POST /internal/turn-end → push, goal judge
 ```
 
-- The sender's socket doesn't set `continue_on_disconnect`. If it closes before the turn ends (an API restart, or a turn longer than 15 minutes) and no other client is attached, jcode aborts the turn and marks the session Crashed. See [security](../security.md#open-findings).
-- Files: `web/src/components/chat/use-session-chat.ts`, `api/main.py` (`session_action`), `api/sessions.py` (`perform_session_action`, `_send_message_in_background`), `api/attachments.py`.
+- The sender's subscribe sends `continue_on_disconnect: true`, so an API restart or a dropped socket does not abort the turn. Only a jcode daemon restart does. See [remaining gaps](../security.md#remaining-gaps).
+- A `message` action returns `429 Usage cap reached (daily|monthly)` before anything is sent, while a daily or monthly token cap is reached.
+- Files: `web/src/components/chat/use-session-chat.ts`, `api/main.py` (`session_action`), `api/sessions.py` (`perform_session_action`, `_send_message_in_background`), `api/attachments.py`, `api/accounting.py` (caps).
 
 ## Goal loop
 

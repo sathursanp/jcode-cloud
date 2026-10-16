@@ -1937,6 +1937,19 @@
         "title": "UsageWindow",
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "description": "Per-device token from POST /api/v2/auth/login with client \"device\". Send it as Authorization: Bearer <token>. Revoking the device stops it.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "sessionCookie": {
+        "description": "Web session cookie set by POST /api/v2/auth/login with client \"web\". Writes made with this cookie also need an allowed Origin or Referer.",
+        "in": "cookie",
+        "name": "jcode_session",
+        "type": "apiKey"
+      }
     }
   },
   "info": {
@@ -1962,6 +1975,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "List Devices"
@@ -1991,6 +2007,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2028,6 +2047,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Invalid username or password"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2037,8 +2059,12 @@
               }
             },
             "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many failed logins; try again later"
           }
         },
+        "security": [],
         "summary": "Login"
       }
     },
@@ -2055,6 +2081,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Logout"
@@ -2073,6 +2102,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Auth Me"
@@ -2109,6 +2141,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2160,6 +2195,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2198,6 +2236,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2235,6 +2276,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Graph"
@@ -2257,6 +2301,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "List Pages"
@@ -2298,6 +2345,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2335,6 +2385,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2384,6 +2437,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2432,6 +2488,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2479,6 +2538,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2510,6 +2572,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "List Trash"
@@ -2550,6 +2615,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2601,6 +2669,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2629,6 +2700,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Tree"
@@ -2647,6 +2721,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Gateway Focus"
@@ -2663,6 +2740,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Catalog"
@@ -2690,6 +2770,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2728,6 +2811,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2765,6 +2851,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2790,6 +2879,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Get Handoff Status"
@@ -2810,6 +2902,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Health"
       }
     },
@@ -2824,8 +2917,12 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
+        "security": [],
         "summary": "Turn End"
       }
     },
@@ -2842,6 +2939,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Get Models"
@@ -2868,6 +2968,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2906,6 +3009,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2931,6 +3037,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Push Status"
@@ -2989,6 +3098,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3024,6 +3136,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -3064,6 +3179,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3101,6 +3219,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3135,6 +3256,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -3192,6 +3316,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3237,6 +3364,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -3285,6 +3415,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3321,6 +3454,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -3366,6 +3502,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -3414,6 +3553,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3453,6 +3595,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3491,6 +3636,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -3546,6 +3694,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -3629,6 +3780,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3676,6 +3830,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3715,6 +3872,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3742,6 +3902,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Get Tokens"
@@ -3760,10 +3923,21 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Get Usage"
       }
     }
-  }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    },
+    {
+      "sessionCookie": []
+    }
+  ]
 }

@@ -344,7 +344,7 @@ function intro() {
     <p>Every REST call from web and iOS goes through <b>Next.js :8080</b>, which rewrites <span class="mono">/api/v2/*</span> to <b>FastAPI on loopback :8081</b>. FastAPI reads jcode's files and opens its own sockets to the gateway.</p>
     <p>Live streaming goes through the API. Clients open <span class="mono">/api/v2/gateway/ws</span>, and the API relays it to <b>jcode's gateway on :7643</b> with its own device token. Clients never receive a gateway token.</p>
     <p>Two loopback-only side doors exist. The jcode <span class="mono">turn_end</span> hook calls <span class="mono">/internal/turn-end</span> (goals and push), and the Discord bridge has its own <span class="mono">:8090</span> listener.</p>
-    <p>Every /api/v2 route needs a per-device sign-in, except login, health and the loopback turn-end hook. The Host/Origin allowlist still applies first. The gateway checks tokens against <span class="mono">~/.jcode/devices.json</span>, and the API uses its own device token for it.</p>
+    <p>Every /api/v2 route needs a signed-in caller: the session cookie or a per-device Bearer token, except login, health and the loopback turn-end hook. The Host/Origin allowlist still applies first. The gateway checks the API's device token against <span class="mono">~/.jcode/devices.json</span>. Only the API holds that token.</p>
     <h3>Counts</h3><p class="mono">${Object.keys(N).length} nodes · ${E.length} connections · ${E.filter((x) => x.inferred).length} inferred · ${ROUTES.length} REST routes (${ROUTES.filter((x) => !x.callers.length).length} with no caller)</p>
     <h3>Try</h3><p>Pick <b>Auth &amp; live connect</b> above, or click <b>sessions</b> in Services. It is the hub.</p>`;
 }

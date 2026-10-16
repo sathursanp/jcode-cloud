@@ -18,7 +18,7 @@
 
 ## The interactive map
 
-[`architecture/map.html`](architecture/map.html) is a pannable, zoomable map with 52 components, 79 connections and 7 highlightable flows. Clicking a box shows its files, routes and callers. GitHub shows the file as source, so open it from a clone in a browser (`open docs/architecture/map.html`; it works from `file://`). Its data is in [`architecture/map.js`](architecture/map.js), and a test keeps the route table in step with the API.
+[`architecture/map.html`](architecture/map.html) is a pannable, zoomable map with 55 components, 88 connections and 7 highlightable flows. Clicking a box shows its files, routes and callers. GitHub shows the file as source, so open it from a clone in a browser (`open docs/architecture/map.html`; it works from `file://`). Its data is in [`architecture/map.js`](architecture/map.js), and a test keeps the route table in step with the API.
 
 ## Conventions
 

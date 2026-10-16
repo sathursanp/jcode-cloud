@@ -1,6 +1,8 @@
 # 0001. No login; trust the private network
 
-Status: Accepted (recorded from the existing design)
+> Superseded by [0004](0004-login-and-api-front-door.md). The text below is kept as history: login and per-device credentials replaced it.
+
+Status: Superseded by [0004](0004-login-and-api-front-door.md)
 
 ## Context
 

@@ -15,5 +15,5 @@ One wrapper, `scripts/jcode-turn-end-all.sh`, is the `turn_end` hook. It runs a 
 - jcode Cloud gets turn events without patching jcode or keeping a socket open per session.
 - A missing or broken hook fails silently: goals don't advance and Discord shows "No reply received". `~/.jcode/handoff-hook.log` shows whether the hook ran.
 - jcode passes only the first 4000 characters of the reply, so the API reads the full reply from the session file when it needs more.
-- The hook carries no authentication. The loopback endpoints trust any local process.
+- The hook carries no credential. `/api/v2/internal/turn-end` skips login only for direct loopback requests without `X-Forwarded-For`, so any local process can post to it. The `:8090` listener has no check at all.
 - The wrapper exists because the host config sets `turn_end` to a single command. Current jcode also accepts a list (`HookCommands`), so `turn_end = ["…handoff.sh", "…goal-turn-end.sh"]` could replace the wrapper on hosts whose jcode version supports it.
