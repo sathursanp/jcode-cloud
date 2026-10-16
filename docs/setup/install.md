@@ -26,7 +26,7 @@ Use the venv only; don't install the Python dependencies with system `pip`.
 
 ## 3. Check the jcode gateway
 
-The web and iOS apps stream from jcode's gateway on port 7643. In the jcode TUI, `/remote status` shows whether it is on, and `/remote on` enables it. Then:
+The API streams from jcode's gateway on loopback, port 7643. Browsers and phones never connect to the gateway directly. In the jcode TUI, `/remote status` shows whether it is on, and `/remote on` enables it. Then:
 
 ```bash
 curl -fsS http://127.0.0.1:7643/health   # {"status":"ok","gateway":true,...}
@@ -55,7 +55,24 @@ Then create the first sign-in user from the repository root. The password is rea
 api/.venv/bin/python -m api.admin create-user USER
 ```
 
-Run `python -m api.admin --help` for `set-password`, `set-caps`, `list-devices` and `revoke`.
+### Admin commands
+
+Run these from the repository root, with the API's venv:
+
+| Command | What it does |
+|---|---|
+| `api/.venv/bin/python -m api.admin create-user USER` | Create a login. Prompts for the password (at least 8 characters). |
+| `... set-password USER` | Change a user's password. |
+| `... set-caps --daily N --monthly N` | Set the token caps. Each is a whole number, or `none` for unlimited. A flag you leave out keeps its current value. |
+| `... list-devices` | List credentials: id, user, kind, name, created and last used. |
+| `... revoke ID` | Revoke one credential. That device is signed out; others are not affected. |
+| `... usage` | Print today's and this month's token totals, and the caps, as JSON. |
+
+`create-user` and `set-password` accept `--password-stdin` to read the password from stdin. `python -m api.admin --help` lists everything.
+
+### Usage caps
+
+Caps limit total tokens (input plus output) per UTC day and per UTC month. `none` is the default, which means unlimited. Each new turn is checked against both caps before it starts, so a turn that is already running can go past its cap. A rejected message gets a 429 over REST, or an error frame over the WebSocket, with the text `Usage cap reached (daily)` or `(monthly)`. Goals pause with the same reason. Usage and caps show on the web Account page (`/account`) and in the iOS app under Settings › Account. `api.admin usage` prints the same numbers.
 
 ## 5. Configure and build the web app
 

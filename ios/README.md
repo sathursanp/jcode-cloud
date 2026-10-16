@@ -5,7 +5,7 @@ plane. Its four tabs are **Chat**, **Dashboard**, **Brain**, and **Graphs**.
 The app uses the local `JCodeKit` Swift package for transport and protocol
 logic, while the SwiftUI app owns navigation and presentation.
 
-## One-tap Tailscale auto-connect
+## Sign-in and connection
 
 The app signs in with a username and password at `POST /api/v2/auth/login`
 (`client: "device"`). The API returns a per-device bearer token, which is the
@@ -15,23 +15,21 @@ focused session comes from `GET /api/v2/gateway/focus`. A 401 signs the device
 out. The gateway is never addressed directly, and there is no pairing-code flow.
 Base URLs may be `http(s)://host[:port]`, so public HTTPS hosting works.
 
-The Mac or iPhone must be connected to the same Tailscale network as Jcode
-Cloud, and the configured API and gateway addresses must be reachable from that
-device.
+The Mac or iPhone must reach the API base URL, over Tailscale or public HTTPS.
+That is the only address the app needs. The gateway stays on the server.
 
 ## Appearance and notifications
 
 Settings has an **Appearance** picker (System, Light, Dark; System is the
 default) and a **Notifications** section. Turning notifications on asks iOS
-for permission, then registers the device's APNs token with the active
-server. The four event switches choose what that server sends. Switching
-servers moves the registration; removing a server or turning notifications
-off removes it. Debug builds register as `sandbox`, release builds as
-`production`.
+for permission, then registers the device's APNs token with the API. Registration
+happens only after sign-in. The four event switches choose what the server sends.
+Turning notifications off, or signing out on purpose, removes the registration.
+Debug builds register as `sandbox`, release builds as `production`.
 
 Push needs the Push Notifications capability on the app ID (the app ships
 `JCodeMobile.entitlements` with `aps-environment`) and an APNs key on the
-server; see "Push notifications" in the root README.
+server; see [push notifications](../docs/setup/push.md).
 
 ## Build, test, and install from a Mac
 
@@ -65,7 +63,8 @@ swift test
 ./TestHarness/check_production.sh
 ```
 
-`check_production.sh` runs the cloud API and gateway contract smoke test, SwiftUI
+`check_production.sh` runs the cloud API contract smoke test, SwiftUI
 design-token lint, deterministic reward checks, plist/privacy checks, and Swift
 package tests when Swift is installed. The cloud contract test expects the API
-on `127.0.0.1:8080` or `127.0.0.1:8081` and the gateway on `127.0.0.1:7643`.
+on `127.0.0.1:8080` or `127.0.0.1:8081`. It reaches the gateway only through the
+API's `/api/v2/gateway/ws`.

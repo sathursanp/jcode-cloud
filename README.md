@@ -10,14 +10,14 @@ A self-hosted control plane for [jcode](https://github.com/1jehuang/jcode). It r
 ## Architecture
 
 ```text
-browser / iOS app ──► Next.js (web/)     :8080
-                        └─ /api/v2/*  ──► FastAPI (api/)  127.0.0.1:8081
-                                            └─ /api/v2/gateway/ws ──► jcode gateway 127.0.0.1:7643
+browser ──► Next.js (web/)  :8080 ──/api/v2/*──┐
+iOS app ───────────────────────────────────────┴──► FastAPI (api/)  127.0.0.1:8081
+                                                      └─ /api/v2/gateway/ws ──► jcode gateway 127.0.0.1:7643
 ```
 
 - **Next.js** serves the UI and rewrites `/api/v2/*` to FastAPI. The destination is `API_ORIGIN`, and it is fixed **at build time**.
 - **FastAPI** listens on loopback only. It reads jcode's files (sessions, usage, runtime) and the Brain and graph directories, and it never stores provider credentials.
-- **The jcode gateway** is reached for live streaming through the API's `/api/v2/gateway/ws` proxy. Clients sign in with `POST /api/v2/auth/login` and never receive the gateway token; `GET /api/v2/gateway/focus` names the session to attach to.
+- **The jcode gateway** is reached for live streaming through the API's `/api/v2/gateway/ws` proxy. Clients sign in with `POST /api/v2/auth/login` and never receive the gateway token; `GET /api/v2/gateway/focus` names the session to attach to. Every `/api/v2` route needs a login (the `jcode_session` cookie or a bearer token), except login, health and the loopback-only turn-end hook. The iOS app talks only to the API.
 
 Run it on a private network such as a tailnet, or put Caddy in front for public HTTPS. The [going-public steps](docs/setup/deploy.md#going-public-https-and-locking-down-the-gateway) cover that, including binding the gateway to loopback so the API is the only way in. Each browser and phone signs in with a username and password and gets its own device credential, which can be revoked on its own.
 
@@ -56,6 +56,7 @@ The full picture, with every component, route and flow, is in [docs/architecture
 - A nightly AST-only refresh (no AI) is available as a systemd timer.
 
 ### Across the app
+- **Sign-in, devices and usage caps:** every user signs in with a username and password. Each browser and phone gets its own credential, which can be revoked on its own. Optional daily and monthly token caps stop new messages and pause goals once reached. The account page (`/account`) shows usage against the caps, lists devices with a revoke button, and has log out. See [install: usage caps](docs/setup/install.md#usage-caps).
 - **Tab titles and icon:** every web page is titled `<Page> - jcode Cloud`, with the jcode Cloud mark as the favicon. The mark also heads the web icon bar (it links to the dashboard), sits before "JCODE / OPERATIONS" on the iOS dashboard, and is the iOS app icon in Light, Dark and Tinted versions. The favicon switches to a light version when the computer or browser is in light mode (Chrome, Edge and Firefox; Safari keeps the dark one).
 - **Loading screen:** while the API is starting, the web UI and the iOS app show the mark on a plain background until `GET /api/v2/health` answers. After 8 s it adds "Waiting for the jcode API…".
 - **Light mode:** web and iOS follow the system's light or dark setting by default. On the web, the button at the bottom of the left icon bar cycles System, Light and Dark, and the browser remembers it. On iOS it is Settings › Appearance.
@@ -74,7 +75,7 @@ cd web && npm ci && cd ..
 (cd web && npm run dev -- -p 8080)
 ```
 
-Open `http://localhost:8080`. For UI-only work without jcode, run the web app with `MOCKS=1`.
+Before the first sign-in, create a user: `api/.venv/bin/python -m api.admin create-user <name>`. Then open `http://localhost:8080`. For UI-only work without jcode, run the web app with `MOCKS=1`, which skips sign-in and the API.
 
 A real install also needs a gateway token for the API, the `turn_end` hook and two systemd services. Follow [docs/setup/install.md](docs/setup/install.md).
 

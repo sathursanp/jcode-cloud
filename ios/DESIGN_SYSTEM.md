@@ -167,9 +167,9 @@ Body and captions keep semantic fonts so Dynamic Type still scales.
 - **Settings** (new page): native grouped `List` restyled to tokens
   (`background` canvas, rows `surface`, separators `border`, section headers
   uppercase eyebrows). Entries: gear in the Dashboard header and the existing
-  chat overflow menu. Sections: Connection/Servers (active dot, host:port mono,
-  swipe-to-remove, "Pair new server"), Model + reasoning effort, Session
-  (switch, rename, compact, new), About/Info (version, provider, tokens).
+  chat overflow menu. Sections: Account (usage today and this month against the
+  caps, Log out), Model + reasoning effort, Session (switch, rename, compact,
+  new), About/Info (version, provider, tokens).
 - **Sign-in**: eyebrow + hero display + description, panels at `Radius.large`,
   username and password fields, white pill "Sign in".
 
@@ -209,7 +209,7 @@ python3 ios/TestHarness/ui_lint.py --min 95
 Simulators (iOS 26.1 runtime): primary `iPhone 17` =
 `CEDB3579-3CBD-426E-9F60-D1CE4C640DC2`, small end `iPhone 16e` =
 `1E1FCFCB-9CDA-4463-B188-645FFC413108` (no SE device exists on this Mac).
-The Mac reaches the live cloud over tailnet (`100.69.126.47:8080` / `:7643`).
+The Mac reaches the live cloud API over the tailnet, at the API base URL.
 Deterministic scenarios use the stdlib `TestHarness/mock_gateway.py` on the Mac.
 `ui_matrix.py` / `ui_metrics.py` need numpy + Pillow; the box has them, the Mac
 does not — screenshot on the Mac, copy PNGs back, score on the box.
@@ -222,7 +222,7 @@ does not — screenshot on the Mac, copy PNGs back, score on the box.
 | chat | `ChatView`, `TranscriptView`, `EntryView`, `Composer`, `ToolCallCard`, `MarkdownText`, `SwarmInspectorSheet`, `ModelEffortPickerSheet` | W2 |
 | dashboard | `DashboardView`, `DashboardPanels`, `UsagePanel`, `TokenPanel`, `TokenDetailCard`, `SessionsPanel` | W3 |
 | brain/graphs | `BrainView`, `BrainDetailView`, `BrainPageRow`, `GraphsView`, `GraphCanvasView` | W4 |
-| settings/pairing | `SettingsView`, `SettingsSections`, `SettingsSessionsSection`, new settings entry, `LoginView`, `ConnectionBanner`, `CloudTextFieldStyle` | W5 |
+| settings/sign-in | `SettingsView`, `SettingsSections`, `SettingsSessionsSection`, new settings entry, `LoginView`, `ConnectionBanner`, `CloudTextFieldStyle` | W5 |
 | harness | `TestHarness/**` (scorers' palette constants, `ui_lint` radius scale, `palette_probe.py`) | W6 |
 
 Workers MUST NOT edit files outside their slice. Anything discovered outside the

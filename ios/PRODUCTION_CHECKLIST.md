@@ -14,8 +14,8 @@
 
 ## Cloud connection
 
-- [ ] From the iPhone, the configured Jcode Cloud API and gateway are reachable
-  over Tailscale.
+- [ ] From the iPhone, the configured Jcode Cloud API URL is reachable over
+  Tailscale or public HTTPS.
 - [ ] Sign-in calls `POST /api/v2/auth/login`, stores the returned device bearer
   token, and sends it on every `/api/v2` call and on the `/api/v2/gateway/ws`
   handshake. `subscribe` is sent only with a target session.
@@ -23,7 +23,7 @@
 - [ ] Errors for unavailable API, expired token, and unavailable gateway are
   understandable and do not expose the token in logs or UI.
 - [ ] `cd ios && ./TestHarness/check_production.sh` passes against the target
-  Jcode Cloud API and gateway.
+  Jcode Cloud API.
 
 ## Build and install
 
@@ -46,5 +46,9 @@
   embedded in the archive.
 - [ ] Archive and validate a signed Release build in Xcode before TestFlight or
   App Store submission.
-- [ ] Push notifications are not part of this checklist unless APNs support is
-  explicitly added in a later release.
+- [ ] Push: the app has the `aps-environment` entitlement
+  (`Sources/JCodeMobile/JCodeMobile.entitlements`) and the Push Notifications
+  capability on the app ID.
+- [ ] Push: the server has its APNs key set up as in
+  [push notifications](../docs/setup/push.md), and `GET /api/v2/push/status`
+  (signed in) reports `configured: true`.

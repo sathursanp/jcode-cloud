@@ -33,7 +33,7 @@ curl -fsS http://127.0.0.1:8081/api/v2/health   # API: "commit" is the deployed 
 curl -fsS http://127.0.0.1:8080/api/v2/health   # through the Next.js proxy
 ```
 
-A restart of the API kills turns that it started and that no browser or phone is watching. jcode marks those sessions Crashed (see [security](../security.md#open-findings)). Deploy between turns when you can.
+An API restart no longer kills turns. The API subscribes to each turn with `continue_on_disconnect`, so a turn keeps running through an API restart or a disconnected browser or phone. Only a restart of the jcode daemon kills a running turn, and jcode then marks the session Crashed (see [security](../security.md#remaining-gaps)). Restart the jcode daemon between turns when you can.
 
 ## Going public (HTTPS) and locking down the gateway
 
@@ -70,11 +70,7 @@ ss -ltn | grep 7643      # expect 127.0.0.1:7643, not 0.0.0.0:7643
 
 ### 2. Bind the API and the web app to loopback
 
-The API unit already binds `127.0.0.1` in [install](install.md#6-run-the-two-services). The web unit in that example doesn't, so add the flag:
-
-```ini
-ExecStart=/usr/bin/env npx next start -p 8080 -H 127.0.0.1
-```
+Check that both units bind to loopback. The examples in [install step 6](install.md#6-run-the-two-services) do: the API uses `--host 127.0.0.1`, and the web app uses `-H 127.0.0.1`. If your web unit lacks `-H 127.0.0.1`, Next listens on every interface. Add the flag and restart the unit.
 
 The Discord handoff listener on `:8090` is already loopback-only, and Caddy must not route it.
 
@@ -102,7 +98,7 @@ Environment=JCODE_PUBLIC_ORIGINS=https://cloud.example.com
 - `JCODE_ALLOWED_HOSTS` is the Host name that Caddy forwards. Without it, every request gets `403 Forbidden host`.
 - `JCODE_PUBLIC_ORIGINS` lets the browser's writes and WebSocket connections from that origin through. The full `https://` origin is the strict form. A bare host name also works and matches any scheme.
 
-`JCODE_AUTH_DB` defaults to `~/.jcode/cloud-auth.sqlite3`, which is fine for the user that runs the API. See [configuration](configuration.md) for the full list.
+The auth database path comes from `JCODE_AUTH_DB`. Its default is `/home/ubuntu/.jcode/cloud-auth.sqlite3`, which is `~/.jcode/cloud-auth.sqlite3` for the `ubuntu` user. Set it if the API runs as another user. See [configuration](configuration.md) for the full list.
 
 ### 5. Build the web app with `API_ORIGIN`
 
@@ -117,7 +113,7 @@ Export it in the shell that runs the build, including when `deploy-ui.sh` runs i
 
 ### 6. Create the first user and set caps
 
-Run these as the user that runs the API, because the auth database lives in that user's home directory. Run them from the repository root:
+Run these as the user that runs the API, because the auth database (`JCODE_AUTH_DB`) lives in that user's home directory by default. Run them from the repository root:
 
 ```bash
 api/.venv/bin/python -m api.admin create-user <name>        # prompts for the password
@@ -177,4 +173,4 @@ Run these from a machine that is not the server. Replace `cloud.example.com` wit
   ss -ltn | grep -E ':(7643|8080|8081|8090) '   # every line should show 127.0.0.1
   ```
 
-Logins that fail repeatedly from one address return 429. The limiter is in memory, so a restart of the API clears it.
+Five failed logins for the same client address and username within 15 minutes return 429 until the window passes. The limiter is in memory, so a restart of the API clears it.

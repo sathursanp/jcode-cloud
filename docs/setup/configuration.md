@@ -13,6 +13,7 @@ The API reads its settings from environment variables (`api/config.py`). The def
 | `JCODE_ALLOWED_HOSTS` | empty | Extra Host names accepted by the request guard, comma-separated. Names only, no scheme. Example: `cloud.example.com`. Built-in: loopback, `jcode-cloud`, `*.ts.net` and `100.64.0.0/10`. |
 | `JCODE_PUBLIC_ORIGINS` | empty | Extra browser origins allowed for cross-origin writes and WebSockets, comma-separated. Use a full origin, such as `https://cloud.example.com`, or a bare host name to match any scheme. |
 | `JCODE_PUSH_DEVICES_PATH` | `~/.jcode/push-devices.json` | Registered APNs device tokens |
+| `JCODE_PUSH_WATCHER` | `1` | Set to `0` to stop the background watcher that sends "session stopped" and crash pushes. It checks every 15 s and does nothing without an APNs key. Turn and goal pushes don't use it. |
 | `JCODE_GATEWAY_WS` | empty | Gateway URL. When empty, `ws://127.0.0.1:7643/ws`. Keep it on loopback: `api/sessions.py` ignores any other host. |
 | `JCODE_SESSIONS_DIR` | `~/.jcode/sessions` | Session JSON files |
 | `JCODE_SESSIONS_DB` | `~/.jcode/session-metadata-v1.sqlite3` | Session metadata fallback |
@@ -60,7 +61,8 @@ Without `JCODE_ALLOWED_HOSTS` the API answers `403 Forbidden host`. Without `JCO
 ## Web
 
 - `API_ORIGIN`: where Next.js proxies `/api/v2`. Default `http://127.0.0.1:8081`. Set it **before** `npm run build`.
-- `MOCKS=1`: use mock data for UI-only work.
+- `NEXT_PUBLIC_API_WS_ORIGIN`: the origin the browser opens the gateway WebSocket on, for example `ws://100.x.y.z:8081`. Empty means the page's own host at `/api/v2/gateway/ws`. Use it only when Next cannot proxy WebSocket upgrades. It is built into the bundle, so set it **before** `npm run build`.
+- `MOCKS=1`: use mock data for UI-only work. `web/next.config.ts` turns it into `NEXT_PUBLIC_MOCKS=1`. With mocks on, sign-in, `/auth/me`, usage and the other data calls return fixtures and never reach the API, so login is skipped.
 
 Keep keys and token files out of the repo, logs and commits.
 

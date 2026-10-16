@@ -10,7 +10,15 @@ cd api && .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8081 --reload
 cd web && npm run dev -- -p 8080
 ```
 
-Open `http://localhost:8080`. For UI-only work without jcode, run `MOCKS=1 npm run dev -- -p 8080`. The mocks are in `web/mocks/`.
+Before the first sign-in against a real API, create a user from the repository root:
+
+```bash
+api/.venv/bin/python -m api.admin create-user <name>
+```
+
+Open `http://localhost:8080` and sign in as that user. The API keeps its auth database under `~/.jcode` by default (`JCODE_AUTH_DB`).
+
+For UI-only work without jcode, run `MOCKS=1 npm run dev -- -p 8080`. `MOCKS=1` skips login. The sign-in page accepts any username and password, and `/auth/me`, usage, chat and the other data calls return fixtures from `web/mocks/`. The API is not contacted and no gateway socket is opened, so use a real API to test login, caps or device revocation.
 
 ## Tests
 
