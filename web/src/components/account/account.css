@@ -1,0 +1,113 @@
+.account-page {
+  display: grid;
+  max-width: 920px;
+  gap: 16px;
+}
+
+.account-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.account-card {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+}
+
+.account-eyebrow {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.account-username {
+  margin: 0;
+  font-family: "GT Walsheim", "Inter Tight", Inter, system-ui, sans-serif;
+  font-size: 24px;
+  font-weight: 500;
+}
+
+.account-muted {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.account-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 14px;
+}
+
+.account-meter {
+  display: grid;
+  gap: 6px;
+}
+
+.account-meter__head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+}
+
+.account-meter__head strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.account-bar {
+  height: 8px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+}
+
+.account-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--dur-med) var(--ease-out);
+}
+
+.account-bar span[data-level="mid"] {
+  background: var(--warn);
+}
+
+.account-bar span[data-level="high"] {
+  background: var(--danger);
+}
+
+.account-devices {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.account-device {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 0;
+  border-top: 1px solid var(--hairline-soft);
+}
+
+.account-device__copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+@media (max-width: 640px) {
+  .account-device {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
