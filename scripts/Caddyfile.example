@@ -1,0 +1,36 @@
+# Caddy front door for jcode Cloud. Copy to /etc/caddy/Caddyfile and replace the host name.
+# Caddy gets and renews the HTTPS certificate for the site address on its own.
+# See docs/setup/deploy.md ("Going public (HTTPS) and locking down the gateway").
+#
+# Routing:
+#   /api/v2/*  -> FastAPI on 127.0.0.1:8081 (login, data, and the gateway WebSocket at /api/v2/gateway/ws)
+#   the rest   -> Next.js on 127.0.0.1:8080 (the web app)
+#
+# Nothing else is routed. The jcode gateway (7643) and the Discord handoff listener (8090)
+# stay on loopback and are not named here, so Caddy never proxies them.
+#
+# /api/v2/internal/* needs nothing special for the jcode turn_end hook. The hook calls the API
+# on loopback with no credentials, and it does not go through Caddy. Any call that does come
+# through Caddy carries X-Forwarded-For, and the API refuses it on its own.
+# The 404 rule below is defence in depth: the internal routes are not served on the public site.
+#
+# Caddy sends X-Forwarded-For and X-Forwarded-Proto. The API uses the last X-Forwarded-For
+# entry to rate-limit logins, and it marks the session cookie Secure when the proto is https.
+
+cloud.example.com {
+	# Internal routes are never served on the public site.
+	handle /api/v2/internal/* {
+		respond 404
+	}
+
+	# The API, including the WebSocket upgrade for /api/v2/gateway/ws.
+	# Caddy proxies WebSockets automatically; nothing extra is needed here.
+	handle /api/v2/* {
+		reverse_proxy 127.0.0.1:8081
+	}
+
+	# The web app.
+	handle {
+		reverse_proxy 127.0.0.1:8080
+	}
+}

@@ -287,15 +287,15 @@ def test_bearer_write_does_not_need_origin(admin_user, monkeypatch):
 def test_configured_public_origin_is_allowed(admin_user, monkeypatch):
     settings = dataclasses.replace(
         api_config.settings,
-        public_origins=("https://jcode.example.com",),
-        allowed_hosts=("jcode.example.com",),
+        public_origins=("https://cloud.example.com",),
+        allowed_hosts=("cloud.example.com",),
     )
     monkeypatch.setattr(api_config, "settings", settings)
     client = TestClient(create_app())
     allowed = client.post(
         "/api/v2/auth/login",
         json={"username": "admin", "password": PASSWORD, "client": "device"},
-        headers={"Origin": "https://jcode.example.com", "Host": "jcode.example.com"},
+        headers={"Origin": "https://cloud.example.com", "Host": "cloud.example.com"},
     )
     assert allowed.status_code == 200
     denied = client.post(

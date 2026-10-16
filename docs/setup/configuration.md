@@ -9,11 +9,11 @@ The API reads its settings from environment variables (`api/config.py`). The def
 | `JCODE_RUNTIME_DIR` | `~/.jcode/run` | Runtime/socket directory shared with jcode |
 | `JCODE_CONFIG_PATH` | `~/.jcode/config.toml` | jcode config (models list) |
 | `JCODE_UI_TOKEN_FILE` | `~/.jcode/ui-token` | Gateway token file. The API uses it for its own gateway sockets; clients never receive it. |
-| `JCODE_AUTH_DB` | `~/.jcode/cloud-auth.sqlite3` | Users, per-device credentials, caps and login rate limits (hashed tokens only) |
-| `JCODE_ALLOWED_HOSTS` | empty | Extra Host names accepted by `tailnet_request_guard`, comma-separated |
-| `JCODE_PUBLIC_ORIGINS` | empty | Extra browser origins allowed for cross-origin requests, comma-separated |
+| `JCODE_AUTH_DB` | `~/.jcode/cloud-auth.sqlite3` | Users, per-device credentials, caps and login rate limits (hashed tokens only). Example: `/var/lib/jcode-cloud/auth.sqlite3`. Back it up with `~/.jcode`. |
+| `JCODE_ALLOWED_HOSTS` | empty | Extra Host names accepted by the request guard, comma-separated. Names only, no scheme. Example: `cloud.example.com`. Built-in: loopback, `jcode-cloud`, `*.ts.net` and `100.64.0.0/10`. |
+| `JCODE_PUBLIC_ORIGINS` | empty | Extra browser origins allowed for cross-origin writes and WebSockets, comma-separated. Use a full origin, such as `https://cloud.example.com`, or a bare host name to match any scheme. |
 | `JCODE_PUSH_DEVICES_PATH` | `~/.jcode/push-devices.json` | Registered APNs device tokens |
-| `JCODE_GATEWAY_WS` | empty | Gateway URL; when empty, it is derived as port `7643` on the request host |
+| `JCODE_GATEWAY_WS` | empty | Gateway URL. When empty, `ws://127.0.0.1:7643/ws`. Keep it on loopback: `api/sessions.py` ignores any other host. |
 | `JCODE_SESSIONS_DIR` | `~/.jcode/sessions` | Session JSON files |
 | `JCODE_SESSIONS_DB` | `~/.jcode/session-metadata-v1.sqlite3` | Session metadata fallback |
 | `JCODE_ACTIVE_PIDS` / `JCODE_INTERNAL_PIDS` | `~/.jcode/active_pids`, `~/.jcode/internal_pids` | Session PID markers |
@@ -45,6 +45,18 @@ In this table `~` stands for `/home/ubuntu`, which is what the code defaults to;
 
 Discord handoff and push have their own pages: [Discord handoff](discord.md), [push notifications](push.md).
 
+## Going public
+
+When Caddy fronts the API on a public host name, the API's environment needs these. The full steps are in [deploy](deploy.md#going-public-https-and-locking-down-the-gateway).
+
+```ini
+Environment=JCODE_ALLOWED_HOSTS=cloud.example.com
+Environment=JCODE_PUBLIC_ORIGINS=https://cloud.example.com
+Environment=JCODE_AUTH_DB=/home/ubuntu/.jcode/cloud-auth.sqlite3
+```
+
+Without `JCODE_ALLOWED_HOSTS` the API answers `403 Forbidden host`. Without `JCODE_PUBLIC_ORIGINS`, browser writes and WebSockets from the public origin are refused. Keep `JCODE_GATEWAY_WS` on loopback and bind the gateway itself to `127.0.0.1` (see the jcode table above).
+
 ## Web
 
 - `API_ORIGIN`: where Next.js proxies `/api/v2`. Default `http://127.0.0.1:8081`. Set it **before** `npm run build`.
@@ -60,4 +72,5 @@ Keep keys and token files out of the repo, logs and commits.
 | `~/.jcode/config.toml` | `[safety] discord_bot_token`, `discord_channel_id` | Fallback Discord settings for the handoff. |
 | `~/.jcode/config.toml` | `[providers]`, `default_model`, `model_picker_providers` | The model picker in Chat (`GET /models`). |
 | jcode gateway | running on port 7643 | Live streaming and pairing. In the jcode TUI, `/remote status` shows it and `/remote on` enables it. |
+| jcode daemon environment, or `~/.jcode/config.toml` `[gateway] bind_addr` | `JCODE_GATEWAY_BIND_ADDR=127.0.0.1` or `bind_addr = "127.0.0.1"` | Binds the gateway to loopback. Set it when Caddy fronts the API, so the API is the only route in. The default `0.0.0.0` exposes the gateway to the network. Restart the daemon to apply it. |
 | `~/.jcode/ui-token` | token of one paired device | The API's own gateway access. Clients never receive it. See [install](install.md#4-give-the-api-a-gateway-token). |

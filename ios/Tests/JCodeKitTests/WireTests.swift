@@ -10,17 +10,17 @@ import Testing
     #expect(gateway.cloudBaseURL.absoluteString == "http://devbox.tailnet.ts.net:8080")
     #expect(gateway.webSocketURL.absoluteString == "ws://devbox.tailnet.ts.net:8080/api/v2/gateway/ws")
 
-    let secure = Gateway(host: "jcode.example.com", cloudPort: 443, usesTLS: true)
-    #expect(secure.cloudBaseURL.absoluteString == "https://jcode.example.com:443")
-    #expect(secure.webSocketURL.absoluteString == "wss://jcode.example.com:443/api/v2/gateway/ws")
+    let secure = Gateway(host: "cloud.example.com", cloudPort: 443, usesTLS: true)
+    #expect(secure.cloudBaseURL.absoluteString == "https://cloud.example.com:443")
+    #expect(secure.webSocketURL.absoluteString == "wss://cloud.example.com:443/api/v2/gateway/ws")
 }
 
 @Test func parseServerURLAcceptsHostPortAndScheme() {
     #expect(Gateway.parseServerURL("mybox.ts.net") == Gateway(host: "mybox.ts.net"))
     #expect(Gateway.parseServerURL("mybox:9000") == Gateway(host: "mybox", cloudPort: 9000))
     #expect(
-        Gateway.parseServerURL("https://jcode.example.com")
-            == Gateway(host: "jcode.example.com", cloudPort: 443, usesTLS: true))
+        Gateway.parseServerURL("https://cloud.example.com")
+            == Gateway(host: "cloud.example.com", cloudPort: 443, usesTLS: true))
     #expect(Gateway.parseServerURL("  http://mybox.ts.net:8080/ ") == Gateway(host: "mybox.ts.net"))
 }
 

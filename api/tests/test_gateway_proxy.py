@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from websockets.asyncio.server import serve
 
-from api import accounting, auth, config as api_config
+from api import accounting, auth, config as api_config, gateway_proxy
 from api.main import create_app
 
 
@@ -226,3 +226,24 @@ def test_unreachable_upstream_is_closed_with_1011(tmp_path, monkeypatch):
         with client.websocket_connect(PATH) as ws:
             ws.receive_json()
     assert excinfo.value.code == 1011
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [
+        "ws://192.0.2.10:7643/ws",  # non-loopback host
+        "ws://jcode.internal:7643/ws",  # a name, not loopback
+        "wss://127.0.0.1:7643/ws",  # not a plain ws:// URL
+        "http://127.0.0.1:7643/ws",  # wrong scheme
+    ],
+)
+def test_non_loopback_gateway_ws_is_ignored(monkeypatch, configured):
+    monkeypatch.setenv("JCODE_GATEWAY_WS", configured)
+    monkeypatch.setattr(api_config, "settings", api_config.load_settings())
+    assert gateway_proxy._gateway_url() == "ws://127.0.0.1:7643/ws"
+
+
+def test_loopback_gateway_ws_is_used(monkeypatch):
+    monkeypatch.setenv("JCODE_GATEWAY_WS", "ws://[::1]:9001/ws")
+    monkeypatch.setattr(api_config, "settings", api_config.load_settings())
+    assert gateway_proxy._gateway_url() == "ws://[::1]:9001/ws"

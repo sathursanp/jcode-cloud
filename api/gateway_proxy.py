@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, WebSocket
 from websockets.asyncio.client import ClientConnection
@@ -29,6 +30,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 DEFAULT_GATEWAY_WS = "ws://127.0.0.1:7643/ws"
+LOOPBACK_GATEWAY_HOSTS = {"127.0.0.1", "localhost", "::1"}
 CLOSE_UNAUTHENTICATED = 4401
 CLOSE_FORBIDDEN = 4403
 CLOSE_UPSTREAM_UNAVAILABLE = 1011
@@ -40,7 +42,14 @@ RESERVED_CLOSE_CODES = {1005, 1006, 1015}
 
 
 def _gateway_url() -> str:
-    return config.settings.gateway_ws or DEFAULT_GATEWAY_WS
+    # Mirrors api/sessions.py _gateway_url: only a ws:// URL on loopback is used. Anything else
+    # falls back to the default. This is a copy, not an import, because sessions binds
+    # config.settings at import time, so it would not see a replaced settings object.
+    configured = config.settings.gateway_ws or DEFAULT_GATEWAY_WS
+    parsed = urlsplit(configured)
+    if parsed.scheme != "ws" or parsed.hostname not in LOOPBACK_GATEWAY_HOSTS:
+        return DEFAULT_GATEWAY_WS
+    return configured
 
 
 def _read_token() -> str:

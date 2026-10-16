@@ -7,7 +7,7 @@ This takes a host that already runs jcode to a working jcode Cloud. The steps as
 - Node.js 22 and npm
 - Python 3.12 with `venv`
 - jcode installed, with its server and gateway running as the **same user** as the API
-- A private network such as a tailnet. jcode Cloud has no login of its own. See [security](../security.md).
+- A private network such as a tailnet, or Caddy in front for public HTTPS. Every user signs in with a username and password, and each device gets its own credential. See [security](../security.md#login-and-the-public-entry), and [going public](deploy.md#going-public-https-and-locking-down-the-gateway) for the public setup.
 - Optional: Graphify (graphs), a Mac with Xcode (iOS app), a Discord bot (handoff), an APNs key (push)
 
 ## 2. Get the code and dependencies
@@ -79,8 +79,10 @@ ExecStart=<repo>/api/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8081
 WorkingDirectory=<repo>/web
 Environment=PORT=8080
 Environment=NODE_OPTIONS=--max-old-space-size=1024
-ExecStart=/usr/bin/env npx next start -p 8080
+ExecStart=/usr/bin/env npx next start -p 8080 -H 127.0.0.1
 ```
+
+Both services bind to loopback, so only the host itself (or Caddy, for public HTTPS) can reach them. The API's `--host 127.0.0.1` and the web app's `-H 127.0.0.1` are both required. Without `-H`, Next listens on all interfaces. The jcode gateway must also bind to loopback; see [deploy](deploy.md#1-bind-the-jcode-gateway-to-loopback).
 
 The deploy scripts expect these unit names. They're set at the top of each script, so edit them for your host. See [deploy](deploy.md).
 
@@ -103,7 +105,7 @@ curl -fsS http://127.0.0.1:8081/api/v2/health   # API
 curl -fsS http://127.0.0.1:8080/api/v2/health   # through the Next.js proxy
 ```
 
-Open `http://<host>:8080`. The dashboard should show usage rings and recent sessions. Opening a session in Chat should stream. If it doesn't, see the [runbook](../operations/runbook.md).
+Open `http://127.0.0.1:8080` on the host, or your public address through Caddy, and sign in as the user you created in step 4. The dashboard should show usage rings and recent sessions. Opening a session in Chat should stream. If it doesn't, see the [runbook](../operations/runbook.md).
 
 ## Optional pieces
 

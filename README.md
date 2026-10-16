@@ -12,14 +12,14 @@ A self-hosted control plane for [jcode](https://github.com/1jehuang/jcode). It r
 ```text
 browser / iOS app ──► Next.js (web/)     :8080
                         └─ /api/v2/*  ──► FastAPI (api/)  127.0.0.1:8081
-browser / iOS app ──────────────────────► jcode gateway   ws://<host>:7643/ws
+                                            └─ /api/v2/gateway/ws ──► jcode gateway 127.0.0.1:7643
 ```
 
 - **Next.js** serves the UI and rewrites `/api/v2/*` to FastAPI. The destination is `API_ORIGIN`, and it is fixed **at build time**.
 - **FastAPI** listens on loopback only. It reads jcode's files (sessions, usage, runtime) and the Brain and graph directories, and it never stores provider credentials.
 - **The jcode gateway** is reached for live streaming through the API's `/api/v2/gateway/ws` proxy. Clients sign in with `POST /api/v2/auth/login` and never receive the gateway token; `GET /api/v2/gateway/focus` names the session to attach to.
 
-Run it on a private network such as a tailnet. Each browser and phone signs in with a username and password and gets its own device credential, which can be revoked on its own.
+Run it on a private network such as a tailnet, or put Caddy in front for public HTTPS. The [going-public steps](docs/setup/deploy.md#going-public-https-and-locking-down-the-gateway) cover that, including binding the gateway to loopback so the API is the only way in. Each browser and phone signs in with a username and password and gets its own device credential, which can be revoked on its own.
 
 The full picture, with every component, route and flow, is in [docs/architecture](docs/architecture/overview.md), along with an [interactive map](docs/architecture/map.html) you can open from a clone.
 

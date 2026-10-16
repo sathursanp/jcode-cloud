@@ -175,7 +175,7 @@ enum AppModelError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidHost: "Enter a valid host name or IP address."
-        case .invalidServerURL: "Enter a server such as jcode-cloud:8080 or https://jcode.example.com."
+        case .invalidServerURL: "Enter a server such as jcode-cloud:8080 or https://cloud.example.com."
         case .missingCredentials: "Enter your username and password."
         }
     }
