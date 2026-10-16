@@ -16,8 +16,9 @@
 
 - [ ] From the iPhone, the configured Jcode Cloud API and gateway are reachable
   over Tailscale.
-- [ ] One-tap connect calls `POST /api/v2/gateway-token`, uses the returned
-  bearer token for the gateway WebSocket handshake, and sends `subscribe`.
+- [ ] Sign-in calls `POST /api/v2/auth/login`, stores the returned device bearer
+  token, and sends it on every `/api/v2` call and on the `/api/v2/gateway/ws`
+  handshake. `subscribe` is sent only with a target session.
 - [ ] The selected session reconnects after the app returns to the foreground.
 - [ ] Errors for unavailable API, expired token, and unavailable gateway are
   understandable and do not expose the token in logs or UI.

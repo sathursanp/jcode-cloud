@@ -4,7 +4,7 @@ import JCodeKit
 private extension ConnectionPhase {
     var isDisconnectedOrFailed: Bool {
         switch self {
-        case .disconnected, .failed: true
+        case .disconnected, .failed, .unauthorized: true
         case .connecting, .connected, .reconnecting, .elsewhere: false
         }
     }
@@ -50,36 +50,35 @@ extension AppModel {
             await refreshSessionMeta(sessionID: sessionID)
             if inspectingWorker == nil { await refreshGoal() }
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
+        }
+    }
+
+    /// The server's focused session, used as a resume target only. Nil on failure.
+    func fetchFocusedSessionID() async -> String? {
+        guard let client = cloudClient else { return nil }
+        do {
+            return try await client.focusedSessionID()
+        } catch {
+            reportCloudError(error)
+            return nil
         }
     }
 
     func bootstrapFromBackend() async {
-        guard let originalServer = activeServer else { return }
+        guard let server = activeServer else { return }
         if connection == nil, session.phase == .disconnected {
             session = SessionReducer.reduce(session, .phase(.connecting))
         }
-        var server = originalServer
-        var gatewayToken: CloudGatewayTokenResponse?
-        do {
-            let token = try await CloudAPIClient(gateway: originalServer.gateway).fetchGatewayToken()
-            gatewayToken = token
-            if !token.token.isEmpty, token.token != server.token {
-                server.token = token.token
-                store.save(server)
-                servers = store.loadAll()
-                activeServer = server
-            }
-        } catch {
-            cloudState.errorMessage = error.localizedDescription
-        }
 
         let savedID = parentSessionID.flatMap { $0.isEmpty ? nil : $0 }
+        let focusedID = await fetchFocusedSessionID()
+        // A rejected token signs the device out; stop before reopening anything.
+        guard activeServer != nil else { return }
         // Connect the gateway before the dashboard loads, so the System tile
         // does not read "Offline" while the cloud calls are in flight.
         var earlyOpenedID: String?
-        let earlyID = savedID ?? gatewayToken?.sessionId.flatMap { $0.isEmpty ? nil : $0 }
-        if let earlyID, connection == nil || session.phase.isDisconnectedOrFailed {
+        if let earlyID = savedID ?? focusedID, connection == nil || session.phase.isDisconnectedOrFailed {
             open(server, sessionID: earlyID, workingDir: workingDirectory(for: earlyID))
             earlyOpenedID = earlyID
         }
@@ -93,6 +92,8 @@ extension AppModel {
         }
 
         await refreshDashboard()
+        // A rejected token signs the device out; stop before reopening anything.
+        guard activeServer != nil else { return }
 
         let savedSummary = savedID.flatMap { id in
             cloudSessions.first(where: { $0.id == id })
@@ -106,10 +107,9 @@ extension AppModel {
             savedValidationTask?.cancel()
             backendSummary = nil
         }
-        let gatewaySessionID = gatewayToken?.sessionId.flatMap { $0.isEmpty ? nil : $0 }
         let targetSessionID = savedSummary?.id
             ?? backendSummary?.id
-            ?? gatewaySessionID
+            ?? focusedID
             ?? cloudSessions.first?.id
         let targetSummary = savedSummary ?? backendSummary
             ?? targetSessionID.flatMap { id in cloudSessions.first(where: { $0.id == id }) }
@@ -120,7 +120,7 @@ extension AppModel {
                 : "/home/ubuntu"
             let needsConnection: Bool
             switch session.phase {
-            case .disconnected, .failed:
+            case .disconnected, .failed, .unauthorized:
                 needsConnection = true
             case .connected:
                 needsConnection = session.sessionID != targetSessionID

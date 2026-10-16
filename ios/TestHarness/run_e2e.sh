@@ -69,7 +69,7 @@ log "booting simulator: $DEVICE"
 xcrun simctl boot "$DEVICE" 2>/dev/null || true
 sleep 3
 
-# 6. Install fresh + seed a paired-server credential so the app auto-connects.
+# 6. Install fresh + seed a signed-in credential (the mock serves the cloud API on its port).
 log "installing app + seeding credential"
 xcrun simctl uninstall "$DEVICE" "$BUNDLE_ID" 2>/dev/null || true
 xcrun simctl install "$DEVICE" "$APP"
@@ -77,7 +77,7 @@ CONTAINER="$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)"
 APPSUP="$CONTAINER/Library/Application Support"
 mkdir -p "$APPSUP"
 printf '%s\n' \
-  '[{"host":"127.0.0.1","port":7643,"token":"mocktoken0123456789abcdef","serverName":"mock-jcode","serverVersion":"mock-0.32.0","pairedAt":770000000}]' \
+  '[{"host":"127.0.0.1","cloudPort":7643,"usesTLS":false,"token":"mocktoken0123456789abcdef","serverName":"mock-jcode","serverVersion":"mock-0.32.0","pairedAt":770000000}]' \
   > "$APPSUP/jcode-servers.json"
 
 # 7. Launch + screenshot.

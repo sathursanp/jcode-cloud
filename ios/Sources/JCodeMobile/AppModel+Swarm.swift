@@ -77,7 +77,7 @@ extension AppModel {
                 )
             }
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
     }
 }

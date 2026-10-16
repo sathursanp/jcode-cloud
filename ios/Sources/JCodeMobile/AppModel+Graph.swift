@@ -11,7 +11,7 @@ extension AppModel {
             cloudState.currentGraph = try await client.fetchGraph(name: selectedGraphName)
             cloudState.errorMessage = nil
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
     }
 }

@@ -52,6 +52,12 @@ private final class CloudMockState: @unchecked Sendable {
         defer { lock.unlock() }
         return lastBodyData
     }
+
+    func lastAuthorization() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastRequest?.value(forHTTPHeaderField: "Authorization")
+    }
 }
 
 private final class CloudMockURLProtocol: URLProtocol {
@@ -255,13 +261,24 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     #expect(graph.links.first?.id == "12->13")
 }
 
-@Test func decodesGatewaySessionAndActionResponsePayloads() throws {
-    let gateway = try decode(
-        CloudGatewayTokenResponse.self,
-        #"{"token":"gateway-token","session_id":"session_abc","gateway_ws":"ws://jcode-cloud:7643/ws"}"#
+@Test func decodesAuthSessionAndActionResponsePayloads() throws {
+    let login = try decode(CloudAuthLoginResponse.self, #"{"token":"device-token","future":1}"#)
+    #expect(login.token == "device-token")
+
+    let me = try decode(
+        CloudAuthMe.self,
+        #"{"username":"admin","usage":{"day":{"input":10,"output":5,"total":15},"month":{"input":100,"output":50,"total":150}},"caps":{"daily_tokens":1000,"monthly_tokens":null}}"#
     )
-    #expect(gateway.sessionId == "session_abc")
-    #expect(gateway.gatewayWs == "ws://jcode-cloud:7643/ws")
+    #expect(me.username == "admin")
+    #expect(me.usage.day.total == 15)
+    #expect(me.usage.month.output == 50)
+    #expect(me.caps.dailyTokens == 1000)
+    #expect(me.caps.monthlyTokens == nil)
+
+    let focus = try decode(CloudGatewayFocusResponse.self, #"{"session_id":"session_focus"}"#)
+    #expect(focus.sessionId == "session_focus")
+    let unfocused = try decode(CloudGatewayFocusResponse.self, #"{"session_id":null}"#)
+    #expect(unfocused.sessionId == nil)
 
     let created = try decode(
         CloudCreateSessionResponse.self,
@@ -426,17 +443,15 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     #expect(Gateway.defaultTailscaleHost == "jcode-cloud")
     #expect(Gateway.fallbackTailscaleIP == "100.69.126.47")
 
-    let cloud = CloudURI.parse("jcode://cloud?host=tailnet&port=7643&cloud_port=8080")
-    #expect(cloud?.host == "tailnet")
-    #expect(cloud?.port == 7643)
-    #expect(cloud?.cloudPort == 8080)
-
+    // Credentials saved before login existed still decode; the old gateway port is ignored.
     let old = try decode(
         ServerCredential.self,
         #"{"host":"jcode-cloud","port":7643,"token":"tok","serverName":"jcode","serverVersion":"1","pairedAt":0}"#
     )
     #expect(old.cloudPort == Gateway.defaultCloudPort)
+    #expect(old.usesTLS == false)
     #expect(old.gateway.cloudBaseURL.absoluteString == "http://jcode-cloud:8080")
+    #expect(old.id == "http://jcode-cloud:8080")
 }
 
 @Test func cloudAPIConstructsURLsAndMaps409BrainSave() async throws {
@@ -468,6 +483,60 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         #expect(error == .staleRevision("Page changed since it was loaded. Reload before saving."))
     }
 
+    session.invalidateAndCancel()
+}
+
+@Test func cloudAPISendsBearerTokenAndMapsRejectedTokenToUnauthorized() async throws {
+    let session = mockSession()
+    let client = CloudAPIClient(
+        baseURL: URL(string: "https://cloud.example")!,
+        session: session,
+        bearerToken: "device-token"
+    )
+    CloudMockURLProtocol.state.setHandler { _ in
+        (200, Data(#"{"username":"admin","usage":{},"caps":{}}"#.utf8))
+    }
+    let me = try await client.me()
+    #expect(me.username == "admin")
+    #expect(CloudMockURLProtocol.state.lastURL()?.path == "/api/v2/auth/me")
+    #expect(CloudMockURLProtocol.state.lastAuthorization() == "Bearer device-token")
+
+    CloudMockURLProtocol.state.setHandler { _ in
+        (401, Data(#"{"detail":"Invalid token"}"#.utf8))
+    }
+    do {
+        _ = try await client.me()
+        Issue.record("expected unauthorized")
+    } catch let error as CloudAPIError {
+        #expect(error == .unauthorized)
+    }
+    session.invalidateAndCancel()
+}
+
+@Test func cloudAPILoginPostsDeviceCredentialsAndMapsWrongPassword() async throws {
+    let session = mockSession()
+    let client = CloudAPIClient(baseURL: URL(string: "http://cloud.example:8080")!, session: session)
+    CloudMockURLProtocol.state.setHandler { _ in
+        (200, Data(#"{"token":"device-token"}"#.utf8))
+    }
+    let token = try await client.login(username: "admin", password: "secret", deviceName: "iPhone")
+    #expect(token == "device-token")
+    #expect(CloudMockURLProtocol.state.lastURL()?.path == "/api/v2/auth/login")
+    #expect(CloudMockURLProtocol.state.lastAuthorization() == nil)
+    let body = try JSONSerialization.jsonObject(with: CloudMockURLProtocol.state.lastBody() ?? Data()) as? [String: Any]
+    #expect(body?["username"] as? String == "admin")
+    #expect(body?["client"] as? String == "device")
+    #expect(body?["device_name"] as? String == "iPhone")
+
+    CloudMockURLProtocol.state.setHandler { _ in
+        (401, Data(#"{"detail":"Invalid credentials"}"#.utf8))
+    }
+    do {
+        _ = try await client.login(username: "admin", password: "wrong", deviceName: "iPhone")
+        Issue.record("expected invalid credentials")
+    } catch let error as CloudAPIError {
+        #expect(error == .invalidCredentials)
+    }
     session.invalidateAndCancel()
 }
 

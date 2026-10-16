@@ -3,13 +3,14 @@ import Foundation
 import Security
 #endif
 
-/// A saved server credential.
+/// A saved server sign-in: the API origin plus this device's bearer token.
 public struct ServerCredential: Codable, Equatable, Sendable, Identifiable {
-    public var id: String { "\(host):\(port)" }
+    public var id: String { "\(usesTLS ? "https" : "http")://\(host):\(cloudPort)" }
 
     public var host: String
-    public var port: UInt16
     public var cloudPort: UInt16
+    public var usesTLS: Bool
+    /// This device's bearer token from `POST /api/v2/auth/login`.
     public var token: String
     public var serverName: String
     public var serverVersion: String
@@ -17,16 +18,16 @@ public struct ServerCredential: Codable, Equatable, Sendable, Identifiable {
 
     public init(
         host: String,
-        port: UInt16 = Gateway.defaultPort,
         cloudPort: UInt16 = Gateway.defaultCloudPort,
+        usesTLS: Bool = false,
         token: String,
         serverName: String,
         serverVersion: String,
         pairedAt: Date = Date()
     ) {
         self.host = host
-        self.port = port
         self.cloudPort = cloudPort
+        self.usesTLS = usesTLS
         self.token = token
         self.serverName = serverName
         self.serverVersion = serverVersion
@@ -34,15 +35,15 @@ public struct ServerCredential: Codable, Equatable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case host, port, cloudPort, token, serverName, serverVersion, pairedAt
+        case host, cloudPort, usesTLS, token, serverName, serverVersion, pairedAt
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         host = try container.decode(String.self, forKey: .host)
-        port = try container.decodeIfPresent(UInt16.self, forKey: .port) ?? Gateway.defaultPort
         cloudPort = try container.decodeIfPresent(UInt16.self, forKey: .cloudPort)
             ?? Gateway.defaultCloudPort
+        usesTLS = try container.decodeIfPresent(Bool.self, forKey: .usesTLS) ?? false
         token = try container.decode(String.self, forKey: .token)
         serverName = try container.decode(String.self, forKey: .serverName)
         serverVersion = try container.decode(String.self, forKey: .serverVersion)
@@ -52,8 +53,8 @@ public struct ServerCredential: Codable, Equatable, Sendable, Identifiable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(host, forKey: .host)
-        try container.encode(port, forKey: .port)
         try container.encode(cloudPort, forKey: .cloudPort)
+        try container.encode(usesTLS, forKey: .usesTLS)
         try container.encode(token, forKey: .token)
         try container.encode(serverName, forKey: .serverName)
         try container.encode(serverVersion, forKey: .serverVersion)
@@ -61,7 +62,7 @@ public struct ServerCredential: Codable, Equatable, Sendable, Identifiable {
     }
 
     public var gateway: Gateway {
-        Gateway(host: host, port: port, cloudPort: cloudPort)
+        Gateway(host: host, cloudPort: cloudPort, usesTLS: usesTLS)
     }
 }
 

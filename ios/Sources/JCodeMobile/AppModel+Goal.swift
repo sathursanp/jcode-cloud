@@ -78,7 +78,7 @@ extension AppModel {
         do {
             try await request(client, sessionID)
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
         await refreshGoal()
     }

@@ -9,7 +9,7 @@ extension AppModel {
             cloudState.brainPages = try await client.fetchBrainPages()
             cloudState.errorMessage = nil
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
     }
 
@@ -20,7 +20,7 @@ extension AppModel {
             cloudState.brainBacklinks = try await client.fetchBrainBacklinks(path: path)
             cloudState.errorMessage = nil
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
     }
 
@@ -34,7 +34,7 @@ extension AppModel {
             cloudState.brainSearchResults = try await client.searchBrain(query: query)
             cloudState.errorMessage = nil
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
     }
 

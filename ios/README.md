@@ -7,12 +7,13 @@ logic, while the SwiftUI app owns navigation and presentation.
 
 ## One-tap Tailscale auto-connect
 
-The app requests a connection payload with
-`POST /api/v2/gateway-token`. The response provides the gateway bearer token,
-the current session when one is available, and the WebSocket URL. The app then
-connects to the Jcode gateway over the tailnet and subscribes to the selected
-session. The app does not need a separate pairing-code entry for a configured
-Jcode Cloud endpoint.
+The app signs in with a username and password at `POST /api/v2/auth/login`
+(`client: "device"`). The API returns a per-device bearer token, which is the
+only credential the app keeps (in the Keychain). Every REST call and the
+gateway WebSocket at `/api/v2/gateway/ws` send `Authorization: Bearer`. The
+focused session comes from `GET /api/v2/gateway/focus`. A 401 signs the device
+out. The gateway is never addressed directly, and there is no pairing-code flow.
+Base URLs may be `http(s)://host[:port]`, so public HTTPS hosting works.
 
 The Mac or iPhone must be connected to the same Tailscale network as Jcode
 Cloud, and the configured API and gateway addresses must be reachable from that

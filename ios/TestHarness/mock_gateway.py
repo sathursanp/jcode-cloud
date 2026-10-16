@@ -7,6 +7,14 @@ single TCP port, peeking the request line to route like the real gateway:
   - POST /pair     -> {token, server_name, server_version}
   - GET  /ws       -> WebSocket upgrade; newline-delimited JSON event protocol
 
+It also serves the slice of the Jcode Cloud API the iOS app uses, on the same
+port (the app's cloud port is pointed here by run_e2e.sh):
+  - POST /api/v2/auth/login    username/password -> {token} (device bearer)
+  - GET  /api/v2/auth/me       bearer required -> {username, usage, caps}
+  - POST /api/v2/auth/logout   bearer required; revokes the token
+  - GET  /api/v2/gateway/focus bearer required -> {session_id}
+  - GET  /api/v2/gateway/ws    bearer required; 401 on the upgrade otherwise
+
 It does NOT call an LLM. A `message` request triggers a scripted, deterministic
 stream (reasoning, text deltas, a tool-call lifecycle, tokens, done) so the app
 can be exercised and visually validated without network or provider cost. This
@@ -37,10 +45,17 @@ DEFAULT_MODELS = [
 ]
 
 
+API_GATEWAY_WS = "/api/v2/gateway/ws"
+
+
 class GatewayState:
-    def __init__(self, code, token):
+    def __init__(self, code, token, username="admin", password="mockpassword", daily_cap=1000000):
         self.code = code
         self.token = token
+        self.username = username
+        self.password = password
+        self.daily_cap = daily_cap
+        self.revoked = False
         self.session_id = "mock-session-0001"
         self.title = "Mock session"
         self.model = DEFAULT_MODELS[0]
@@ -276,6 +291,8 @@ async def handle_request(ws, state, raw):
             "type": "state", "id": req_id, "session_id": state.session_id,
             "message_count": len(state.messages), "is_processing": False,
         })
+        # The real gateway acknowledges a subscribe with `done`; the API waits for it.
+        await send_event(ws, {"type": "done", "id": req_id})
     elif req_type == "get_history":
         await send_event(ws, history_payload(state, req_id))
     elif req_type == "message":
@@ -292,6 +309,8 @@ async def handle_request(ws, state, raw):
             "tools_skipped": 0,
         })
         await stream_response(ws, state, msg.get("content", ""), req_id)
+    elif req_type == "prepare_disconnect":
+        await send_event(ws, {"type": "done", "id": req_id})
     elif req_type == "cancel":
         await send_event(ws, {"type": "interrupted"})
         await send_event(ws, {"type": "done", "id": req_id})
@@ -377,6 +396,38 @@ async def read_http_request(reader):
     return method, path, headers, body
 
 
+def bearer_ok(headers, state):
+    return not state.revoked and headers.get("authorization", "") == f"Bearer {state.token}"
+
+
+def handle_api(method, path, headers, body, state):
+    """Cloud API routes used by the iOS app. Returns (status_line, payload)."""
+    if method == "POST" and path == "/api/v2/auth/login":
+        try:
+            payload = json.loads(body.decode() or "{}")
+        except Exception:
+            payload = {}
+        if payload.get("username") == state.username and payload.get("password") == state.password:
+            state.revoked = False
+            return "200 OK", {"token": state.token}
+        return "401 Unauthorized", {"detail": "Invalid username or password"}
+    if not bearer_ok(headers, state):
+        return "401 Unauthorized", {"detail": "Not authenticated"}
+    if method == "GET" and path == "/api/v2/auth/me":
+        day = {"input": 0, "output": 0, "total": 0}
+        return "200 OK", {
+            "username": state.username,
+            "usage": {"day": day, "month": day},
+            "caps": {"daily_tokens": state.daily_cap, "monthly_tokens": None},
+        }
+    if method == "POST" and path == "/api/v2/auth/logout":
+        state.revoked = True
+        return "200 OK", {"ok": True}
+    if method == "GET" and path == "/api/v2/gateway/focus":
+        return "200 OK", {"session_id": state.session_id}
+    return "404 Not Found", {"detail": "Not found"}
+
+
 async def handle_connection(reader, writer, state):
     parsed = await read_http_request(reader)
     if parsed is None:
@@ -386,7 +437,13 @@ async def handle_connection(reader, writer, state):
     path_base = path.split("?")[0]
     print(f"[http] {method} {path_base}", file=sys.stderr)
 
-    if headers.get("upgrade", "").lower() == "websocket" and path_base == "/ws":
+    if headers.get("upgrade", "").lower() == "websocket" and path_base in ("/ws", API_GATEWAY_WS):
+        if path_base == API_GATEWAY_WS and not bearer_ok(headers, state):
+            # The API refuses unauthenticated upgrades with HTTP 401, before accepting.
+            writer.write(http_response("401 Unauthorized", jline({"detail": "Not authenticated"})))
+            await writer.drain()
+            writer.close()
+            return
         await serve_websocket(reader, writer, headers, state)
         return
 
@@ -400,6 +457,9 @@ async def handle_connection(reader, writer, state):
             b"Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
             b"Content-Length: 0\r\nConnection: close\r\n\r\n"
         )
+    elif path_base.startswith("/api/v2/"):
+        status_line, payload = handle_api(method, path_base, headers, body, state)
+        writer.write(http_response(status_line, jline(payload)))
     elif method == "POST" and path_base == "/pair":
         try:
             payload = json.loads(body.decode() or "{}")
@@ -510,13 +570,15 @@ async def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--code", default="123456")
     parser.add_argument("--token", default="mocktoken0123456789abcdef")
+    parser.add_argument("--username", default="admin", help="Cloud API login username")
+    parser.add_argument("--password", default="mockpassword", help="Cloud API login password")
     parser.add_argument("--push-demo", action="store_true",
                         help="spontaneously push notification + compaction notices after connect")
     parser.add_argument("--scenario", default="",
                         help="pre-seed transcript: empty|short|tool|long|code")
     args = parser.parse_args()
 
-    state = GatewayState(args.code, args.token)
+    state = GatewayState(args.code, args.token, args.username, args.password)
     state.push_demo = args.push_demo
     if args.scenario:
         state.messages = scenario_messages(args.scenario)

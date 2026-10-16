@@ -28,26 +28,37 @@ def require(condition, message):
         raise ContractFailure(message)
 
 
-def api_json(base, path, method="GET"):
-    request = urllib.request.Request(
-        base.rstrip("/") + path,
-        data=b"" if method == "POST" else None,
-        headers={"Accept": "application/json"},
-        method=method,
-    )
+def api_request(base, path, method="GET", body=None, token=None):
+    """Returns (status, parsed JSON or None). Does not raise on HTTP errors."""
+    headers = {"Accept": "application/json"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    elif method == "POST":
+        data = b""
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(base.rstrip("/") + path, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            status = response.status
-            body = response.read()
+            status, raw = response.status, response.read()
     except urllib.error.HTTPError as exc:
-        raise ContractFailure(f"HTTP {exc.code} for {path}") from None
+        status, raw = exc.code, exc.read()
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise ContractFailure(f"request failed for {path}: {exc}") from None
-    require(status == 200, f"HTTP {status} for {path}")
     try:
-        return json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ContractFailure(f"invalid JSON for {path}: {exc}") from None
+        parsed = json.loads(raw.decode("utf-8")) if raw else None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        parsed = None
+    return status, parsed
+
+
+def api_json(base, path, method="GET", body=None, token=None):
+    status, parsed = api_request(base, path, method=method, body=body, token=token)
+    require(status == 200, f"HTTP {status} for {path}")
+    require(parsed is not None, f"invalid JSON for {path}")
+    return parsed
 
 
 def recv_exact(stream, count):
@@ -73,7 +84,8 @@ def send_ws_frame(sock, opcode, payload):
     sock.sendall(header + mask + masked)
 
 
-def receive_ws_json(sock, stream):
+def receive_ws_frame(stream, sock):
+    """Returns (opcode, payload), answering pings along the way."""
     while True:
         first, second = recv_exact(stream, 2)
         opcode = first & 0x0F
@@ -89,6 +101,12 @@ def receive_ws_json(sock, stream):
         if opcode == 0x9:
             send_ws_frame(sock, 0xA, payload)
             continue
+        return opcode, payload
+
+
+def receive_ws_json(sock, stream):
+    while True:
+        opcode, payload = receive_ws_frame(stream, sock)
         if opcode == 0x8:
             raise ContractFailure("gateway closed the WebSocket before acknowledging subscribe")
         if opcode not in (0x1, 0x0):
@@ -215,31 +233,46 @@ def check_swift_sources():
     require(lint.returncode == 0, "ui_lint.py --min 95 failed: " + (lint.stdout + lint.stderr).strip())
 
 
-def check_gateway(token):
-    sock = socket.create_connection(("127.0.0.1", 7643), timeout=TIMEOUT)
+def open_api_websocket(base, token):
+    """Opens the API gateway WebSocket. Returns (sock, stream, status_line, headers)."""
+    parts = urllib.parse.urlsplit(base)
+    secure = parts.scheme == "https"
+    host = parts.hostname or "127.0.0.1"
+    port = parts.port or (443 if secure else 80)
+    sock = socket.create_connection((host, port), timeout=TIMEOUT)
+    if secure:
+        import ssl
+        sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
     sock.settimeout(TIMEOUT)
     stream = sock.makefile("rb")
     key = base64.b64encode(os.urandom(16)).decode("ascii")
-    request = (
-        "GET /ws HTTP/1.1\r\n"
-        "Host: 127.0.0.1:7643\r\n"
-        "Upgrade: websocket\r\n"
-        "Connection: Upgrade\r\n"
-        f"Sec-WebSocket-Key: {key}\r\n"
-        "Sec-WebSocket-Version: 13\r\n"
-        f"Authorization: Bearer {token}\r\n\r\n"
-    )
+    host_header = host if port in (80, 443) else f"{host}:{port}"
+    lines = [
+        "GET /api/v2/gateway/ws HTTP/1.1",
+        f"Host: {host_header}",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        f"Sec-WebSocket-Key: {key}",
+        "Sec-WebSocket-Version: 13",
+    ]
+    if token:
+        lines.append(f"Authorization: Bearer {token}")
+    sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("ascii"))
+    status = stream.readline().decode("ascii", "replace").strip()
+    headers = {}
+    while True:
+        line = stream.readline()
+        if line in (b"\r\n", b"\n", b""):
+            break
+        name, separator, value = line.decode("ascii", "replace").partition(":")
+        if separator:
+            headers[name.lower()] = value.strip()
+    return sock, stream, status, headers, key
+
+
+def check_gateway(base, token):
+    sock, stream, status, headers, key = open_api_websocket(base, token)
     try:
-        sock.sendall(request.encode("ascii"))
-        status = stream.readline().decode("ascii", "replace").strip()
-        headers = {}
-        while True:
-            line = stream.readline()
-            if line in (b"\r\n", b"\n", b""):
-                break
-            name, separator, value = line.decode("ascii", "replace").partition(":")
-            if separator:
-                headers[name.lower()] = value.strip()
         expected_accept = base64.b64encode(
             hashlib.sha1((key + WS_GUID).encode("ascii")).digest()
         ).decode("ascii")
@@ -250,12 +283,27 @@ def check_gateway(token):
             "type": "subscribe",
             "id": 1,
             "working_dir": "/home/ubuntu",
-            "crash_on_disconnect": False,
         }
         send_ws_frame(sock, 0x1, json.dumps(subscribe, separators=(",", ":")).encode("utf-8"))
         await_done(sock, stream, 1)
         send_ws_frame(sock, 0x1, b'{"type":"prepare_disconnect","id":2}')
         await_done(sock, stream, 2)
+    finally:
+        stream.close()
+        sock.close()
+
+
+def check_gateway_rejects_anonymous(base):
+    """Without a bearer token the upgrade is refused with 401 (or closed with 4401)."""
+    sock, stream, status, _headers, _key = open_api_websocket(base, None)
+    try:
+        if status.startswith("HTTP/1.1 401 "):
+            return
+        require(status.startswith("HTTP/1.1 101 "), f"unexpected handshake status: {status}")
+        opcode, payload = receive_ws_frame(stream, sock)
+        require(opcode == 0x8 and len(payload) >= 2, "anonymous WebSocket was not closed")
+        code = struct.unpack(">H", payload[:2])[0]
+        require(code == 4401, f"anonymous WebSocket closed with {code}, expected 4401")
     finally:
         stream.close()
         sock.close()
@@ -276,7 +324,8 @@ def pick_api_base(explicit):
     raise ContractFailure("no healthy API found: " + "; ".join(failures))
 
 
-def run_check(name, action, failures):
+def run_check(name, action, failures, results):
+    results.append(name)
     try:
         action()
         print(f"PASS  {name}")
@@ -288,32 +337,87 @@ def run_check(name, action, failures):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api", help="API base URL (default: 127.0.0.1:8080, then :8081)")
+    parser.add_argument(
+        "--username",
+        default=os.environ.get("JCODE_API_USERNAME"),
+        help="login username (default: $JCODE_API_USERNAME)",
+    )
+    parser.add_argument(
+        "--password",
+        default=os.environ.get("JCODE_API_PASSWORD"),
+        help="login password (default: $JCODE_API_PASSWORD)",
+    )
     args = parser.parse_args()
     failures = []
+    results = []
     try:
         base, _ = pick_api_base(args.api)
     except ContractFailure as exc:
         print(f"FAIL  API discovery: {exc}")
         return 1
 
-    gateway_payload = {}
+    auth = {}
 
-    def check_gateway_token():
-        payload = api_json(base, "/api/v2/gateway-token", method="POST")
-        require(isinstance(payload.get("token"), str) and bool(payload["token"]), "missing gateway bearer token")
-        require(isinstance(payload.get("gateway_ws"), str) and bool(payload["gateway_ws"]), "missing gateway WebSocket URL")
-        gateway_payload.update(payload)
+    def authed(path):
+        return api_json(base, path, token=auth.get("token"))
 
-    run_check("POST /api/v2/gateway-token", check_gateway_token, failures)
+    def check_login():
+        require(args.username and args.password, "set --username/--password or JCODE_API_USERNAME/JCODE_API_PASSWORD")
+        status, _ = api_request(base, "/api/v2/auth/login", method="POST", body={
+            "username": args.username, "password": args.password + "-wrong", "client": "device", "device_name": "contract-test",
+        })
+        require(status == 401, f"wrong password returned {status}, expected 401")
+        status, payload = api_request(base, "/api/v2/auth/login", method="POST", body={
+            "username": args.username, "password": args.password, "client": "device", "device_name": "contract-test",
+        })
+        require(status == 200, f"login returned {status}, expected 200")
+        require(isinstance(payload, dict) and isinstance(payload.get("token"), str) and payload["token"], "login returned no token")
+        auth["token"] = payload["token"]
+
+    run_check("POST /api/v2/auth/login (wrong password 401, then device token)", check_login, failures, results)
+
+    def check_me():
+        value = authed("/api/v2/auth/me")
+        require(isinstance(value.get("username"), str), "me has no username")
+        usage = value.get("usage") or {}
+        for period in ("day", "month"):
+            require(isinstance(usage.get(period), dict), f"usage.{period} is missing")
+            for key in ("input", "output", "total"):
+                require(isinstance(usage[period].get(key), int), f"usage.{period}.{key} is not an integer")
+        caps = value.get("caps")
+        require(isinstance(caps, dict) and "daily_tokens" in caps and "monthly_tokens" in caps, "caps are missing")
+
+    run_check("GET /api/v2/auth/me (bearer)", check_me, failures, results)
+
+    def check_requires_auth():
+        status, _ = api_request(base, "/api/v2/usage")
+        require(status == 401, f"usage without a token returned {status}, expected 401")
+        status, _ = api_request(base, "/api/v2/usage", token="not-a-real-token")
+        require(status == 401, f"usage with a bogus token returned {status}, expected 401")
+
+    run_check("Every /api/v2 route refuses requests without a valid bearer", check_requires_auth, failures, results)
+
+    def check_gateway_token_removed():
+        status, _ = api_request(base, "/api/v2/gateway-token", method="POST", token=auth.get("token"))
+        require(status == 404, f"/api/v2/gateway-token returned {status}, expected 404")
+
+    run_check("POST /api/v2/gateway-token is removed (404)", check_gateway_token_removed, failures, results)
+
+    def check_focus():
+        value = authed("/api/v2/gateway/focus")
+        require("session_id" in value, "focus response has no session_id")
+        require(value["session_id"] is None or isinstance(value["session_id"], str), "focus session_id is not a string or null")
+
+    run_check("GET /api/v2/gateway/focus (bearer)", check_focus, failures, results)
 
     def check_usage():
-        value = api_json(base, "/api/v2/usage")
+        value = authed("/api/v2/usage")
         require(isinstance(value.get("providers"), list), "usage providers is not a list")
 
-    run_check("GET /api/v2/usage", check_usage, failures)
+    run_check("GET /api/v2/usage", check_usage, failures, results)
 
     def check_tokens():
-        value = api_json(base, "/api/v2/tokens")
+        value = authed("/api/v2/tokens")
         totals = value.get("totals")
         require(isinstance(totals, dict), "token totals is missing")
         for key in ("input", "output", "cache_read"):
@@ -324,51 +428,61 @@ def main():
             for key in ("input", "output", "cache_read"):
                 require(key in series[0], f"token series point is missing {key}")
 
-    run_check("GET /api/v2/tokens (input/output/cache_read/series)", check_tokens, failures)
+    run_check("GET /api/v2/tokens (input/output/cache_read/series)", check_tokens, failures, results)
 
     def check_sessions():
-        value = api_json(base, "/api/v2/sessions")
+        value = authed("/api/v2/sessions")
         require(isinstance(value.get("sessions"), list), "sessions is missing or not a list")
 
-    run_check("GET /api/v2/sessions", check_sessions, failures)
+    run_check("GET /api/v2/sessions", check_sessions, failures, results)
 
     def check_models():
-        value = api_json(base, "/api/v2/models")
+        value = authed("/api/v2/models")
         require(isinstance(value.get("models"), list), "models is missing or not a list")
 
-    run_check("GET /api/v2/models", check_models, failures)
+    run_check("GET /api/v2/models", check_models, failures, results)
 
     def check_brain_pages():
-        value = api_json(base, "/api/v2/brain/pages")
+        value = authed("/api/v2/brain/pages")
         require(isinstance(value, list), "brain pages response is not a list")
 
-    run_check("GET /api/v2/brain/pages", check_brain_pages, failures)
+    run_check("GET /api/v2/brain/pages", check_brain_pages, failures, results)
 
     def check_brain_search():
-        value = api_json(base, "/api/v2/brain/search?q=" + urllib.parse.quote("jcode"))
+        value = authed("/api/v2/brain/search?q=" + urllib.parse.quote("jcode"))
         require(isinstance(value, list), "brain search response is not a list")
 
-    run_check("GET /api/v2/brain/search?q=jcode", check_brain_search, failures)
+    run_check("GET /api/v2/brain/search?q=jcode", check_brain_search, failures, results)
 
     def check_graph():
-        value = api_json(base, "/api/v2/graphs/jcode-cloud")
+        value = authed("/api/v2/graphs/jcode-cloud")
         require(isinstance(value, dict), "jcode-cloud graph is not a JSON object")
         require("nodes" in value and "links" in value, "graph is missing nodes or links")
 
-    run_check("GET /api/v2/graphs/jcode-cloud", check_graph, failures)
-    run_check("Swift source balance, required app types, and ui_lint.py --min 95", check_swift_sources, failures)
+    run_check("GET /api/v2/graphs/jcode-cloud", check_graph, failures, results)
+    run_check("Swift source balance, required app types, and ui_lint.py --min 95", check_swift_sources, failures, results)
 
-    if gateway_payload.get("token"):
-        run_check(
-            "Gateway WebSocket handshake + subscribe + graceful disconnect",
-            lambda: check_gateway(gateway_payload["token"]),
-            failures,
-        )
-    else:
-        failures.append("Gateway WebSocket handshake + subscribe")
-        print("FAIL  Gateway WebSocket handshake + subscribe: skipped because token request failed")
+    def check_gateway_ws():
+        require(auth.get("token"), "skipped: login did not return a token")
+        check_gateway(base, auth["token"])
 
-    print(f"\npassed: {11 - len(failures)}  failed: {len(failures)}")
+    run_check("API gateway WebSocket (bearer) handshake + subscribe + graceful disconnect", check_gateway_ws, failures, results)
+
+    def check_gateway_ws_anonymous():
+        check_gateway_rejects_anonymous(base)
+
+    run_check("API gateway WebSocket refuses an anonymous upgrade (401 or close 4401)", check_gateway_ws_anonymous, failures, results)
+
+    def check_logout():
+        require(auth.get("token"), "skipped: login did not return a token")
+        status, _ = api_request(base, "/api/v2/auth/logout", method="POST", token=auth["token"])
+        require(status == 200, f"logout returned {status}, expected 200")
+        status, _ = api_request(base, "/api/v2/auth/me", token=auth["token"])
+        require(status == 401, f"revoked token returned {status} on /auth/me, expected 401")
+
+    run_check("POST /api/v2/auth/logout revokes the token", check_logout, failures, results)
+
+    print(f"\npassed: {len(results) - len(failures)}  failed: {len(failures)}")
     return 1 if failures else 0
 
 

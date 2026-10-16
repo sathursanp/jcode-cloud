@@ -7,6 +7,11 @@ public enum CloudAPIError: Error, LocalizedError, Equatable, Sendable {
     case invalidURL(String)
     case httpError(status: Int, detail: String)
     case staleRevision(String)
+    /// The API answered 401 to a request that carried a bearer token: it was
+    /// revoked or is invalid. The device must sign in again.
+    case unauthorized
+    /// Login was refused: wrong username or password.
+    case invalidCredentials
     case invalidResponse
 
     public var errorDescription: String? {
@@ -14,6 +19,8 @@ public enum CloudAPIError: Error, LocalizedError, Equatable, Sendable {
         case .invalidURL(let value): return "Invalid URL: \(value)"
         case .httpError(let status, let detail): return "HTTP \(status): \(detail)"
         case .staleRevision(let detail): return detail
+        case .unauthorized: return "Your sign-in has expired. Sign in again to continue."
+        case .invalidCredentials: return "Wrong username or password."
         case .invalidResponse: return "The server returned an invalid response."
         }
     }
@@ -21,23 +28,68 @@ public enum CloudAPIError: Error, LocalizedError, Equatable, Sendable {
 
 public struct CloudAPIClient: Sendable {
     public let baseURL: URL
+    /// The device's bearer token. Sent as `Authorization: Bearer` on every request.
+    /// Nil for the login call itself.
+    public let bearerToken: String?
     private let session: URLSession
 
-    public init(baseURL: URL, session: URLSession = .shared) {
+    public init(baseURL: URL, session: URLSession = .shared, bearerToken: String? = nil) {
         self.baseURL = baseURL
         self.session = session
+        self.bearerToken = bearerToken
     }
 
-    public init(gateway: Gateway, session: URLSession = .shared) {
-        self.init(baseURL: gateway.cloudBaseURL, session: session)
+    public init(gateway: Gateway, session: URLSession = .shared, bearerToken: String? = nil) {
+        self.init(baseURL: gateway.cloudBaseURL, session: session, bearerToken: bearerToken)
     }
 
     public func health() async throws -> CloudHealthResponse {
         try await get(["health"])
     }
 
-    public func fetchGatewayToken() async throws -> CloudGatewayTokenResponse {
-        try await send(["gateway-token"], method: "POST")
+    /// Exchanges a username and password for this device's bearer token.
+    /// Wrong credentials throw `CloudAPIError.invalidCredentials`.
+    public func login(username: String, password: String, deviceName: String) async throws -> String {
+        let body: [String: Any] = [
+            "username": username,
+            "password": password,
+            "client": "device",
+            "device_name": deviceName,
+        ]
+        let response: CloudAuthLoginResponse
+        do {
+            response = try await send(["auth", "login"], method: "POST", body: body)
+        } catch CloudAPIError.unauthorized {
+            throw CloudAPIError.invalidCredentials
+        }
+        guard !response.token.isEmpty else { throw CloudAPIError.invalidResponse }
+        return response.token
+    }
+
+    /// Revokes the bearer token on the server.
+    public func logout() async throws {
+        _ = try await execute(try makeRequest(["auth", "logout"], method: "POST"))
+    }
+
+    /// The server's focused session (`GET /api/v2/gateway/focus`), or nil when none is set.
+    /// Used only as a target to resume; never subscribe without one.
+    public func focusedSessionID() async throws -> String? {
+        let focus: CloudGatewayFocusResponse = try await get(["gateway", "focus"])
+        return focus.sessionId.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The signed-in user with today's and this month's token usage and caps.
+    public func me() async throws -> CloudAuthMe {
+        try await get(["auth", "me"])
+    }
+
+    /// Downloads a Cloud file (such as a transcript image) with the bearer token.
+    /// Refuses any URL outside the configured API origin, so the token never leaves it.
+    public func fetchData(at url: URL) async throws -> Data {
+        guard url.scheme == baseURL.scheme, url.host == baseURL.host, url.port == baseURL.port else {
+            throw CloudAPIError.invalidURL(url.absoluteString)
+        }
+        return try await execute(URLRequest(url: url))
     }
 
     public func fetchUsage(refresh: Bool = false) async throws -> CloudUsageResponse {
@@ -127,7 +179,8 @@ public struct CloudAPIClient: Sendable {
 
     /// Resolves a root-relative transcript image path (`/api/v2/...`) against the Cloud host.
     public func absoluteURL(forPath path: String) -> URL? {
-        guard path.hasPrefix("/") else { return nil }
+        // "//host/..." is scheme-relative and would leave the API origin.
+        guard path.hasPrefix("/"), !path.hasPrefix("//") else { return nil }
         return URL(string: path, relativeTo: baseURL)?.absoluteURL
     }
 
@@ -215,6 +268,16 @@ public struct CloudAPIClient: Sendable {
         body: [String: Any]? = nil,
         staleRevisionOnConflict: Bool = false
     ) async throws -> T {
+        let request = try makeRequest(path, method: method, query: query, body: body)
+        return try await perform(request, staleRevisionOnConflict: staleRevisionOnConflict)
+    }
+
+    private func makeRequest(
+        _ path: [String],
+        method: String,
+        query: [URLQueryItem] = [],
+        body: [String: Any]? = nil
+    ) throws -> URLRequest {
         var request = URLRequest(url: try url(path, query: query))
         request.httpMethod = method
         request.timeoutInterval = 30
@@ -224,15 +287,31 @@ public struct CloudAPIClient: Sendable {
             do { request.httpBody = try JSONSerialization.data(withJSONObject: body) }
             catch { throw CloudAPIError.invalidResponse }
         }
-        return try await perform(request, staleRevisionOnConflict: staleRevisionOnConflict)
+        return request
     }
 
     private func perform<T: Decodable>(
         _ request: URLRequest,
         staleRevisionOnConflict: Bool = false
     ) async throws -> T {
+        let data = try await execute(request, staleRevisionOnConflict: staleRevisionOnConflict)
+        do { return try JSONDecoder().decode(T.self, from: data) }
+        catch { throw CloudAPIError.invalidResponse }
+    }
+
+    /// Single choke point for every Cloud request: attaches the bearer token,
+    /// maps 401 to `.unauthorized`, and returns the body of a 2xx response.
+    private func execute(
+        _ request: URLRequest,
+        staleRevisionOnConflict: Bool = false
+    ) async throws -> Data {
+        var request = request
+        if let bearerToken, !bearerToken.isEmpty {
+            request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        }
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw CloudAPIError.invalidResponse }
+        if response.statusCode == 401 { throw CloudAPIError.unauthorized }
         guard (200..<300).contains(response.statusCode) else {
             let detail = Self.errorDetail(from: data, status: response.statusCode)
             if staleRevisionOnConflict, response.statusCode == 409 {
@@ -240,8 +319,7 @@ public struct CloudAPIClient: Sendable {
             }
             throw CloudAPIError.httpError(status: response.statusCode, detail: detail)
         }
-        do { return try JSONDecoder().decode(T.self, from: data) }
-        catch { throw CloudAPIError.invalidResponse }
+        return data
     }
 
     private func url(_ path: [String], query: [URLQueryItem]) throws -> URL {

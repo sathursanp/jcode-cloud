@@ -17,8 +17,7 @@ public protocol WebSocketTransport: Sendable {
 
 /// URLSession-backed transport used in production.
 ///
-/// Auth is sent in both the upgrade request header and query string for
-/// compatibility with URLSession WebSocket handshake behavior on Apple OSes.
+/// The bearer token travels only in the upgrade request's `Authorization` header.
 ///
 /// Each transport owns a dedicated ephemeral `URLSession`. Its request timeout
 /// acts as an idle timeout for the socket, so it is set long enough that the
@@ -28,6 +27,8 @@ public actor URLSessionWebSocketTransport: WebSocketTransport {
     static let idleTimeout: TimeInterval = 300
     /// Upper bound on the whole socket lifetime (effectively unlimited).
     static let resourceTimeout: TimeInterval = 7 * 24 * 60 * 60
+    /// Close code the API sends when the bearer token is missing or revoked.
+    static let unauthenticatedCloseCode = 4401
     /// Deadline for the handshake ping and any ping that uses `ping()`.
     static let pingDeadline: TimeInterval = 10
     /// URLSession rejects incoming WebSocket messages above 1 MB by default and
@@ -42,7 +43,7 @@ public actor URLSessionWebSocketTransport: WebSocketTransport {
     public init() {}
 
     public func connect(url: URL, authToken: String) async throws {
-        var request = URLRequest(url: Self.authenticatedURL(url: url, authToken: authToken))
+        var request = URLRequest(url: url)
         request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = Self.idleTimeout
 
@@ -91,6 +92,7 @@ public actor URLSessionWebSocketTransport: WebSocketTransport {
                     message = try await task.receive()
                 }
             } catch {
+                if Self.isUnauthenticatedClose(task.closeCode) { throw TransportError.unauthorized }
                 let mapped = Self.mapTransportError(error, response: task.response)
                 if case TransportError.unauthorized = mapped { throw mapped }
                 // Treat close as end-of-stream rather than error when the
@@ -131,15 +133,10 @@ public actor URLSessionWebSocketTransport: WebSocketTransport {
         session = nil
     }
 
-    static func authenticatedURL(url: URL, authToken: String) -> URL {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url
-        }
-        var queryItems = components.queryItems ?? []
-        guard !queryItems.contains(where: { $0.name == "token" }) else { return url }
-        queryItems.append(URLQueryItem(name: "token", value: authToken))
-        components.queryItems = queryItems
-        return components.url ?? url
+    /// Best effort: `URLSessionWebSocketTask.CloseCode` may not represent 4401,
+    /// in which case the close reads as `.invalid` and the upgrade-401 path applies.
+    static func isUnauthenticatedClose(_ code: URLSessionWebSocketTask.CloseCode) -> Bool {
+        code.rawValue == unauthenticatedCloseCode
     }
 
     static func mapTransportError(_ error: Error, response: URLResponse?) -> Error {
@@ -186,9 +183,9 @@ final class OnceContinuation<T>: @unchecked Sendable {
 
 public enum TransportError: Error, Equatable {
     case notConnected
-    /// The server rejected the WebSocket upgrade as unauthorized (401):
-    /// the pairing token is unknown or was revoked. Reconnecting with the
-    /// same token cannot succeed; the device must re-pair.
+    /// The API rejected the WebSocket as unauthorized (HTTP 401 on the upgrade,
+    /// or close code 4401): the bearer token is missing or revoked. Reconnecting
+    /// with the same token cannot succeed; the device must sign in again.
     case unauthorized
     /// A ping did not get a pong within the deadline.
     case pingTimeout

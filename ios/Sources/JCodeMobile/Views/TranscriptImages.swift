@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Transcript images (tool screenshots, sent photos) loaded from the Cloud API; tap opens a zoomable viewer.
 struct TranscriptImages: View {
@@ -27,16 +28,7 @@ struct TranscriptImages: View {
 
     private func tile(_ url: URL) -> some View {
         Button { viewing = ViewedImage(url: url) } label: {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case let .success(image):
-                    image.resizable().aspectRatio(contentMode: style == .grid ? .fit : .fill)
-                case .failure:
-                    Image(systemName: "photo").foregroundStyle(Theme.textTertiary)
-                default:
-                    ProgressView().tint(Theme.textTertiary)
-                }
-            }
+            CloudImage(url: url, contentMode: style == .grid ? .fit : .fill)
             .frame(maxWidth: style == .grid ? .infinity : 96, minHeight: 72, maxHeight: style == .grid ? 140 : 72)
             .frame(width: style == .thumbnail ? 96 : nil)
             .background(Theme.surface)
@@ -46,6 +38,48 @@ struct TranscriptImages: View {
         .buttonStyle(.plain)
         .accessibilityLabel(style == .grid ? "Tool image" : "Sent image")
         .accessibilityHint("Opens full size")
+    }
+}
+
+/// Loads a Cloud image with this device's bearer token. `AsyncImage` cannot send
+/// headers, and the API requires one for every `/api/v2` path.
+private struct CloudImage: View {
+    @Environment(AppModel.self) private var model
+    let url: URL
+    var contentMode: ContentMode = .fit
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
+            } else if failed {
+                Image(systemName: "photo").foregroundStyle(Theme.textTertiary)
+            } else {
+                ProgressView().tint(Theme.textTertiary)
+            }
+        }
+        .task(id: url) { await load() }
+    }
+
+    @MainActor
+    private func load() async {
+        guard let client = model.cloudClient else {
+            failed = true
+            return
+        }
+        do {
+            let data = try await client.fetchData(at: url)
+            if let decoded = UIImage(data: data) {
+                image = decoded
+            } else {
+                failed = true
+            }
+        } catch {
+            failed = true
+            model.signOutIfUnauthorized(error)
+        }
     }
 }
 
@@ -66,15 +100,7 @@ private struct ZoomableImageViewer: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             Theme.background.ignoresSafeArea()
-            AsyncImage(url: url) { phase in
-                if case let .success(image) = phase {
-                    image.resizable().aspectRatio(contentMode: .fit)
-                } else if case .failure = phase {
-                    Label("Couldn't load image", systemImage: "photo").foregroundStyle(Theme.textSecondary)
-                } else {
-                    ProgressView().tint(Theme.textSecondary)
-                }
-            }
+            CloudImage(url: url, contentMode: .fit)
             .scaleEffect(scale)
             .offset(offset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

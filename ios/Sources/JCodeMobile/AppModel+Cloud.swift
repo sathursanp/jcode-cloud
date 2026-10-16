@@ -1,9 +1,11 @@
 import Foundation
 import JCodeKit
+import UIKit
 
 @MainActor
 extension AppModel {
     var usage: CloudUsageResponse? { cloudState.usage }
+    var account: CloudAuthMe? { cloudState.account }
     var tokens: CloudTokensResponse? { cloudState.tokens }
     var cloudSessions: [CloudSessionSummary] { cloudState.cloudSessions }
     var sessionTodos: [CloudTodoItem] { cloudState.sessionTodos }
@@ -20,36 +22,82 @@ extension AppModel {
     }
     var cloudError: String? { cloudState.errorMessage }
 
+    /// Every Cloud request, and the gateway socket, carry this device's bearer token.
     var cloudClient: CloudAPIClient? {
         guard let activeServer else { return nil }
-        return CloudAPIClient(gateway: activeServer.gateway)
+        return CloudAPIClient(gateway: activeServer.gateway, bearerToken: activeServer.token)
     }
 
-    func connectTailscaleAuto(
-        host: String,
-        cloudPort: UInt16 = Gateway.defaultCloudPort,
-        gatewayPort: UInt16 = Gateway.defaultPort
-    ) async throws {
-        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        try validateGatewayHost(cleanHost)
-        guard gatewayPort > 0, cloudPort > 0 else { throw AppModelError.invalidPort }
-        let gateway = Gateway(host: cleanHost, port: gatewayPort, cloudPort: cloudPort)
-        let token = try await CloudAPIClient(gateway: gateway).fetchGatewayToken()
-        guard !token.token.isEmpty else { throw AppModelError.invalidGatewayToken }
+    /// Logs in with a username and password. The token the API issues to this device
+    /// is the only credential kept, in the Keychain-backed store.
+    func signIn(serverURL: String, username: String, password: String) async throws {
+        guard let gateway = Gateway.parseServerURL(serverURL) else { throw AppModelError.invalidServerURL }
+        try validateGatewayHost(gateway.host)
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !user.isEmpty, !password.isEmpty else { throw AppModelError.missingCredentials }
+        let token = try await CloudAPIClient(gateway: gateway).login(
+            username: user,
+            password: password,
+            deviceName: UIDevice.current.name
+        )
         let credential = ServerCredential(
-            host: cleanHost,
-            port: gatewayPort,
-            cloudPort: cloudPort,
-            token: token.token,
+            host: gateway.host,
+            cloudPort: gateway.cloudPort,
+            usesTLS: gateway.usesTLS,
+            token: token,
             serverName: "jcode-cloud",
             serverVersion: "Cloud"
         )
+        // One sign-in per device: a new sign-in replaces any saved credential.
+        for stored in servers { store.remove(id: stored.id) }
         store.save(credential)
         servers = store.loadAll()
+        signInNotice = nil
         activeServer = credential
-        parentSessionID = token.sessionId
-        connect(to: credential, sessionID: token.sessionId)
+        // No socket here: bootstrap opens one only for a real target session.
         await bootstrapFromBackend()
+    }
+
+    /// Revokes this device's token on the server, then forgets it locally.
+    func signOut() async {
+        if let client = cloudClient { try? await client.logout() }
+        signOutLocally()
+    }
+
+    /// Forgets the saved credential and returns to the sign-in screen.
+    func signOutLocally(notice: String? = nil) {
+        for stored in servers { store.remove(id: stored.id) }
+        servers = store.loadAll()
+        disconnect()
+        activeServer = nil
+        cloudState.account = nil
+        cloudState.errorMessage = nil
+        rememberSession(nil)
+        signInNotice = notice
+    }
+
+    /// Shows a Cloud error, or signs the device out when the API rejected its token.
+    func reportCloudError(_ error: Error) {
+        if signOutIfUnauthorized(error) { return }
+        reportCloudError(error)
+    }
+
+    /// Signs the device out when the API rejected its bearer token. Returns true when it did.
+    @discardableResult
+    func signOutIfUnauthorized(_ error: Error) -> Bool {
+        guard (error as? CloudAPIError) == .unauthorized, activeServer != nil else { return false }
+        signOutLocally(notice: CloudAPIError.unauthorized.localizedDescription)
+        return true
+    }
+
+    /// Loads the signed-in user's usage against caps for Settings.
+    func refreshAccount() async {
+        guard let client = cloudClient else { return }
+        do {
+            cloudState.account = try await client.me()
+        } catch {
+            reportCloudError(error)
+        }
     }
 
     func refreshDashboard(query: String? = nil) async {
@@ -63,7 +111,7 @@ extension AppModel {
             cloudState.cloudSessions = try await sessions.sessions
             cloudState.errorMessage = nil
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
     }
 
@@ -81,7 +129,7 @@ extension AppModel {
             }
             cloudState.errorMessage = nil
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
     }
 
@@ -91,7 +139,7 @@ extension AppModel {
             cloudState.modelCatalog = try await client.fetchModels()
             cloudState.errorMessage = nil
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
     }
 
@@ -103,7 +151,7 @@ extension AppModel {
                 query: query.isEmpty ? nil : query
             ).sessions
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
     }
 
@@ -119,14 +167,14 @@ extension AppModel {
 
 enum AppModelError: LocalizedError {
     case invalidHost
-    case invalidPort
-    case invalidGatewayToken
+    case invalidServerURL
+    case missingCredentials
 
     var errorDescription: String? {
         switch self {
-        case .invalidHost: "Enter a valid Tailscale host name or IP address."
-        case .invalidPort: "Ports must be between 1 and 65535."
-        case .invalidGatewayToken: "The cloud server did not return a gateway token."
+        case .invalidHost: "Enter a valid host name or IP address."
+        case .invalidServerURL: "Enter a server such as jcode-cloud:8080 or https://jcode.example.com."
+        case .missingCredentials: "Enter your username and password."
         }
     }
 }

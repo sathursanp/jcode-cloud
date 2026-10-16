@@ -10,7 +10,10 @@ final class AppModel {
     var selectedTab: AppTab = .dashboard
     var session = SessionState()
     var servers: [ServerCredential]
+    /// The signed-in server, or nil when the device must sign in.
     var activeServer: ServerCredential?
+    /// Why the sign-in screen is showing, when the app signed the device out itself.
+    var signInNotice: String?
     var draft = ""
     var inspectingWorker: CloudSwarmWorker?
     var parentSessionID: String?
@@ -82,6 +85,8 @@ final class CloudState {
     var brainSearchResults: [CloudBrainSearchResult] = []
     var currentGraph: CloudGraphResponse?
     var selectedGraphName = "jcode-cloud"
+    /// The signed-in user's usage against caps, from `GET /api/v2/auth/me`.
+    var account: CloudAuthMe?
     var errorMessage: String?
     var workerEntryIDs: [String: UUID] = [:]
 }

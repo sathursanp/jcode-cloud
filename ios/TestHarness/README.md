@@ -13,6 +13,10 @@ built against on this machine, without a device, network, or provider cost.
   - `GET /health` -> status/version
   - `POST /pair` -> token exchange (code `123456` by default)
   - `GET /ws` -> WebSocket upgrade carrying the newline-delimited JSON protocol
+  - the Cloud API slice the iOS app uses: `POST /api/v2/auth/login`
+    (`admin` / `mockpassword` by default), `GET /api/v2/auth/me`,
+    `POST /api/v2/auth/logout`, `GET /api/v2/gateway/focus`, and
+    `GET /api/v2/gateway/ws` (bearer required, 401 otherwise)
   A `message` request triggers a scripted assistant turn (reasoning, text
   deltas, a `bash` tool-call lifecycle, tokens, done). `--push-demo` also pushes
   an out-of-band notification + compaction notice after connect.
@@ -113,10 +117,13 @@ aggregator discovers it automatically.
 
 Run `python3 TestHarness/cloud_contract_smoke_test.py` from `ios/` while the
 Jcode Cloud API and gateway are running. It tries `127.0.0.1:8080`, then
-`127.0.0.1:8081`, and verifies the health, gateway-token, usage, tokens,
-sessions, models, Brain, and `jcode-cloud` graph endpoints. It also authenticates
-to `127.0.0.1:7643/ws` with the returned gateway token, subscribes, and
-gracefully disconnects. The same command checks balanced Swift delimiters,
+`127.0.0.1:8081`, and verifies the health endpoint. It then signs in with
+`--username`/`--password` (or `JCODE_API_USERNAME`/`JCODE_API_PASSWORD`), checks
+that a wrong password gets 401, and uses the device bearer token for `auth/me`,
+usage, tokens, sessions, models, Brain, `jcode-cloud` graph, and
+`gateway/focus`. It asserts `/api/v2/gateway-token` is gone (404), that every
+route refuses requests without a bearer, that the API gateway WebSocket accepts
+the bearer and refuses an anonymous upgrade, and that logout revokes the token. The same command checks balanced Swift delimiters,
 required Cloud tab/client types, and `ui_lint.py --min 95`.
 
 Run the cross-platform production gate with `./TestHarness/check_production.sh`.

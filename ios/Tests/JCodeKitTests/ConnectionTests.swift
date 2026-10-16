@@ -264,7 +264,7 @@ private func makeConnection(transport: FakeTransport) -> Connection {
     await connection.stop()
 }
 
-@Test func unauthorizedStopsReconnectingAndAsksForRePair() async throws {
+@Test func unauthorizedStopsReconnectingAndRequiresSignIn() async throws {
     let transport = FakeTransport(behavior: .unauthorized)
     let connection = Connection(
         configuration: .init(
@@ -279,12 +279,7 @@ private func makeConnection(transport: FakeTransport) -> Connection {
 
     var iterator = stream.makeAsyncIterator()
     #expect(await iterator.next() == .phase(.connecting))
-    let final = await iterator.next()
-    guard case .phase(.failed(let reason))? = final else {
-        Issue.record("expected .failed phase, got \(String(describing: final))")
-        return
-    }
-    #expect(reason.contains("Re-pair"))
+    #expect(await iterator.next() == .phase(.unauthorized))
 
     await connection.stop()
 }

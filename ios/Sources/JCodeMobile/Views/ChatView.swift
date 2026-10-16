@@ -155,7 +155,7 @@ struct ChatView: View {
 
     private var showConnectionBanner: Bool {
         switch model.session.phase {
-        case .reconnecting, .disconnected, .failed: true
+        case .reconnecting, .disconnected, .failed, .unauthorized: true
         case .connected, .connecting, .elsewhere: false
         }
     }
