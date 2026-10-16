@@ -2,7 +2,7 @@
 
 A handoff moves a session into a Discord thread. You can keep talking to the session from the thread, and the bot posts each reply there. How it works end to end: [flows](../architecture/flows.md#discord-handoff).
 
-Replies need the  hook. Set it up first: [hooks](hooks.md).
+Replies need the `turn_end` hook. Set it up first: [hooks](hooks.md).
 
 The Discord handoff runs inside `jcode-api-beta`. Each handoff creates one thread in the configured channel, named after the label. Messages typed in that thread go to the session through the same path as the web UI. Messages starting with `!` and empty messages are not delivered.
 
