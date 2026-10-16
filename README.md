@@ -17,9 +17,11 @@ browser / iOS app ────────────────────�
 
 - **Next.js** serves the UI and rewrites `/api/v2/*` to FastAPI. The destination is `API_ORIGIN`, and it is fixed **at build time**.
 - **FastAPI** listens on loopback only. It reads jcode's files (sessions, usage, runtime) and the Brain and graph directories, and it never stores provider credentials.
-- **The jcode gateway** is reached directly by clients for live streaming. `POST /api/v2/gateway-token` hands clients the gateway token and target session.
+- **The jcode gateway** is reached for live streaming through the API's `/api/v2/gateway/ws` proxy. Clients sign in with `POST /api/v2/auth/login` and never receive the gateway token; `GET /api/v2/gateway/focus` names the session to attach to.
 
-Run it on a private network such as a tailnet, or behind your own auth. Nothing here adds a login of its own.
+Run it on a private network such as a tailnet. Each browser and phone signs in with a username and password and gets its own device credential, which can be revoked on its own.
+
+The full picture, with every component, route and flow, is in [docs/architecture](docs/architecture/overview.md), along with an [interactive map](docs/architecture/map.html) you can open from a clone.
 
 ## Repository layout
 
@@ -28,7 +30,8 @@ Run it on a private network such as a tailnet, or behind your own auth. Nothing 
 | `api/` | FastAPI service: sessions, usage, tokens, Brain, graphs, goals, attachments. Tests are in `api/tests/`. |
 | `web/` | Next.js app (`src/app`: dashboard, `chat`, `brain`, `graphs`). Tests are in `web/tests/`. |
 | `ios/` | SwiftUI app (`JCodeMobile`) and the `JCodeKit` package. See [`ios/README.md`](ios/README.md). |
-| `scripts/` | Deploy, screenshot, graph refresh and goal hook scripts, plus the systemd timer units. |
+| `scripts/` | Deploy, screenshot and graph refresh scripts, the jcode `turn_end` hook scripts, and the systemd timer units. |
+| `docs/` | Architecture, setup, API reference, runbook and security. Start at [`docs/README.md`](docs/README.md). |
 | `graphify-out/` | Generated Graphify output for this repo. |
 
 ## Features
@@ -41,7 +44,7 @@ Run it on a private network such as a tailnet, or behind your own auth. Nothing 
 ### Chat
 - Live sessions over the gateway: streaming text, tool calls, interrupts, and model and effort selection.
 - Transcript images (tool screenshots, sent photos) are served by the API. File attachments can be uploaded and downloaded per session.
-- **Goals:** set a goal on a session, then pause, resume or clear it. After each turn a judge model decides whether the goal is met. This needs the `turn_end` hook (`scripts/goal-turn-end.sh`).
+- **Goals:** set a goal on a session, then pause, resume or clear it. After each turn a judge model decides whether the goal is met. This needs the `turn_end` hook (`scripts/jcode-turn-end-all.sh`).
 
 ### Brain
 - Markdown pages under `JCODE_BRAIN_DIR`, organised in a folder tree. You can create, edit, move pages to trash and restore them.
@@ -52,172 +55,37 @@ Run it on a private network such as a tailnet, or behind your own auth. Nothing 
 - Serves Graphify JSON from `JCODE_GRAPHS_DIR`. Rebuilds run as background jobs whose status you can poll.
 - A nightly AST-only refresh (no AI) is available as a systemd timer.
 
-## API reference
+### Across the app
+- **Tab titles and icon:** every web page is titled `<Page> - jcode Cloud`, with the jcode Cloud mark as the favicon. The mark also heads the web icon bar (it links to the dashboard), sits before "JCODE / OPERATIONS" on the iOS dashboard, and is the iOS app icon in Light, Dark and Tinted versions. The favicon switches to a light version when the computer or browser is in light mode (Chrome, Edge and Firefox; Safari keeps the dark one).
+- **Loading screen:** while the API is starting, the web UI and the iOS app show the mark on a plain background until `GET /api/v2/health` answers. After 8 s it adds "Waiting for the jcode API…".
+- **Light mode:** web and iOS follow the system's light or dark setting by default. On the web, the button at the bottom of the left icon bar cycles System, Light and Dark, and the browser remembers it. On iOS it is Settings › Appearance.
+- **Push notifications (iOS):** the API can send pushes when a turn finishes or fails, a goal is met, fails or stops, or a session stops or crashes. Each iPhone picks its events in Settings › Notifications. See [push notifications](docs/setup/push.md).
 
-All routes are under `/api/v2`.
+## Quick start
 
-| Area | Routes |
+You need Node.js 22, Python 3.12 and a running jcode server and gateway under the same user.
+
+```bash
+python3.12 -m venv api/.venv && api/.venv/bin/pip install -r api/requirements.txt
+cd web && npm ci && cd ..
+
+# development
+(cd api && .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8081 --reload) &
+(cd web && npm run dev -- -p 8080)
+```
+
+Open `http://localhost:8080`. For UI-only work without jcode, run the web app with `MOCKS=1`.
+
+A real install also needs a gateway token for the API, the `turn_end` hook and two systemd services. Follow [docs/setup/install.md](docs/setup/install.md).
+
+## Documentation
+
+| Topic | Page |
 |---|---|
-| Health and models | `GET /health`, `GET /models` |
-| Usage | `GET /usage`, `GET /tokens` (add `?refresh=1` to recompute) |
-| Gateway | `POST /gateway-token` |
-| Sessions | `GET /sessions`, `POST /sessions`, `GET /sessions/{id}`, `GET /sessions/{id}/meta`, `GET /sessions/{id}/messages` (`limit`, `before`, `after`), `POST /sessions/{id}/messages`, `GET /sessions/{id}/images/{message}/{block}` |
-| Attachments | `POST /sessions/{id}/attachments`, `GET /sessions/{id}/attachments`, `GET …/attachments/{aid}/download`, `GET …/attachments/{aid}/inline` |
-| Goals | `GET/PUT/DELETE /sessions/{id}/goal`, `POST /sessions/{id}/goal/pause`, `POST /sessions/{id}/goal/resume`, `POST /internal/turn-end` |
-| Brain | `GET /brain/tree`, `GET /brain/pages`, `GET/PUT/POST/DELETE /brain/pages/{path}`, `POST/DELETE /brain/folders/{path}`, `GET /brain/trash`, `POST /brain/trash/{id}/restore`, `DELETE /brain/trash/{id}`, `GET /brain/search`, `GET /brain/backlinks/{path}`, `GET /brain/graph` |
-| Graphs | `GET /graphs`, `GET /graphs/{name}`, `POST /graphs/{name}/rebuild`, `GET /graphs/{name}/job` |
-
-## Requirements
-
-- Node.js 22 and npm
-- Python 3.12 with `venv`
-- jcode installed, with its server and gateway running as the **same user** as the API
-- Optional: Graphify (graphs), a Mac with Xcode (iOS app)
-
-## Install
-
-```bash
-git clone <your-fork-url> jcode-cloud
-cd jcode-cloud
-
-python3.12 -m venv api/.venv
-api/.venv/bin/pip install -r api/requirements.txt
-
-cd web && npm ci
-```
-
-Use the venv only; don't install the Python dependencies with system `pip`.
-
-## Configuration
-
-The API reads its settings from environment variables (`api/config.py`). The defaults assume the user `ubuntu` with jcode in `~/.jcode`. On any other host, set the paths for your user.
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `JCODE_BIN` | `/home/ubuntu/.local/bin/jcode` | jcode executable, used for usage data |
-| `JCODE_USER_HOME` | empty | Optional home override for jcode |
-| `JCODE_RUNTIME_DIR` | `~/.jcode/run` | Runtime/socket directory shared with jcode |
-| `JCODE_CONFIG_PATH` | `~/.jcode/config.toml` | jcode config (models list) |
-| `JCODE_UI_TOKEN_FILE` | `~/.jcode/ui-token` | Gateway token file |
-| `JCODE_GATEWAY_WS` | empty | Gateway URL; when empty, it is derived as port `7643` on the request host |
-| `JCODE_SESSIONS_DIR` | `~/.jcode/sessions` | Session JSON files |
-| `JCODE_SESSIONS_DB` | `~/.jcode/session-metadata-v1.sqlite3` | Session metadata fallback |
-| `JCODE_ACTIVE_PIDS` / `JCODE_INTERNAL_PIDS` | `~/.jcode/active_pids`, `~/.jcode/internal_pids` | Session PID markers |
-| `JCODE_FOCUSED_SESSION` | `~/.jcode/last_focused_client_session` | Last focused session |
-| `JCODE_TODOS_DIR` | `~/.jcode/todos` | Session todo lists |
-| `JCODE_ATTACHMENTS_DIR` | `~/.jcode/attachments` | Uploaded attachments |
-| `JCODE_ROLLUP_PATH` | `~/.jcode/usage-rollup.json` | Token usage rollup |
-| `JCODE_MAC_USAGE_PATH` | `~/.jcode/usage-mac.json` | Optional usage snapshot from another machine |
-| `JCODE_PROVIDER_ACTIVITY_PATH` | `~/.jcode/provider_activity.json` | Provider last-used data |
-| `JCODE_ANTIGRAVITY_AUTH_DIR` | `~/.local/share/cliproxyapi-antigravity/auth` | Antigravity quota credentials |
-| `JCODE_ZAI_ENV` | `~/.config/jcode/zai.env` | File containing `ZHIPU_API_KEY` (or set `ZHIPU_API_KEY` directly) |
-| `JCODE_GRAPHS_DIR` | `~/.jcode/graphs` | Graphify JSON |
-| `JCODE_GRAPH_NODES` | `1200` | Node limit when serving a graph |
-| `JCODE_BRAIN_DIR` | `/home/ubuntu/brain` | Brain Markdown workspace |
-| `JCODE_GOALS_DIR` | `~/.jcode/goals` | Goal state |
-| `JCODE_GOAL_JUDGE_MODEL` / `JCODE_GOAL_JUDGE_EFFORT` | `claude:claude-opus-5-5`, `high` | Model that judges goals |
-| `JCODE_HANDOFF_ENABLED` | `1` | Set to `0` to skip the Discord handoff gateway and listener |
-| `JCODE_HANDOFF_PORT` | `8090` | Loopback port of the turn-end compatibility listener |
-| `JCODE_HANDOFF_DISCORD_TOKEN` / `JCODE_HANDOFF_CHANNEL_ID` | unset | Discord bot token and handoff channel. Falls back to `DISCORD_BOT_TOKEN` / `DISCORD_CHANNEL_ID`, then `[safety]` `discord_bot_token` / `discord_channel_id` in `~/.jcode/config.toml` |
-| `JCODE_HANDOFF_STATE` | `~/.jcode/handoff.json` | Handoff thread records |
-| `JCODE_HANDOFF_STREAM_URL` / `JCODE_HANDOFF_STREAM_NAME` | `https://www.twitch.tv/5txtic`, `working` | Bot presence; set the URL to empty to disable |
-| `USAGE_TTL_SECS` | `20` | Usage cache lifetime |
-| `JCODE_USAGE_TZ` | `America/Toronto` | Timezone that defines a usage "day" |
-| `JCODE_API_VERSION` | `2.0` | Version reported by `/health` |
-
-In this table `~` stands for `/home/ubuntu`, which is what the code defaults to; it doesn't expand to the current user.
-
-### Discord handoff
-
-The Discord handoff runs inside `jcode-api-beta`. Each handoff creates one thread in the configured channel, named after the label. Messages typed in that thread go to the session through the same path as the web UI. Messages starting with `!` and empty messages are not delivered.
-
-- The Discord gateway runs on one daemon thread. Discord's resume URL is stored with `?v=10&encoding=json`.
-- The turn-end hook posts replies to `127.0.0.1:${JCODE_HANDOFF_PORT}` (`/handoff/post`, `/handoff/start`, `/handoff/stop`, `/health`). This listener is loopback-only. If the port is taken, the API logs an error and starts without it.
-- `GET /api/v2/handoff/status` is loopback-only. It returns `gateway_connected` and the active records.
-- Missing config returns 503 and names the setting. Discord 401/403/404 return 502, and timeouts return 504.
-
-Web:
-
-- `API_ORIGIN`: where Next.js proxies `/api/v2`. Default `http://127.0.0.1:8081`. Set it **before** `npm run build`.
-- `MOCKS=1`: use mock data for UI-only work.
-
-Keep keys and token files out of the repo, logs and commits.
-
-## Development
-
-```bash
-# API
-cd api && .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8081 --reload
-
-# Web (second shell)
-cd web && npm run dev -- -p 8080
-```
-
-Open `http://localhost:8080`. For UI-only work without jcode, run `MOCKS=1 npm run dev -- -p 8080`.
-
-## Deploy
-
-Run the API and web as two systemd services. Example units:
-
-```ini
-# api service
-WorkingDirectory=<repo>/api
-Environment=JCODE_RUNTIME_DIR=<home>/.jcode/run
-ExecStart=<repo>/api/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8081
-
-# web service
-WorkingDirectory=<repo>/web
-Environment=PORT=8080
-Environment=NODE_OPTIONS=--max-old-space-size=1024
-ExecStart=/usr/bin/env npx next start -p 8080
-```
-
-`scripts/deploy-ui.sh` builds on the host and restarts both services. It:
-
-1. takes an exclusive build lock;
-2. refuses to run with uncommitted changes in `api/` or `web/`;
-3. runs the API tests and web lint;
-4. checks for at least 1.5 GB of free memory, then runs `npm run build` (memory-capped when a systemd user scope is available);
-5. restarts both units and polls `/api/v2/health` on each.
-
-Flags: `--check-only` runs only the tests and lint, `--no-restart` builds without restarting, and `--allow-dirty` skips the clean-tree check. The script's `ROOT` path and unit names are hardcoded at the top and in the restart line, so edit them for your host.
-
-Health checks:
-
-```bash
-curl -fsS http://127.0.0.1:8081/api/v2/health   # API
-curl -fsS http://127.0.0.1:8080/api/v2/health   # through the Next.js proxy
-```
-
-### Optional pieces
-- **Nightly graph refresh:** copy `scripts/systemd/jcode-graph-refresh.{service,timer}` to `/etc/systemd/system/`, adjust the paths, then run `systemctl enable --now jcode-graph-refresh.timer`. It runs daily at 03:00 Toronto time.
-- **Goals:** register `scripts/goal-turn-end.sh` as a jcode `turn_end` hook. It posts to `/api/v2/internal/turn-end` and is ignored for sessions without a goal.
-
-## iOS app
-
-`ios/` has the SwiftUI app and the `JCodeKit` package (gateway protocol, transcript reducer, usage models). On a Mac with Xcode:
-
-```bash
-./scripts/install-ios-mac.sh              # install on a connected iPhone
-./scripts/install-ios-mac.sh --simulator  # build and launch on the booted simulator
-```
-
-To connect, either pair with `jcode pair` (code or QR) or open `jcode-cloud://connect?host=<your-host>`. See [`ios/README.md`](ios/README.md) for signing, tests and the production checklist.
-
-## Testing
-
-```bash
-cd api && .venv/bin/python -m pytest -q        # API
-cd web && npm run lint && node --test tests/*.test.mjs  # web
-cd ios && swift test                           # JCodeKit (macOS)
-```
-
-For UI screenshots, `node scripts/shot.mjs <url> <out.png> [--wait …] [--click …]` runs headless Chromium in a throwaway context.
-
-## Troubleshooting
-
-- **Build killed or out of memory:** `next build` needs about 1.5 GB. Free some memory or add swap. `deploy-ui.sh` checks this before it builds.
-- **The UI calls the wrong API:** `API_ORIGIN` is baked in at build time, so rebuild after you change it.
-- **Chat won't connect:** check that the gateway is running on `:7643`, that `JCODE_UI_TOKEN_FILE` exists, and that the API runs as the same user as jcode.
-- **Usage or tokens look stale:** call `/api/v2/usage?refresh=1` or `/api/v2/tokens?refresh=1`. Token totals come from the rollup file, so back it up before you experiment.
-- **409 when saving in Brain:** the page changed since you opened it. Reload it and reapply your edit.
+| How it fits together | [Architecture overview](docs/architecture/overview.md), [flows](docs/architecture/flows.md), [interactive map](docs/architecture/map.html), [decisions](docs/architecture/decisions/README.md) |
+| Install and configure | [Install](docs/setup/install.md), [configuration](docs/setup/configuration.md), [turn_end hook](docs/setup/hooks.md), [Discord handoff](docs/setup/discord.md), [push](docs/setup/push.md) |
+| Ship and run | [Deploy](docs/setup/deploy.md), [runbook](docs/operations/runbook.md) |
+| API | [Reference](docs/api/reference.md) (generated), [openapi.json](docs/api/openapi.json) |
+| Security | [Trust model and open findings](docs/security.md) |
+| Contributing | [Development, tests and keeping docs current](docs/development.md) |
+| iOS | [`ios/README.md`](ios/README.md) |

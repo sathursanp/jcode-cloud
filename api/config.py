@@ -37,8 +37,6 @@ class Settings:
     handoff_state: str = "/home/ubuntu/.jcode/handoff.json"
     handoff_discord_api: str = "https://discord.com/api/v10"
     handoff_gateway_url: str = "wss://gateway.discord.gg/?v=10&encoding=json"
-    handoff_stream_url: str = "https://www.twitch.tv/5txtic"
-    handoff_stream_name: str = "working"
     handoff_start_timeout: float = 7.0
     handoff_network_timeout: float = 20.0
     handoff_no_gateway: bool = False
@@ -48,6 +46,7 @@ class Settings:
     auth_db: str = "/home/ubuntu/.jcode/cloud-auth.sqlite3"
     allowed_hosts: tuple[str, ...] = ()
     public_origins: tuple[str, ...] = ()
+    push_devices: str = "/home/ubuntu/.jcode/push-devices.json"
 
 
 def _int_env(name: str, default: int) -> int:
@@ -107,8 +106,6 @@ def load_settings() -> Settings:
         ),
         handoff_discord_api=os.environ.get("JCODE_HANDOFF_DISCORD_API", Settings.handoff_discord_api),
         handoff_gateway_url=os.environ.get("JCODE_HANDOFF_GATEWAY_URL", Settings.handoff_gateway_url),
-        handoff_stream_url=os.environ.get("JCODE_HANDOFF_STREAM_URL", Settings.handoff_stream_url),
-        handoff_stream_name=os.environ.get("JCODE_HANDOFF_STREAM_NAME", Settings.handoff_stream_name),
         handoff_start_timeout=_float_env("JCODE_HANDOFF_START_TIMEOUT", Settings.handoff_start_timeout),
         handoff_network_timeout=_float_env(
             "JCODE_HANDOFF_NETWORK_TIMEOUT", Settings.handoff_network_timeout
@@ -121,6 +118,7 @@ def load_settings() -> Settings:
         auth_db=os.path.expanduser(os.environ.get("JCODE_AUTH_DB", Settings.auth_db)),
         allowed_hosts=_list_env("JCODE_ALLOWED_HOSTS"),
         public_origins=_list_env("JCODE_PUBLIC_ORIGINS"),
+        push_devices=os.environ.get("JCODE_PUSH_DEVICES_PATH", Settings.push_devices),
     )
 
 

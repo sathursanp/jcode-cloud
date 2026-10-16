@@ -88,6 +88,14 @@ extension AppModel {
         else { send { .clear(id: $0) } }
     }
 
+    /// Commands suggested while the first word of the draft is typed, e.g. "/" or "/pl".
+    var slashSuggestions: [ComposerCommand] {
+        guard draft.hasPrefix("/"), !draft.contains(where: \.isWhitespace) else { return [] }
+        return ComposerCommand.all.filter { $0.name.hasPrefix(draft) }
+    }
+
+    var slashSuggestionsVisible: Bool { !slashSuggestions.isEmpty }
+
     func executeSlashCommand(_ input: String) async {
         let parts = input.split(maxSplits: 1, whereSeparator: \.isWhitespace).map(String.init)
         let command = parts.first ?? input
@@ -99,8 +107,10 @@ extension AppModel {
         case "/clear": clearConversation()
         case "/new": await createNewSession(title: argument.isEmpty ? nil : argument)
         case "/rename": renameSession(argument)
-        case "/model": if !argument.isEmpty { setModel(argument) }
-        case "/effort": if !argument.isEmpty { setReasoningEffort(argument) }
+        case "/model":
+            if argument.isEmpty { showModelPicker = true } else { setModel(argument) }
+        case "/effort":
+            if argument.isEmpty { showModelPicker = true } else { setReasoningEffort(argument) }
         case "/goal": await runGoalCommand(argument)
         case "/handoff": await handOffSession(label: argument, announce: true)
         default: sendMessage(input)

@@ -4,6 +4,7 @@ import SwiftUI
 struct BrainDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
     let path: String
     @State private var isEditing = false
     @State private var draft = ""
@@ -62,7 +63,7 @@ struct BrainDetailView: View {
             .background(Theme.background)
             .toolbar(.hidden, for: .navigationBar)
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(appearance.colorScheme)
         .task { await model.openBrainPage(path: path) }
     }
 

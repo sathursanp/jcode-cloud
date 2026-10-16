@@ -21,6 +21,7 @@ try:
         goals,
         graphs,
         handoff,
+        push,
         sessions,
         tokens,
         usage,
@@ -56,6 +57,7 @@ except ImportError:  # pragma: no cover - supports `cd api` local imports
     import goals
     import graphs
     import handoff
+    import push
     import sessions
     import tokens
     import usage
@@ -110,9 +112,12 @@ def _live_commit() -> str | None:
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     handoff.start_services()
+    if os.environ.get("JCODE_PUSH_WATCHER", "1") != "0":
+        push.start_watcher()
     try:
         yield
     finally:
+        push.stop_watcher()
         handoff.stop_services()
 
 
@@ -372,6 +377,7 @@ def create_app() -> FastAPI:
     router.include_router(graphs.router)
     router.include_router(goals.router)
     router.include_router(gateway_proxy.router)
+    router.include_router(push.router)
 
     app.include_router(router)
     return app

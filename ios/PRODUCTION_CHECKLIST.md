@@ -2,7 +2,7 @@
 
 ## App and architecture
 
-- [ ] XcodeGen creates the `JCodeMobile` project and scheme for iOS 17 or newer.
+- [ ] XcodeGen creates the `JCodeMobile` project and scheme for iOS 18 or newer.
 - [ ] The app remains a pure SwiftUI client with four primary tabs: Chat,
   Dashboard, Brain, and Graphs.
 - [ ] Shared protocol and connection behavior comes from the local `JCodeKit`

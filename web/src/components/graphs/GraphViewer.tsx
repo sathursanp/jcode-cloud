@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import { useMemo, useState, type CSSProperties } from "react";
 import { useIsClient } from "@/lib/use-is-client";
+import { useResolvedTheme } from "@/lib/use-resolved-theme";
 import { Panel } from "@/components/shell/Panel";
 import { SkeletonLine } from "@/components/shell/SkeletonLine";
 import { mocksEnabled, nodeCommunity, type GraphLink, type GraphName, type GraphResponse } from "@/lib/api";
@@ -129,16 +130,17 @@ export function GraphViewer() {
   const [query, setQuery] = useState("");
   const [communityFilter, setCommunityFilter] = useState<CommunityFilter>(TOP_COMMUNITIES);
   const isClient = useIsClient();
-  // Theme tokens are read once on the client, after hydration (no DOM access during SSR).
+  const theme = useResolvedTheme();
+  // Theme tokens are read on the client after hydration (no DOM access during SSR), and again when the theme changes.
   const colors = useMemo<GraphColors>(() => {
-    if (!isClient) return { communities: [], quiet: "", link: "" };
+    if (!isClient || !theme) return { communities: [], quiet: "", link: "" };
     const style = getComputedStyle(document.documentElement);
     return {
       communities: COMMUNITY_TOKENS.map((token) => style.getPropertyValue(token).trim()),
       quiet: style.getPropertyValue("--hairline").trim(),
       link: style.getPropertyValue("--ink-faint").trim(),
     };
-  }, [isClient]);
+  }, [isClient, theme]);
   const { data, error, isLoading, reload } = useGraphData(name);
 
   const normalizedData = useMemo(() => data ? normalizeGraph(data) : null, [data]);

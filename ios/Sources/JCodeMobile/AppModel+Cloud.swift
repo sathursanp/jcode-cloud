@@ -60,6 +60,8 @@ extension AppModel {
 
     /// Revokes this device's token on the server, then forgets it locally.
     func signOut() async {
+        // Remove the APNs registration while the token still works; the server checks it.
+        if let server = activeServer { await unregisterPush(from: server) }
         if let client = cloudClient { try? await client.logout() }
         signOutLocally()
     }
@@ -79,7 +81,7 @@ extension AppModel {
     /// Shows a Cloud error, or signs the device out when the API rejected its token.
     func reportCloudError(_ error: Error) {
         if signOutIfUnauthorized(error) { return }
-        reportCloudError(error)
+        cloudState.errorMessage = error.localizedDescription
     }
 
     /// Signs the device out when the API rejected its bearer token. Returns true when it did.

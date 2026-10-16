@@ -13,10 +13,19 @@ struct RootView: View {
                 } else {
                     appShell(topInset: proxy.safeAreaInsets.top)
                 }
+                if model.activeServer != nil, !model.apiReady {
+                    LaunchView()
+                        .transition(.opacity)
+                        .zIndex(1)
+                }
             }
+            .animation(.easeOut(duration: 0.3), value: model.apiReady)
             .environment(\.compactEdgePads, CompactEdgePads(safeArea: proxy.safeAreaInsets))
             .task {
                 await model.bootstrapFromBackend()
+            }
+            .task {
+                await model.waitForAPI()
             }
         }
     }

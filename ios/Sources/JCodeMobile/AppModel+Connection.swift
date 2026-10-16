@@ -3,7 +3,7 @@ import JCodeKit
 
 @MainActor
 extension AppModel {
-    /// User-initiated connect (open or select a session, pair, new session).
+    /// User-initiated connect (open or select a session, new session).
     /// It takes the session over from another device ("last device wins").
     func connect(
         to credential: ServerCredential,

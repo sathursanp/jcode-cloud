@@ -146,5 +146,20 @@ extension AppModel {
         await refreshModels()
         await refreshBrainPages()
         await refreshGraph()
+        await syncPushRegistration()
+    }
+
+    /// Polls the API's health check until it first answers, so the launch screen can go.
+    /// Retries back off from 1 s to 5 s; later outages are left to the connection banner.
+    func waitForAPI() async {
+        var delay: UInt64 = 1
+        while !apiReady, !Task.isCancelled {
+            if let client = cloudClient, (try? await client.health()) != nil {
+                apiReady = true
+                return
+            }
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            delay = min(delay * 2, 5)
+        }
     }
 }

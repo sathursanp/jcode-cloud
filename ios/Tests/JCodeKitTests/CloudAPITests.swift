@@ -454,6 +454,8 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     #expect(old.id == "http://jcode-cloud:8080")
 }
 
+// Both use CloudMockURLProtocol's shared handler, so they must not run in parallel.
+@Suite(.serialized) struct CloudMockTransportTests {
 @Test func cloudAPIConstructsURLsAndMaps409BrainSave() async throws {
     let session = mockSession()
     let client = CloudAPIClient(
@@ -538,6 +540,34 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         #expect(error == .invalidCredentials)
     }
     session.invalidateAndCancel()
+}
+
+@Test func pushDeviceCallsUseTheirPathsAndBody() async throws {
+    let client = CloudAPIClient(baseURL: URL(string: "https://cloud.example:8080")!, session: mockSession())
+    CloudMockURLProtocol.state.setHandler { request in
+        switch request.httpMethod {
+        case "DELETE": (200, Data(#"{"ok":true,"removed":true}"#.utf8))
+        case "POST": (200, Data(#"{"ok":true,"configured":true,"environment":"sandbox","events":["turn_finished","goal"],"updated_at":1}"#.utf8))
+        default: (200, Data(#"{"configured":false,"events":[]}"#.utf8))
+        }
+    }
+
+    let status = try await client.pushStatus()
+    #expect(status.configured == false)
+    #expect(CloudMockURLProtocol.state.lastURL()?.path == "/api/v2/push/status")
+
+    let token = String(repeating: "ab", count: 32)
+    let device = try await client.registerPushDevice(token: token, environment: .sandbox, events: [.turnFinished, .goal])
+    #expect(device.events == ["turn_finished", "goal"])
+    #expect(CloudMockURLProtocol.state.lastURL()?.path == "/api/v2/push/devices")
+    let body = try JSONSerialization.jsonObject(with: CloudMockURLProtocol.state.lastBody() ?? Data()) as? [String: Any]
+    #expect(body?["token"] as? String == token)
+    #expect(body?["environment"] as? String == "sandbox")
+    #expect(body?["events"] as? [String] == ["turn_finished", "goal"])
+
+    try await client.unregisterPushDevice(token: token)
+    #expect(CloudMockURLProtocol.state.lastURL()?.path == "/api/v2/push/devices/\(token)")
+}
 }
 
 private func lastBodyString(_ data: Data?) -> String {

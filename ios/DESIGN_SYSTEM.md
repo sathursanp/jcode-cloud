@@ -18,6 +18,12 @@ non-negotiable and will be re-checked by the lead.
 
 ## 1. Tokens (iOS `Theme` names, exact values)
 
+These are the dark values. Since the light-mode addition, the neutral and accent
+tokens are dynamic (`Color(light:dark:)`); their light values match the web's
+light theme (`background 0xFAFAFA`, `surface 0xFFFFFF`, `surfaceElevated 0xF2F2F2`,
+`border 0xE3E3E3`, `textPrimary 0x0D0D0D`, `textSecondary 0x5C5C5C`,
+`textTertiary 0x737373`, `accent 0x0077CC`). `GradientTile` always renders dark.
+
 | Web token | iOS `Theme` name | Value | Was |
 |---|---|---|---|
 | `--canvas` | `background` | `0x090909` | `0x060B12` |
@@ -164,8 +170,8 @@ Body and captions keep semantic fonts so Dynamic Type still scales.
   chat overflow menu. Sections: Connection/Servers (active dot, host:port mono,
   swipe-to-remove, "Pair new server"), Model + reasoning effort, Session
   (switch, rename, compact, new), About/Info (version, provider, tokens).
-- **Pairing**: eyebrow + hero display + description, panels at `Radius.large`,
-  white pill "Connect to Jcode Cloud", quiet buttons for Pair/Scan QR.
+- **Sign-in**: eyebrow + hero display + description, panels at `Radius.large`,
+  username and password fields, white pill "Sign in".
 
 ## 6. Do not change
 
@@ -216,7 +222,7 @@ does not — screenshot on the Mac, copy PNGs back, score on the box.
 | chat | `ChatView`, `TranscriptView`, `EntryView`, `Composer`, `ToolCallCard`, `MarkdownText`, `SwarmInspectorSheet`, `ModelEffortPickerSheet` | W2 |
 | dashboard | `DashboardView`, `DashboardPanels`, `UsagePanel`, `TokenPanel`, `TokenDetailCard`, `SessionsPanel` | W3 |
 | brain/graphs | `BrainView`, `BrainDetailView`, `BrainPageRow`, `GraphsView`, `GraphCanvasView` | W4 |
-| settings/pairing | `SettingsView`, `SettingsSections`, `SettingsSessionsSection`, new settings entry, `PairingView`, `ConnectionBanner`, `CloudTextFieldStyle`, `QRScannerView` | W5 |
+| settings/pairing | `SettingsView`, `SettingsSections`, `SettingsSessionsSection`, new settings entry, `LoginView`, `ConnectionBanner`, `CloudTextFieldStyle` | W5 |
 | harness | `TestHarness/**` (scorers' palette constants, `ui_lint` radius scale, `palette_probe.py`) | W6 |
 
 Workers MUST NOT edit files outside their slice. Anything discovered outside the

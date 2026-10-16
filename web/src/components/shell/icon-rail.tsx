@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import ThemeToggle from "./ThemeToggle";
 
 type IconName = "dashboard" | "chat" | "brain" | "graphs" | "account";
 
@@ -30,6 +31,15 @@ export default function IconRail() {
 
   return (
     <nav className="icon-rail" aria-label="Main navigation">
+      <Link className="rail-brand" href="/" aria-label="jcode Cloud home">
+        <svg aria-hidden="true" viewBox="0 0 1024 1024">
+          <rect className="rail-brand__tile" width="1024" height="1024" rx="230" />
+          <polyline className="rail-brand__accent" points="282,410 412,525 282,640" fill="none" strokeWidth="96" strokeLinecap="round" strokeLinejoin="round" />
+          <path className="rail-brand__stem" d="M712 420 V690 Q712 806 596 806 H560" fill="none" strokeWidth="108" strokeLinecap="round" strokeLinejoin="round" />
+          <circle className="rail-brand__dot" cx="712" cy="272" r="66" />
+        </svg>
+      </Link>
+      <span className="rail-divider" aria-hidden="true" />
       {items.map(({ href, label, icon }) => {
         const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
         return (
@@ -38,6 +48,7 @@ export default function IconRail() {
           </Link>
         );
       })}
+      <ThemeToggle />
     </nav>
   );
 }

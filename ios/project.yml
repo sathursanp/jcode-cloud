@@ -2,7 +2,7 @@ name: JCodeMobile
 options:
   bundleIdPrefix: com.jcode
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "18.0"
   generateEmptyDirectories: true
 
 settings:
@@ -22,9 +22,11 @@ targets:
       - path: Sources/JCodeMobile
         excludes:
           - "**/.DS_Store"
+          - "**/*.entitlements"
     settings:
       base:
         INFOPLIST_FILE: Sources/JCodeMobile/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Sources/JCodeMobile/JCodeMobile.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: com.jcode.cloud
         MARKETING_VERSION: "2.1.0"
         CURRENT_PROJECT_VERSION: 1

@@ -177,6 +177,28 @@ public struct CloudAPIClient: Sendable {
         let _: CloudGoalClearResponse = try await send(["sessions", sessionID, "goal"], method: "DELETE")
     }
 
+    /// Whether this server can send push notifications (it has an APNs key configured).
+    public func pushStatus() async throws -> CloudPushStatus {
+        try await get(["push", "status"])
+    }
+
+    /// Registers (or updates) this device's APNs token and the session events it wants.
+    public func registerPushDevice(
+        token: String,
+        environment: CloudPushEnvironment,
+        events: [CloudPushEvent]
+    ) async throws -> CloudPushDevice {
+        try await send(
+            ["push", "devices"],
+            method: "POST",
+            body: ["token": token, "environment": environment.rawValue, "events": events.map(\.rawValue)]
+        )
+    }
+
+    public func unregisterPushDevice(token: String) async throws {
+        let _: CloudPushDeviceRemoval = try await send(["push", "devices", token], method: "DELETE")
+    }
+
     /// Resolves a root-relative transcript image path (`/api/v2/...`) against the Cloud host.
     public func absoluteURL(forPath path: String) -> URL? {
         // "//host/..." is scheme-relative and would leave the API origin.
