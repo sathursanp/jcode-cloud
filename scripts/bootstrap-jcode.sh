@@ -261,10 +261,11 @@ for f in config.toml.tmpl config-push.toml.tmpl cliproxyapi-config.yaml.tmpl jco
   jcode-env.service jcode-server.service.tmpl jcode-update.service.tmpl jcode-update.timer \
   profile-jcode.sh cliproxyapi-antigravity.service jcode-api-beta.service.tmpl \
   jcode-cloud.service.tmpl brain-backup.service.tmpl brain-backup.timer brain-backup \
-  mcp.json mcp-optional.json.tmpl zai-env.sh; do
+  mcp.json mcp-optional.json.tmpl zai-env.sh skills/handoff/SKILL.md; do
   [[ -f "$TEMPLATES/$f" ]] || die "missing template: $TEMPLATES/$f"
 done
 [[ -x "$REPO/scripts/setup-jcode.sh" ]] || die "missing $REPO/scripts/setup-jcode.sh"
+[[ -x "$REPO/scripts/handoff-discord" ]] || die "missing $REPO/scripts/handoff-discord"
 [[ -f "$REPO/scripts/systemd/jcode-graph-refresh.service" ]] || die "missing repo graph-refresh units"
 log "ok (user $JUSER, home $HOME_REAL, repo $REPO)"
 
@@ -365,10 +366,11 @@ ensure_root_dir "$(pth /etc/profile.d)"
 put_file "$TEMPLATES/profile-jcode.sh" "$(pth /etc/profile.d/jcode.sh)" 644 root
 
 # ---------------------------------------------------------------------------------------------
-step "4. turn-end hooks in /usr/local/bin (symlinks to the repo copies; existing files are never overwritten)"
+step "4. turn-end hooks and handoff-discord in /usr/local/bin (symlinks to the repo copies; existing files are never overwritten)"
 ensure_root_dir "$(pth /usr/local/bin)"
 link_hook "$REPO/scripts/jcode-turn-end-all.sh" "$(pth /usr/local/bin/jcode-turn-end-all.sh)"
 link_hook "$REPO/scripts/jcode-turn-end-handoff.sh" "$(pth /usr/local/bin/jcode-turn-end-handoff.sh)"
+link_hook "$REPO/scripts/handoff-discord" "$(pth /usr/local/bin/handoff-discord)"
 
 # ---------------------------------------------------------------------------------------------
 step "5. ~/.jcode/config.toml (loopback gateway enforced by setup-jcode.sh)"
@@ -420,6 +422,10 @@ seed "$HOME_P/.jcode/mcp-optional.json" put_rendered "$TEMPLATES/mcp-optional.js
   "$HOME_P/.jcode/mcp-optional.json" 600 user
 seed "$HOME_P/.jcode/bin/zai-env.sh" put_file "$TEMPLATES/zai-env.sh" \
   "$HOME_P/.jcode/bin/zai-env.sh" 755 user
+# The /handoff skill tells the agent to run handoff-discord. Seeded only when missing.
+ensure_user_dir "$HOME_P/.jcode/skills/handoff" 755
+seed "$HOME_P/.jcode/skills/handoff/SKILL.md" put_file "$TEMPLATES/skills/handoff/SKILL.md" \
+  "$HOME_P/.jcode/skills/handoff/SKILL.md" 644 user
 
 if [[ "$DRY_RUN" == true ]]; then
   log "[dry-run] would run scripts/setup-jcode.sh --config $(rel "$CFG")"
