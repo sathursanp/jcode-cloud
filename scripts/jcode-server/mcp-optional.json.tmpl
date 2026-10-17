@@ -1,0 +1,35 @@
+{
+  "servers": {
+    "zai-vision": {
+      "command": "@HOME@/.jcode/bin/zai-env.sh",
+      "args": [
+        "npx",
+        "-y",
+        "@z_ai/mcp-server"
+      ],
+      "timeout_secs": 180
+    },
+    "zai-web-search": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://api.z.ai/api/mcp/web_search_prime/mcp",
+        "--header-file",
+        "@HOME@/.jcode/zai/search-headers"
+      ],
+      "timeout_secs": 120
+    },
+    "zai-web-reader": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://api.z.ai/api/mcp/web_reader/mcp",
+        "--header-file",
+        "@HOME@/.jcode/zai/reader-headers"
+      ],
+      "timeout_secs": 120
+    }
+  }
+}

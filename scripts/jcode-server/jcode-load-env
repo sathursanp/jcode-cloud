@@ -58,6 +58,18 @@ printf 'ZHIPU_API_KEY=%s\n' "$zai_key" > "$JHOME/.config/jcode/zai.env"
 chown "$JUSER:$JGROUP" "$JHOME/.config/jcode/deepseek.env" "$JHOME/.config/jcode/zai.env"
 chmod 600 "$JHOME/.config/jcode/deepseek.env" "$JHOME/.config/jcode/zai.env"
 
+# Header files for the Z.AI MCP servers in ~/.jcode/mcp-optional.json (mcp-remote --header-file).
+# Each holds one line, "Authorization: Bearer <key>". Rewritten on every boot, like the env files.
+install -d -o "$JUSER" -g "$JGROUP" -m 700 "$JHOME/.jcode/zai"
+for header_name in search-headers reader-headers; do
+  header_tmp="$(mktemp "$JHOME/.jcode/zai/.$header_name.XXXXXX")"
+  printf 'Authorization: Bearer %s\n' "$zai_key" > "$header_tmp"
+  chown "$JUSER:$JGROUP" "$header_tmp"
+  chmod 600 "$header_tmp"
+  mv -f "$header_tmp" "$JHOME/.jcode/zai/$header_name"
+done
+unset header_name header_tmp
+
 # --ssh enables Tailscale SSH, replacing public SSH access.
 tailscale up --authkey="$tailscale_key" --hostname="$TS_HOSTNAME" --ssh
 

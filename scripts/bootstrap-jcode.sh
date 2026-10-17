@@ -12,6 +12,9 @@
 #   JCODE_APNS_KEY_ID              JCODE_APNS_TEAM_ID          JCODE_APNS_TOPIC
 #   (the [push] table is written only when all four APNS variables are set)
 #
+# Step 2b installs uv, graphify and the Chromium headless shell for scripts/shot.mjs as JCODE_USER,
+# only when missing. --skip-install skips it. Prefix and dry-run runs only log it.
+#
 # --prefix DIR writes every absolute path under DIR and runs no systemctl, loginctl, aws,
 # tailscale, curl or chown. Secrets become PREFIX-DUMMY-SECRET. It exists for testing.
 # --dry-run prints what would happen and writes nothing.
@@ -209,6 +212,17 @@ link_hook() {
   log "linked $(rel "$link") -> $target"
 }
 
+# Runs the put_* command given after DEST only when DEST is missing or --force-config is set.
+seed() {
+  local dest="$1"
+  shift
+  if [[ -e "$dest" && "$FORCE_CONFIG" != true ]]; then
+    notice "$(rel "$dest") exists; left unchanged (pass --force-config to replace it)"
+    return 0
+  fi
+  "$@"
+}
+
 if [[ "$DRY_RUN" != true ]]; then
   STAGE="$(mktemp -d)"
   trap 'rm -rf -- "$STAGE"' EXIT
@@ -223,11 +237,15 @@ command -v systemctl >/dev/null 2>&1 || die "systemctl not found: systemd is req
 if [[ "$LIVE" == true && ! -d /run/systemd/system ]]; then
   die "systemd is not running on this machine (/run/systemd/system is missing)"
 fi
-for cmd in curl openssl runuser sed; do
-  command -v "$cmd" >/dev/null 2>&1 || die "$cmd not found"
+for cmd in curl openssl runuser sed git npm node; do
+  command -v "$cmd" >/dev/null 2>&1 || die "$cmd not found (install it and rerun)"
 done
+node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 20 || (a === 20 && b >= 9) ? 0 : 1)' \
+  || die "node >= 20.9 is required (Next 16); found $(node -v). Install Node 22 LTS and rerun"
 python3 -I -c 'import sys, tomllib; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
   || die "python3 >= 3.11 with tomllib is required"
+python3 -I -c 'import venv, ensurepip' 2>/dev/null \
+  || die "python3 venv and ensurepip are missing: apt-get install python3-venv"
 if [[ "$LIVE" == true ]]; then
   command -v aws >/dev/null 2>&1 || die "aws CLI not found (needed for SSM secrets)"
   command -v tailscale >/dev/null 2>&1 || die "tailscale not found (needed for jcode-load-env)"
@@ -242,7 +260,8 @@ fi
 for f in config.toml.tmpl config-push.toml.tmpl cliproxyapi-config.yaml.tmpl jcode-load-env \
   jcode-env.service jcode-server.service.tmpl jcode-update.service.tmpl jcode-update.timer \
   profile-jcode.sh cliproxyapi-antigravity.service jcode-api-beta.service.tmpl \
-  jcode-cloud.service.tmpl brain-backup.service.tmpl brain-backup.timer brain-backup; do
+  jcode-cloud.service.tmpl brain-backup.service.tmpl brain-backup.timer brain-backup \
+  mcp.json mcp-optional.json.tmpl zai-env.sh; do
   [[ -f "$TEMPLATES/$f" ]] || die "missing template: $TEMPLATES/$f"
 done
 [[ -x "$REPO/scripts/setup-jcode.sh" ]] || die "missing $REPO/scripts/setup-jcode.sh"
@@ -264,6 +283,48 @@ else
   runuser -u "$JUSER" -- env HOME="$HOME_REAL" bash -c 'set -o pipefail; curl -fsSL https://jcode.sh/install | bash'
   [[ -e "$JCODE_BIN" ]] || die "installer finished but $JCODE_BIN is missing"
   log "installed jcode for $JUSER"
+fi
+
+# ---------------------------------------------------------------------------------------------
+step "2b. optional tools: uv, graphify, Chromium headless shell for scripts/shot.mjs"
+UV_BIN="$HOME_P/.local/bin/uv"
+GRAPHIFY_BIN="$HOME_P/.local/bin/graphify"
+GRAPHIFY_SPEC='graphifyy[openai]==0.9.61'
+PW_CACHE="$HOME_P/.cache/ms-playwright"
+PW_VERSION="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["packages"]["node_modules/playwright-core"]["version"])' "$REPO/web/package-lock.json")" \
+  || die "cannot read the playwright-core version from web/package-lock.json"
+as_user() { runuser -u "$JUSER" -- env HOME="$HOME_REAL" PATH="$HOME_REAL/.local/bin:$PATH" "$@"; }
+if [[ "$SKIP_INSTALL" == true ]]; then
+  log "--skip-install: uv, graphify and Chromium are not installed"
+elif [[ "$DRY_RUN" == true || -n "$PREFIX" ]]; then
+  log "dry-run or prefix: no optional tools are installed. A live run installs these as $JUSER when missing:"
+  log "  uv: curl -LsSf https://astral.sh/uv/install.sh | sh"
+  log "  graphify: uv tool install '$GRAPHIFY_SPEC'"
+  log "  Chromium: npx -y playwright-core@$PW_VERSION install --with-deps chromium-headless-shell (as root, cache given to $JUSER)"
+else
+  if [[ -x "$UV_BIN" ]]; then
+    log "found $(rel "$UV_BIN")"
+  else
+    as_user bash -c 'set -o pipefail; curl -LsSf https://astral.sh/uv/install.sh | sh'
+    [[ -x "$UV_BIN" ]] || die "uv installer finished but $UV_BIN is missing"
+    log "installed uv for $JUSER"
+  fi
+  if [[ -x "$GRAPHIFY_BIN" ]]; then
+    log "found $(rel "$GRAPHIFY_BIN")"
+  else
+    as_user "$UV_BIN" tool install "$GRAPHIFY_SPEC"
+    [[ -x "$GRAPHIFY_BIN" ]] || die "uv tool install finished but $GRAPHIFY_BIN is missing"
+    log "installed graphify for $JUSER"
+  fi
+  # Runs as root because --with-deps installs the system libraries with apt. The cache is then given to the user.
+  if compgen -G "$PW_CACHE/chromium_headless_shell-*" >/dev/null; then
+    log "found a Chromium headless shell in $(rel "$PW_CACHE")"
+  else
+    ensure_user_dir "$PW_CACHE" 755
+    (cd -- "$STAGE" && PLAYWRIGHT_BROWSERS_PATH="$PW_CACHE" npx -y "playwright-core@$PW_VERSION" install --with-deps chromium-headless-shell)
+    chown -R -- "$JUSER:$JGROUP" "$PW_CACHE"
+    log "installed the Chromium headless shell in $(rel "$PW_CACHE")"
+  fi
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -351,6 +412,14 @@ else
   unset discord_token
   put_file "$STAGE/config.toml" "$CFG" 600 user
 fi
+
+# MCP config and the Z.AI launcher. Existing files are kept unless --force-config is given.
+ensure_user_dir "$HOME_P/.jcode/bin" 755
+seed "$HOME_P/.jcode/mcp.json" put_file "$TEMPLATES/mcp.json" "$HOME_P/.jcode/mcp.json" 600 user
+seed "$HOME_P/.jcode/mcp-optional.json" put_rendered "$TEMPLATES/mcp-optional.json.tmpl" \
+  "$HOME_P/.jcode/mcp-optional.json" 600 user
+seed "$HOME_P/.jcode/bin/zai-env.sh" put_file "$TEMPLATES/zai-env.sh" \
+  "$HOME_P/.jcode/bin/zai-env.sh" 755 user
 
 if [[ "$DRY_RUN" == true ]]; then
   log "[dry-run] would run scripts/setup-jcode.sh --config $(rel "$CFG")"
@@ -461,6 +530,13 @@ cat <<EOF
    8. Clone the brain repo to $HOME_REAL/brain (private GitHub repo sathursanp/brain). The nightly
       brain-backup timer needs this clone; it is enabled only when $HOME_REAL/brain/.git exists.
    9. Run $REPO/scripts/deploy.sh once before starting jcode-api-beta.service and jcode-cloud.service.
+  10. Restore skills: copy skills-lock.json from the old box to $HOME_REAL/skills-lock.json (it is not in this repo),
+      then run: cd $HOME_REAL && npx -y skills experimental_install
+  11. Optional TLS front door: adapt $REPO/scripts/Caddyfile.example and install it with Caddy.
+  12. Host-specific MCP servers are NOT installed here. Add windows-mcp (needs its own URL and bearer token) and
+      unity (needs the local unity-mcp-bridge binary) to $HOME_REAL/.jcode/mcp-optional.json by hand.
+  Step 2b installed uv, graphify and the Chromium headless shell unless --skip-install was given.
+  The Z.AI MCP servers need the header files that jcode-env writes (item 3).
 EOF
 if [[ "$DRY_RUN" == true ]]; then
   printf '\nDry run complete. Nothing was written.\n'

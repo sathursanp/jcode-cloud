@@ -12,21 +12,52 @@
 // --timeout  Per-step timeout in ms (default 30000).
 //
 // Every run uses a fresh, non-persistent browser context (no user data dir), so no
-// tabs or chat sessions are restored. Browser: Playwright headless shell rev 1243
-// (playwright-core 1.63.0). Override the binary with SHOT_CHROME.
+// tabs or chat sessions are restored.
+// Browser lookup, first match wins:
+//   1. SHOT_CHROME (absolute path to a chrome-headless-shell binary)
+//   2. the newest chromium_headless_shell-<rev> under PLAYWRIGHT_BROWSERS_PATH or ~/.cache/ms-playwright
+//   3. playwright's own default (fails with a clear message if it is not installed)
+// Install the shell with: npx playwright-core install chromium-headless-shell
 //
 // Exit codes: 0 ok, 1 navigation/wait/click failure, 2 bad usage.
 
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(path.join(here, '..', 'web', 'package.json'));
 const { chromium } = require('playwright-core');
 
-const DEFAULT_CHROME =
-  '/home/ubuntu/.cache/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-linux-arm64/chrome-headless-shell';
+// Returns the headless shell binary from the newest installed revision, or undefined.
+function findHeadlessShell() {
+  const base = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), '.cache', 'ms-playwright');
+  let entries;
+  try {
+    entries = fs.readdirSync(base, { withFileTypes: true });
+  } catch {
+    return undefined;
+  }
+  const revisions = entries
+    .filter((e) => e.isDirectory() && /^chromium_headless_shell-\d+$/.test(e.name))
+    .map((e) => ({ dir: path.join(base, e.name), rev: Number(e.name.split('-')[1]) }))
+    .sort((a, b) => b.rev - a.rev);
+  for (const { dir } of revisions) {
+    let platforms = [];
+    try {
+      platforms = fs.readdirSync(dir).filter((n) => n.startsWith('chrome-headless-shell-linux'));
+    } catch {
+      continue;
+    }
+    for (const platform of platforms) {
+      const bin = path.join(dir, platform, 'chrome-headless-shell');
+      if (fs.existsSync(bin)) return bin;
+    }
+  }
+  return undefined;
+}
 
 const USAGE =
   'usage: node scripts/shot.mjs <url> <out.png> [--wait <selector|text=...>] [--click <selector>]... [--full] [--timeout ms]';
@@ -59,10 +90,10 @@ async function main() {
     process.exit(2);
   }
 
-  const executablePath = process.env.SHOT_CHROME || DEFAULT_CHROME;
+  const executablePath = process.env.SHOT_CHROME || findHeadlessShell();
   const errors = [];
   const browser = await chromium.launch({
-    executablePath,
+    ...(executablePath ? { executablePath } : {}),
     headless: true,
     args: ['--no-sandbox'],
   });
