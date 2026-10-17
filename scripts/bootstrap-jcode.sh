@@ -70,7 +70,7 @@ if [[ -n "$PREFIX" || "$DRY_RUN" == true ]]; then LIVE=false; fi
 # LIVE means a real run on this machine: systemctl, loginctl, aws, tailscale and chown are used.
 
 # Values the templates read (RV_<NAME> -> @NAME@). Real absolute paths, never the prefix.
-export RV_USER="$JUSER" RV_HOME="$HOME_REAL"
+export RV_USER="$JUSER" RV_HOME="$HOME_REAL" RV_REPO="$REPO"
 
 # Python helper, run with `python3 -I -c`. Fills @NAME@ from RV_NAME and escapes for a
 # double-quoted TOML/YAML/systemd value. Fails if a placeholder has no value.
@@ -241,7 +241,8 @@ else
 fi
 for f in config.toml.tmpl config-push.toml.tmpl cliproxyapi-config.yaml.tmpl jcode-load-env \
   jcode-env.service jcode-server.service.tmpl jcode-update.service.tmpl jcode-update.timer \
-  profile-jcode.sh cliproxyapi-antigravity.service; do
+  profile-jcode.sh cliproxyapi-antigravity.service jcode-api-beta.service.tmpl \
+  jcode-cloud.service.tmpl brain-backup.service.tmpl brain-backup.timer brain-backup; do
   [[ -f "$TEMPLATES/$f" ]] || die "missing template: $TEMPLATES/$f"
 done
 [[ -x "$REPO/scripts/setup-jcode.sh" ]] || die "missing $REPO/scripts/setup-jcode.sh"
@@ -286,6 +287,8 @@ put_file "$TEMPLATES/jcode-server.service.d/memory-low.conf" \
   "$(pth /etc/systemd/system/jcode-server.service.d/memory-low.conf)" 644 root
 put_rendered "$TEMPLATES/jcode-update.service.tmpl" "$(pth /etc/systemd/system/jcode-update.service)" 644 root
 put_file "$TEMPLATES/jcode-update.timer" "$(pth /etc/systemd/system/jcode-update.timer)" 644 root
+put_rendered "$TEMPLATES/jcode-api-beta.service.tmpl" "$(pth /etc/systemd/system/jcode-api-beta.service)" 644 root
+put_rendered "$TEMPLATES/jcode-cloud.service.tmpl" "$(pth /etc/systemd/system/jcode-cloud.service)" 644 root
 # The graph-refresh units belong to the repo. Only the user, home and checkout paths are adjusted.
 if [[ "$DRY_RUN" == true ]]; then
   log "[dry-run] would install repo units jcode-graph-refresh.{service,timer} with user $JUSER"
@@ -358,7 +361,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------------------------
-step "6. CLIProxyAPI (user unit and config; the cliproxyapi binary is NOT installed here)"
+step "6. CLIProxyAPI and brain backup (user units; the cliproxyapi binary is NOT installed here)"
 CLI_DIR="$HOME_P/.local/share/cliproxyapi-antigravity"
 CLI_CFG="$CLI_DIR/config.yaml"
 ENV_FILE="$HOME_P/.config/jcode/provider-antigravity.env"
@@ -410,21 +413,34 @@ else
 fi
 put_file "$TEMPLATES/cliproxyapi-antigravity.service" \
   "$HOME_P/.config/systemd/user/cliproxyapi-antigravity.service" 644 user
+# Brain backup: nightly commit and push of ~/brain. The timer is enabled in step 7 once the repo is cloned.
+ensure_user_dir "$HOME_P/.local/bin" 755
+put_file "$TEMPLATES/brain-backup" "$HOME_P/.local/bin/brain-backup" 755 user
+put_rendered "$TEMPLATES/brain-backup.service.tmpl" "$HOME_P/.config/systemd/user/brain-backup.service" 644 user
+put_file "$TEMPLATES/brain-backup.timer" "$HOME_P/.config/systemd/user/brain-backup.timer" 644 user
 
 # ---------------------------------------------------------------------------------------------
 step "7. Enable services"
 if [[ "$DRY_RUN" == true ]]; then
   log "[dry-run] would run: systemctl daemon-reload"
-  log "[dry-run] would run: systemctl enable jcode-env.service jcode-server.service jcode-update.timer jcode-graph-refresh.timer"
+  log "[dry-run] would run: systemctl enable jcode-env.service jcode-server.service jcode-update.timer jcode-graph-refresh.timer jcode-api-beta.service jcode-cloud.service"
+  log "[dry-run] would run: systemctl --machine=$JUSER@ --user enable brain-backup.timer (only if $(rel "$HOME_P/brain/.git") exists)"
   log "[dry-run] would run: loginctl enable-linger $JUSER"
   log "[dry-run] would run: systemctl --machine=$JUSER@ --user enable cliproxyapi-antigravity.service"
 elif [[ "$LIVE" != true ]]; then
   log "skipped (prefix mode runs no system commands)"
 else
   systemctl daemon-reload
-  systemctl enable jcode-env.service jcode-server.service jcode-update.timer jcode-graph-refresh.timer
+  systemctl enable jcode-env.service jcode-server.service jcode-update.timer jcode-graph-refresh.timer \
+    jcode-api-beta.service jcode-cloud.service
   loginctl enable-linger "$JUSER"
   systemctl --machine="$JUSER@" --user enable cliproxyapi-antigravity.service
+  if [[ -d "$HOME_REAL/brain/.git" ]]; then
+    systemctl --machine="$JUSER@" --user enable brain-backup.timer
+    log "enabled brain-backup.timer for $JUSER"
+  else
+    notice "$HOME_REAL/brain/.git not found: clone the brain repo first, then run: systemctl --machine=$JUSER@ --user enable brain-backup.timer"
+  fi
   log "enabled units and linger for $JUSER (services are not started)"
 fi
 
@@ -442,6 +458,9 @@ cat <<EOF
    6. APNs: copy the .p8 key to $HOME_REAL/.jcode/ (mode 600) if the push table is used.
    7. Start: systemctl start jcode-env.service jcode-server.service, then run
       $REPO/scripts/setup-jcode.sh --check. The Discord hook needs the API on port 8081.
+   8. Clone the brain repo to $HOME_REAL/brain (private GitHub repo sathursanp/brain). The nightly
+      brain-backup timer needs this clone; it is enabled only when $HOME_REAL/brain/.git exists.
+   9. Run $REPO/scripts/deploy.sh once before starting jcode-api-beta.service and jcode-cloud.service.
 EOF
 if [[ "$DRY_RUN" == true ]]; then
   printf '\nDry run complete. Nothing was written.\n'

@@ -1,0 +1,6 @@
+[Unit]
+Description=Commit and push @HOME@/brain to its private GitHub backup
+[Service]
+Type=oneshot
+WorkingDirectory=@HOME@/brain
+ExecStart=@HOME@/.local/bin/brain-backup
