@@ -12,8 +12,10 @@
 #   JCODE_APNS_KEY_ID              JCODE_APNS_TEAM_ID          JCODE_APNS_TOPIC
 #   (the [push] table is written only when all four APNS variables are set)
 #
-# Step 2b installs uv, graphify and the Chromium headless shell for scripts/shot.mjs as JCODE_USER,
-# only when missing. --skip-install skips it. Prefix and dry-run runs only log it.
+# Step 2b installs uv, graphify, the Chromium headless shell for scripts/shot.mjs and the pinned
+# CLIProxyAPI binary as JCODE_USER, only when missing. Step 2c seeds the vendored skills (scripts/jcode-server/skills)
+# and runs the npx skills restore as JCODE_USER. --skip-install skips the network steps. Prefix and dry-run runs
+# only log the network steps, but still write the local seeds (skills, symlinks, skills-lock.json).
 #
 # --prefix DIR writes every absolute path under DIR and runs no systemctl, loginctl, aws,
 # tailscale, curl or chown. Secrets become PREFIX-DUMMY-SECRET. It exists for testing.
@@ -237,7 +239,7 @@ command -v systemctl >/dev/null 2>&1 || die "systemctl not found: systemd is req
 if [[ "$LIVE" == true && ! -d /run/systemd/system ]]; then
   die "systemd is not running on this machine (/run/systemd/system is missing)"
 fi
-for cmd in curl openssl runuser sed git npm node; do
+for cmd in curl openssl runuser sed git npm node tar sha256sum awk; do
   command -v "$cmd" >/dev/null 2>&1 || die "$cmd not found (install it and rerun)"
 done
 node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 20 || (a === 20 && b >= 9) ? 0 : 1)' \
@@ -261,11 +263,12 @@ for f in config.toml.tmpl config-push.toml.tmpl cliproxyapi-config.yaml.tmpl jco
   jcode-env.service jcode-server.service.tmpl jcode-update.service.tmpl jcode-update.timer \
   profile-jcode.sh cliproxyapi-antigravity.service jcode-api-beta.service.tmpl \
   jcode-cloud.service.tmpl brain-backup.service.tmpl brain-backup.timer brain-backup \
-  mcp.json mcp-optional.json.tmpl zai-env.sh skills/handoff/SKILL.md; do
+  mcp.json mcp-optional.json.tmpl zai-env.sh skills/skills-lock.json skills/jcode/handoff/SKILL.md; do
   [[ -f "$TEMPLATES/$f" ]] || die "missing template: $TEMPLATES/$f"
 done
 [[ -x "$REPO/scripts/setup-jcode.sh" ]] || die "missing $REPO/scripts/setup-jcode.sh"
 [[ -x "$REPO/scripts/handoff-discord" ]] || die "missing $REPO/scripts/handoff-discord"
+[[ -d "$TEMPLATES/skills/agents" && -d "$TEMPLATES/skills/jcode" ]] || die "missing vendored skills under $TEMPLATES/skills"
 [[ -f "$REPO/scripts/systemd/jcode-graph-refresh.service" ]] || die "missing repo graph-refresh units"
 log "ok (user $JUSER, home $HOME_REAL, repo $REPO)"
 
@@ -287,7 +290,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------------------------
-step "2b. optional tools: uv, graphify, Chromium headless shell for scripts/shot.mjs"
+step "2b. optional tools: uv, graphify, Chromium headless shell for scripts/shot.mjs, CLIProxyAPI binary"
 UV_BIN="$HOME_P/.local/bin/uv"
 GRAPHIFY_BIN="$HOME_P/.local/bin/graphify"
 GRAPHIFY_SPEC='graphifyy[openai]==0.9.61'
@@ -326,6 +329,132 @@ else
     chown -R -- "$JUSER:$JGROUP" "$PW_CACHE"
     log "installed the Chromium headless shell in $(rel "$PW_CACHE")"
   fi
+fi
+
+# CLIProxyAPI binary for the antigravity provider. Pinned, downloaded from the upstream release and
+# checked against its checksums.txt. The OAuth login stays manual (step 8).
+CLIPROXY_VERSION=7.3.16
+CLIPROXY_BIN="$HOME_P/.local/bin/cliproxyapi-antigravity"
+install_cliproxy() {
+  local arch asset base dl="$STAGE/cliproxy" want got
+  case "$(uname -m)" in
+    aarch64|arm64) arch=aarch64 ;;
+    x86_64) arch=amd64 ;;
+    *) die "no CLIProxyAPI build for $(uname -m)" ;;
+  esac
+  asset="CLIProxyAPI_${CLIPROXY_VERSION}_linux_${arch}.tar.gz"
+  base="https://github.com/router-for-me/CLIProxyAPI/releases/download/v${CLIPROXY_VERSION}"
+  mkdir -p -- "$dl"
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$dl/checksums.txt" "$base/checksums.txt"
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$dl/$asset" "$base/$asset"
+  want="$(awk -v f="$asset" '$2 == f { print $1 }' "$dl/checksums.txt")"
+  [[ -n "$want" ]] || die "$asset is not listed in checksums.txt"
+  got="$(sha256sum -- "$dl/$asset" | awk '{ print $1 }')"
+  [[ "$got" == "$want" ]] || die "sha256 mismatch for $asset: expected $want, got $got"
+  tar -xzf "$dl/$asset" -C "$dl" cli-proxy-api
+  [[ -f "$dl/cli-proxy-api" ]] || die "$asset does not contain cli-proxy-api"
+  put_file "$dl/cli-proxy-api" "$CLIPROXY_BIN" 755 user
+}
+if [[ -e "$CLIPROXY_BIN" ]]; then
+  log "found $(rel "$CLIPROXY_BIN")"
+elif [[ "$SKIP_INSTALL" == true ]]; then
+  notice "--skip-install: $(rel "$CLIPROXY_BIN") is missing. Install CLIProxyAPI v$CLIPROXY_VERSION as $JUSER before starting the unit."
+elif [[ "$DRY_RUN" == true || -n "$PREFIX" ]]; then
+  log "dry-run or prefix: would download CLIProxyAPI v$CLIPROXY_VERSION, verify its sha256 and install $(rel "$CLIPROXY_BIN")"
+else
+  ensure_user_dir "$HOME_P/.local/bin" 755
+  install_cliproxy
+  log "installed CLIProxyAPI v$CLIPROXY_VERSION as $(rel "$CLIPROXY_BIN")"
+fi
+
+# ---------------------------------------------------------------------------------------------
+step "2c. skills: vendored agents and jcode skills seeded when missing, then the npx restore"
+SKILLS_SRC="$TEMPLATES/skills"
+# Copies the vendored skill dir SRC to DEST only when DEST is missing. Returns 1 when DEST exists.
+seed_skill_dir() {
+  local src="${1%/}" dest="$2"
+  if [[ -e "$dest" ]]; then return 1; fi
+  if [[ "$DRY_RUN" != true ]]; then
+    mkdir -- "$dest"
+    cp -a -- "$src/." "$dest/"
+    if [[ "$LIVE" == true ]]; then chown -R -- "$JUSER:$JGROUP" "$dest"; fi
+  fi
+  return 0
+}
+ensure_user_dir "$HOME_P/.agents/skills" 755
+seeded=0; present=0
+for src in "$SKILLS_SRC"/agents/*/; do
+  [[ -d "$src" ]] || continue
+  if seed_skill_dir "$src" "$HOME_P/.agents/skills/$(basename -- "$src")"; then
+    seeded=$((seeded + 1))
+  else
+    present=$((present + 1))
+  fi
+done
+if [[ "$DRY_RUN" == true ]]; then
+  log "[dry-run] would seed $seeded agents skills to $(rel "$HOME_P/.agents/skills") ($present already present)"
+else
+  log "agents skills: $seeded seeded, $present already present in $(rel "$HOME_P/.agents/skills")"
+fi
+# Claude Code reads the same skills through relative symlinks. Existing entries are never replaced.
+ensure_user_dir "$HOME_P/.claude/skills" 755
+linked=0; linked_ok=0
+for src in "$SKILLS_SRC"/agents/*/; do
+  [[ -d "$src" ]] || continue
+  name="$(basename -- "$src")"
+  link="$HOME_P/.claude/skills/$name"; target="../../.agents/skills/$name"
+  if [[ -L "$link" && "$(readlink -- "$link")" == "$target" ]]; then
+    linked_ok=$((linked_ok + 1))
+  elif [[ -e "$link" || -L "$link" ]]; then
+    notice "$(rel "$link") exists and is not the expected link; left alone"
+  elif [[ "$DRY_RUN" == true ]]; then
+    linked=$((linked + 1))
+  else
+    ln -s -- "$target" "$link"
+    if [[ "$LIVE" == true ]]; then chown -h -- "$JUSER:$JGROUP" "$link"; fi
+    linked=$((linked + 1))
+  fi
+done
+log "claude skill links: $linked created, $linked_ok already correct"
+# jcode skills, including /handoff, which tells the agent to run handoff-discord.
+ensure_user_dir "$HOME_P/.jcode/skills" 755
+jseeded=0; jpresent=0
+for src in "$SKILLS_SRC"/jcode/*/; do
+  [[ -d "$src" ]] || continue
+  if seed_skill_dir "$src" "$HOME_P/.jcode/skills/$(basename -- "$src")"; then
+    jseeded=$((jseeded + 1))
+  else
+    jpresent=$((jpresent + 1))
+  fi
+done
+log "jcode skills: $jseeded seeded, $jpresent already present in $(rel "$HOME_P/.jcode/skills")"
+LOCK_DEST="$HOME_P/skills-lock.json"
+if [[ -e "$LOCK_DEST" ]]; then
+  log "found $(rel "$LOCK_DEST")"
+else
+  put_file "$SKILLS_SRC/skills-lock.json" "$LOCK_DEST" 644 user
+fi
+# Network restore. Failures are NOTICEs and never abort the bootstrap.
+TASTE_SKILLS=(brandkit industrial-brutalist-ui gpt-taste image-to-code imagegen-frontend-mobile imagegen-frontend-web minimalist-ui full-output-enforcement redesign-existing-projects high-end-visual-design stitch-design-taste design-taste-frontend design-taste-frontend-v1)
+VERCEL_SKILLS=(web-design-guidelines)
+skills_add() { # REPO NAME...
+  local repo="$1"; shift
+  as_user bash -c 'cd -- "$1" && npx -y skills add "$2" -g -y --copy -a universal -a claude-code -s "${@:3}"' \
+    bash "$HOME_REAL" "$repo" "$@"
+}
+if [[ "$SKIP_INSTALL" == true ]]; then
+  log "--skip-install: the npx skills restore is not run"
+elif [[ "$DRY_RUN" == true || -n "$PREFIX" ]]; then
+  log "dry-run or prefix: would run as $JUSER in $(rel "$HOME_REAL"): npx -y skills experimental_install"
+  log "dry-run or prefix: would run npx skills add for ${#TASTE_SKILLS[@]} Leonxlnx/taste-skill skills and ${#VERCEL_SKILLS[@]} vercel-labs/agent-skills skill"
+else
+  as_user bash -c 'cd -- "$1" && npx -y skills experimental_install' bash "$HOME_REAL" \
+    || notice "skills experimental_install failed; rerun: cd $HOME_REAL && npx -y skills experimental_install"
+  skills_add Leonxlnx/taste-skill "${TASTE_SKILLS[@]}" \
+    || notice "npx skills add (Leonxlnx/taste-skill) failed; rerun it as $JUSER from $HOME_REAL"
+  skills_add vercel-labs/agent-skills "${VERCEL_SKILLS[@]}" \
+    || notice "npx skills add (vercel-labs/agent-skills) failed; rerun it as $JUSER from $HOME_REAL"
+  log "skills restore step done (any failure is a NOTICE above)"
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -422,10 +551,6 @@ seed "$HOME_P/.jcode/mcp-optional.json" put_rendered "$TEMPLATES/mcp-optional.js
   "$HOME_P/.jcode/mcp-optional.json" 600 user
 seed "$HOME_P/.jcode/bin/zai-env.sh" put_file "$TEMPLATES/zai-env.sh" \
   "$HOME_P/.jcode/bin/zai-env.sh" 755 user
-# The /handoff skill tells the agent to run handoff-discord. Seeded only when missing.
-ensure_user_dir "$HOME_P/.jcode/skills/handoff" 755
-seed "$HOME_P/.jcode/skills/handoff/SKILL.md" put_file "$TEMPLATES/skills/handoff/SKILL.md" \
-  "$HOME_P/.jcode/skills/handoff/SKILL.md" 644 user
 
 if [[ "$DRY_RUN" == true ]]; then
   log "[dry-run] would run scripts/setup-jcode.sh --config $(rel "$CFG")"
@@ -436,7 +561,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------------------------
-step "6. CLIProxyAPI and brain backup (user units; the cliproxyapi binary is NOT installed here)"
+step "6. CLIProxyAPI config and brain backup (user units; the binary is installed in step 2b)"
 CLI_DIR="$HOME_P/.local/share/cliproxyapi-antigravity"
 CLI_CFG="$CLI_DIR/config.yaml"
 ENV_FILE="$HOME_P/.config/jcode/provider-antigravity.env"
@@ -523,9 +648,9 @@ fi
 step "8. Manual next steps"
 cat <<EOF
    1. jcode login as $JUSER: Claude (jcode login) and OpenAI (jcode login). Do not copy the old box's auth files.
-   2. CLIProxyAPI binary: install ~$JUSER/.local/bin/cliproxyapi-antigravity, then log in to Antigravity
-      so auth/ is populated under ~$JUSER/.local/share/cliproxyapi-antigravity/. Then start it with
-      systemctl --machine=$JUSER@ --user start cliproxyapi-antigravity.service.
+   2. Antigravity login as $JUSER: cliproxyapi-antigravity --config $CLI_CFG --antigravity-login
+      so auth/ is populated. Then start the unit with systemctl --machine=$JUSER@ --user start
+      cliproxyapi-antigravity.service.
    3. Put the Tailscale auth key and the DeepSeek and Z.AI keys in SSM under $SSM_PREFIX/ (see jcode-load-env),
       then start jcode-env.service. It writes /etc/jcode/env and the provider env files.
    4. Deploy jcode-ui-v2: $REPO/scripts/deploy.sh (this builds on the box).
@@ -536,12 +661,10 @@ cat <<EOF
    8. Clone the brain repo to $HOME_REAL/brain (private GitHub repo sathursanp/brain). The nightly
       brain-backup timer needs this clone; it is enabled only when $HOME_REAL/brain/.git exists.
    9. Run $REPO/scripts/deploy.sh once before starting jcode-api-beta.service and jcode-cloud.service.
-  10. Restore skills: copy skills-lock.json from the old box to $HOME_REAL/skills-lock.json (it is not in this repo),
-      then run: cd $HOME_REAL && npx -y skills experimental_install
-  11. Optional TLS front door: adapt $REPO/scripts/Caddyfile.example and install it with Caddy.
-  12. Host-specific MCP servers are NOT installed here. Add windows-mcp (needs its own URL and bearer token) and
+  10. Optional TLS front door: adapt $REPO/scripts/Caddyfile.example and install it with Caddy.
+  11. Host-specific MCP servers are NOT installed here. Add windows-mcp (needs its own URL and bearer token) and
       unity (needs the local unity-mcp-bridge binary) to $HOME_REAL/.jcode/mcp-optional.json by hand.
-  Step 2b installed uv, graphify and the Chromium headless shell unless --skip-install was given.
+  Steps 2b and 2c installed uv, graphify, Chromium, the CLIProxyAPI binary and the skills unless --skip-install was given.
   The Z.AI MCP servers need the header files that jcode-env writes (item 3).
 EOF
 if [[ "$DRY_RUN" == true ]]; then
