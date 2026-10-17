@@ -6,4 +6,9 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/su - @USER@ -c '@HOME@/.local/bin/jcode update'
+# Run as the user directly: under `su -` jcode update exited at once without checking or logging.
+User=@USER@
+Environment=HOME=@HOME@
+ExecStart=@HOME@/.local/bin/jcode update
+# Record the version that is installed after the run.
+ExecStartPost=@HOME@/.local/bin/jcode version
