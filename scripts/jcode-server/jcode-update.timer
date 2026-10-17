@@ -1,0 +1,11 @@
+# /etc/systemd/system/jcode-update.timer
+[Unit]
+Description=Weekly jcode stable update
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+Unit=jcode-update.service
+
+[Install]
+WantedBy=timers.target

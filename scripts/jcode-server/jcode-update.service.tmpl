@@ -1,0 +1,9 @@
+# /etc/systemd/system/jcode-update.service
+[Unit]
+Description=Update jcode from the stable release channel
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/su - @USER@ -c '@HOME@/.local/bin/jcode update'

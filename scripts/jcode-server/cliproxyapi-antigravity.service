@@ -1,0 +1,14 @@
+# /home/<user>/.config/systemd/user/cliproxyapi-antigravity.service
+# %h is systemd's home specifier, so this unit is user-neutral as written.
+[Unit]
+Description=CLIProxyAPI for Antigravity (127.0.0.1:8317)
+After=network.target
+
+[Service]
+ExecStart=%h/.local/bin/cliproxyapi-antigravity --config %h/.local/share/cliproxyapi-antigravity/config.yaml
+WorkingDirectory=%h/.local/share/cliproxyapi-antigravity
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,22 @@
+# /etc/systemd/system/jcode-server.service
+[Unit]
+Description=jcode agent server (client and gateway transport)
+Wants=network-online.target
+After=network-online.target jcode-env.service
+
+[Service]
+# The server daemonizes. Type=oneshot would let systemd kill the forked daemon
+# as soon as the launcher exits (default KillMode=control-group), which is
+# exactly what silently took the gateway down before.
+Type=forking
+User=@USER@
+Environment=HOME=@HOME@
+Environment=JCODE_RUNTIME_DIR=@HOME@/.jcode/run
+ExecStart=@HOME@/.local/bin/jcode server start
+ExecStop=@HOME@/.local/bin/jcode server stop --force
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

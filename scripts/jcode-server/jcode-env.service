@@ -1,0 +1,17 @@
+# /etc/systemd/system/jcode-env.service
+[Unit]
+Description=Load jcode secrets and configure Tailscale
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+
+[Service]
+Type=oneshot
+# bootstrap.env holds the overridable SSM/Tailscale/user settings (no secrets).
+EnvironmentFile=-/etc/jcode/bootstrap.env
+# This file scopes provider keys to this unit; profile.d handles SSH shells.
+EnvironmentFile=-/etc/jcode/env
+ExecStart=/usr/local/sbin/jcode-load-env
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
