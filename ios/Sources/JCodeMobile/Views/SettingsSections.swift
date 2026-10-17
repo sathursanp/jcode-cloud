@@ -1,75 +1,83 @@
 import JCodeKit
 import SwiftUI
 
-struct SettingsServersSection: View {
+struct SettingsAccountSection: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @Binding var showPairNew: Bool
 
     var body: some View {
         Section {
-            ForEach(model.servers) { server in
-                let isActive = server.id == model.activeServer?.id
-                Button {
-                    model.connect(to: server)
-                    dismiss()
-                } label: {
-                    HStack(spacing: 12) {
-                        LiveDot(active: isActive)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(server.serverName)
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.textPrimary)
-                            Text("\(server.host):\(String(server.port))")
-                                .font(Theme.mono(10))
-                                .foregroundStyle(Theme.textTertiary)
-                        }
-                        Spacer(minLength: 8)
-                        if isActive {
-                            Image(systemName: "checkmark")
-                                .font(Theme.icon(13, weight: .semibold))
-                                .foregroundStyle(Theme.accent)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .listRowBackground(Theme.surface)
-                .accessibilityLabel(server.serverName)
-                .accessibilityValue(isActive ? "Connected" : "")
-                .accessibilityHint("Connects to this server")
-                .accessibilityAddTraits(isActive ? [.isSelected] : [])
-                .swipeActions {
-                    Button(role: .destructive) {
-                        model.removeServer(server)
-                    } label: {
-                        Label("Remove", systemImage: "trash")
-                    }
-                    .tint(Theme.error)
-                }
+            row("Signed in as", model.account?.username ?? "Loading", systemName: "person.crop.circle", color: Theme.accent)
+            row("Server", model.activeServer?.gateway.cloudBaseURL.absoluteString ?? "unknown", systemName: "server.rack", color: Theme.graphViolet)
+            if let account = model.account {
+                usageRow("Tokens today", used: account.usage.day.total, cap: account.caps.dailyTokens)
+                usageRow("Tokens this month", used: account.usage.month.total, cap: account.caps.monthlyTokens)
             }
-            Button { showPairNew = true } label: {
-                HStack(spacing: 12) {
-                    SettingsIconTile(systemName: "plus", color: Theme.accent)
-                    Text("Pair new server")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Theme.accent)
-                }
-                .frame(minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+            Button(role: .destructive) {
+                Task { await model.signOut() }
+            } label: {
+                Text("Log out of this device")
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: 44, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .foregroundStyle(Theme.error)
             .listRowBackground(Theme.surface)
-            .accessibilityHint("Opens pairing to add a server")
+            .accessibilityHint("Revokes this device's sign-in and returns to the sign-in screen")
         } header: {
-            Eyebrow("Servers")
+            Eyebrow("Account")
         } footer: {
-            Text("Swipe left on a server to remove it.")
+            Text("Logging out revokes this device's token. Other devices stay signed in.")
                 .font(.footnote)
                 .foregroundStyle(Theme.textTertiary)
         }
+    }
+
+    private func row(_ label: String, _ value: String, systemName: String, color: Color) -> some View {
+        HStack(spacing: 12) {
+            SettingsIconTile(systemName: systemName, color: color)
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(Theme.textPrimary)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(Theme.mono(12))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .frame(minHeight: 44)
+        .listRowBackground(Theme.surface)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Tokens used in a period against its cap. A nil cap is unlimited.
+    private func usageRow(_ label: String, used: Int, cap: Int?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Text(label)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer(minLength: 8)
+                Text(usageText(used: used, cap: cap))
+                    .font(Theme.mono(12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+            }
+            if let cap, cap > 0 {
+                ProgressView(value: Double(min(used, cap)), total: Double(cap))
+                    .tint(used >= cap ? Theme.error : Theme.accent)
+            }
+        }
+        .padding(.vertical, 4)
+        .listRowBackground(Theme.surface)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func usageText(used: Int, cap: Int?) -> String {
+        guard let cap else { return "\(used.formatted()) · no cap" }
+        return "\(used.formatted()) of \(cap.formatted())"
     }
 }
 

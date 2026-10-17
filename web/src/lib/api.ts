@@ -4,7 +4,8 @@ import sessionsMock from "../../mocks/sessions.json";
 import telemetryGraph from "../../mocks/telemetry.json";
 import tokensMock from "../../mocks/tokens.json";
 import usageMock from "../../mocks/usage.json";
-import gatewayTokenMock from "../../mocks/gateway-token.json";
+import { redirectToLogin } from "@/lib/auth-redirect";
+import gatewayFocusMock from "../../mocks/gateway-focus.json";
 import healthMock from "../../mocks/health.json";
 import sessionDetailMock from "../../mocks/session-detail.json";
 import modelsMock from "../../mocks/models.json";
@@ -280,10 +281,34 @@ export interface SessionsResponse {
   revision?: string;
 }
 
-export interface GatewayTokenResponse {
-  token: string;
+export interface TokenUsageCounts {
+  input: number;
+  output: number;
+  total: number;
+}
+
+/** `GET /auth/me`. A cap of `null` means unlimited. */
+export interface AuthMeResponse {
+  username: string;
+  usage: { day: TokenUsageCounts; month: TokenUsageCounts };
+  caps: { daily_tokens: number | null; monthly_tokens: number | null };
+}
+
+/** `GET /gateway/focus`: the session the gateway attaches to when a subscribe names none. */
+export interface GatewayFocusResponse {
   session_id: string | null;
-  gateway_ws: string;
+}
+
+export interface AuthLoginResponse {
+  username: string;
+}
+
+export interface AuthDevice {
+  id: string | number;
+  name: string;
+  kind: string;
+  created_at: string;
+  last_used_at: string | null;
 }
 
 export interface GraphNode {
@@ -405,18 +430,64 @@ async function apiError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, detail || `API request failed (${response.status})`);
 }
 
-async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+interface RequestOptions {
+  /** The login call itself answers 401 for bad credentials and must not bounce the page. */
+  allowUnauthenticated?: boolean;
+}
+
+/** Throws the API error for a failed response. A 401 on any `/api/v2` call sends the browser to login first. */
+async function failedResponse(response: Response, options: RequestOptions = {}): Promise<ApiError> {
+  if (response.status === 401 && !options.allowUnauthenticated) redirectToLogin();
+  return apiError(response);
+}
+
+async function fetchJson<T>(path: string, init?: RequestInit, options: RequestOptions = {}): Promise<T> {
   const response = await fetch(`/api/v2${path}`, {
+    credentials: "same-origin",
     ...init,
     headers: { Accept: "application/json", ...(init?.headers ?? {}) },
   });
 
   if (!response.ok) {
-    throw await apiError(response);
+    throw await failedResponse(response, options);
   }
 
   return response.json() as Promise<T>;
 }
+
+const MOCK_AUTH_ME: AuthMeResponse = {
+  username: "admin",
+  usage: {
+    day: { input: 120_000, output: 30_000, total: 150_000 },
+    month: { input: 2_400_000, output: 610_000, total: 3_010_000 },
+  },
+  caps: { daily_tokens: 2_000_000, monthly_tokens: null },
+};
+
+const MOCK_AUTH_DEVICES: AuthDevice[] = [
+  { id: 1, name: "Mock browser", kind: "web", created_at: "2026-10-01T09:00:00Z", last_used_at: "2026-10-16T08:30:00Z" },
+];
+
+const authApi = {
+  login: (username: string, password: string) =>
+    MOCKS_ENABLED
+      ? Promise.resolve<AuthLoginResponse>({ username })
+      : fetchJson<AuthLoginResponse>("/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password, client: "web" }),
+      }, { allowUnauthenticated: true }),
+  logout: () =>
+    MOCKS_ENABLED
+      ? Promise.resolve({ ok: true })
+      : fetchJson<{ ok: boolean }>("/auth/logout", { method: "POST" }, { allowUnauthenticated: true }),
+  me: () => (MOCKS_ENABLED ? Promise.resolve(MOCK_AUTH_ME) : fetchJson<AuthMeResponse>("/auth/me")),
+  devices: () => (MOCKS_ENABLED ? Promise.resolve(MOCK_AUTH_DEVICES) : fetchJson<AuthDevice[]>("/auth/devices")),
+  revokeDevice: (id: string | number) =>
+    MOCKS_ENABLED
+      ? Promise.resolve({ ok: true })
+      : fetchJson<{ ok: boolean }>(`/auth/devices/${encodeURIComponent(String(id))}`, { method: "DELETE" }),
+};
 
 function encodeBrainPath(path: string): string {
   return path.split("/").map(encodeURIComponent).join("/");
@@ -615,13 +686,14 @@ export const api = {
   attachmentDownloadUrl: (sessionId: string, id: string) =>
     `/api/v2/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(id)}/download`,
   deleteAttachment: async (sessionId: string, id: string) => {
-    const response = await fetch(`/api/v2/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(id)}?confirmed=true`, { method: "DELETE" });
-    if (!response.ok) throw await apiError(response);
+    const response = await fetch(`/api/v2/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(id)}?confirmed=true`, { method: "DELETE", credentials: "same-origin" });
+    if (!response.ok) throw await failedResponse(response);
   },
-  gatewayToken: () =>
+  gatewayFocus: () =>
     MOCKS_ENABLED
-      ? Promise.resolve(gatewayTokenMock as GatewayTokenResponse)
-      : fetchJson<GatewayTokenResponse>("/gateway-token", { method: "POST" }),
+      ? Promise.resolve(gatewayFocusMock as GatewayFocusResponse)
+      : fetchJson<GatewayFocusResponse>("/gateway/focus"),
+  auth: authApi,
   graph: (name: GraphName) =>
     MOCKS_ENABLED
       ? Promise.resolve(mockGraphs[name] ?? { nodes: [], links: [] })

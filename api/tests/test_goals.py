@@ -11,6 +11,18 @@ from api.main import create_app
 
 
 PARENT = "session_parent_1_aaaa"
+JUDGE = "session_judge_9_cccc"
+
+
+class _FakeAccounting:
+    def __init__(self, capped=None):
+        self.capped = capped
+
+    def cap_exceeded(self):
+        return self.capped
+
+    def record_tokens(self, input, output):
+        pass
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\nfake-png-bytes").decode()
 
 
@@ -45,6 +57,8 @@ def env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(goals, "message_sender", fake_sender)
     monkeypatch.setattr(goals, "judge_runner", fake_judge)
+    monkeypatch.setattr(goals, "accounting", _FakeAccounting())
+    monkeypatch.setattr(sessions, "accounting", _FakeAccounting())
     goals._judging.clear()
     return {"dir": session_dir, "sent": sent, "verdicts": verdicts, "client": TestClient(create_app())}
 
@@ -220,3 +234,123 @@ def test_image_endpoint_serves_inline_bytes(env):
     assert client.get(f"/api/v2/sessions/{session_id}/images/99/0").status_code == 404
     messages_page = client.get(f"/api/v2/sessions/{session_id}/messages").json()
     assert messages_page["messages"][0]["tool_calls"][0]["images"][0]["media_type"] == "image/png"
+
+
+class _JudgeSocket:
+    """Scripted judge socket: items that are exceptions are raised by recv_json."""
+
+    def __init__(self, events):
+        from types import SimpleNamespace
+
+        self.sock = SimpleNamespace(settimeout=lambda value: None)
+        self.events = list(events)
+        self.sent = []
+        self.closed = False
+
+    def send_json(self, value):
+        self.sent.append(value)
+
+    def recv_json(self):
+        event = self.events.pop(0)
+        if isinstance(event, BaseException):
+            raise event
+        return event
+
+    def close(self):
+        self.closed = True
+
+
+def _use_real_judge(monkeypatch):
+    monkeypatch.setattr(goals, "judge_runner", goals._gateway_judge)
+    monkeypatch.setattr(goals, "JUDGE_POLL_SECS", 0)
+    monkeypatch.setattr(goals.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(sessions, "_gateway_subscribe", lambda *args, **kwargs: JUDGE)
+    monkeypatch.setattr(sessions, "_gateway_action_request", lambda *args, **kwargs: None)
+    monkeypatch.setattr(goals, "_transcript_excerpt", lambda session_id: "excerpt")
+
+
+def test_judge_reattaches_after_socket_drop_and_reads_reply(env, monkeypatch):
+    _set(env["client"])
+    _use_real_judge(monkeypatch)
+    first = _JudgeSocket([sessions.GatewayError("gateway connection lost: reset")])
+    second = _JudgeSocket(
+        [
+            {"type": "history", "id": 1, "activity": {"is_processing": True}, "messages": []},
+            {
+                "type": "history",
+                "id": 1,
+                "activity": {"is_processing": False},
+                "messages": [{"role": "assistant", "content": "CONTINUE: fix the test"}],
+            },
+        ]
+    )
+    reattached = []
+
+    def connect_and_subscribe(working_dir, session_id, timeout=8):
+        reattached.append(session_id)
+        return second
+
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: first)
+    monkeypatch.setattr(sessions, "_connect_and_subscribe", connect_and_subscribe)
+
+    goals.on_turn_end(PARENT, "ok", background=False)
+
+    assert reattached == [JUDGE]
+    assert first.closed and second.closed
+    goal = goals.load_goal(PARENT)
+    assert goal["last_verdict"] == "CONTINUE" and goal["turns"] == 1
+    assert "fix the test" in env["sent"][-1][1]
+
+
+def test_judge_reraises_original_error_when_reattach_fails(env, monkeypatch):
+    _set(env["client"])
+    _use_real_judge(monkeypatch)
+    first = _JudgeSocket([sessions.GatewayError("gateway connection lost: reset")])
+    monkeypatch.setattr(sessions, "_gateway_connect", lambda timeout=8: first)
+
+    def refuse(working_dir, session_id, timeout=8):
+        raise sessions.GatewayError("gateway socket closed")
+
+    monkeypatch.setattr(sessions, "_connect_and_subscribe", refuse)
+
+    with pytest.raises(sessions.GatewayError, match="connection lost: reset"):
+        goals._gateway_judge(goals.load_goal(PARENT))
+    assert first.closed
+
+
+def test_judge_error_sends_retry_nudge_and_counts_failure(env):
+    _set(env["client"])
+    env["verdicts"].extend([RuntimeError("boom"), RuntimeError("boom")])
+
+    goals.on_turn_end(PARENT, "ok", background=False)
+
+    goal = goals.load_goal(PARENT)
+    assert goal["status"] == "active" and goal["judge_failures"] == 1
+    assert goal["last_reason"].startswith("Judge error")
+    # The empty-steps continue keeps the session turning so the next turn-end re-runs the judge.
+    assert len(env["sent"]) == 2
+    assert env["sent"][-1][1].startswith(goals.CONTINUE_PREFIX)
+    assert "Next steps from the judge:\nKeep working toward the goal" in env["sent"][-1][1]
+
+
+def test_usage_cap_pauses_goal_instead_of_continuing(env, monkeypatch):
+    _set(env["client"])
+    monkeypatch.setattr(goals, "accounting", _FakeAccounting("daily"))
+    env["verdicts"].append("CONTINUE: keep going")
+
+    goals.on_turn_end(PARENT, "ok", background=False)
+
+    goal = goals.load_goal(PARENT)
+    assert goal["status"] == "paused"
+    assert goal["last_reason"] == "Usage cap reached (daily)"
+    assert len(env["sent"]) == 1  # only the kickoff from before the cap
+
+
+def test_usage_cap_blocks_kickoff(env, monkeypatch):
+    monkeypatch.setattr(goals, "accounting", _FakeAccounting("monthly"))
+
+    goal = _set(env["client"])
+
+    assert env["sent"] == []
+    assert goal["status"] == "paused" and goal["last_reason"] == "Usage cap reached (monthly)"
+

@@ -729,18 +729,110 @@ public struct CloudModelsResponse: Codable, Equatable, Sendable {
     }
 }
 
-public struct CloudGatewayTokenResponse: Codable, Equatable, Sendable {
+/// `POST /api/v2/auth/login` with `client: "device"`: this device's bearer token.
+public struct CloudAuthLoginResponse: Codable, Equatable, Sendable {
     public var token: String
-    public var sessionId: String?
-    public var gatewayWs: String
 
-    private enum CodingKeys: String, CodingKey { case token, sessionId = "session_id", gatewayWs = "gateway_ws" }
+    private enum CodingKeys: String, CodingKey { case token }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         token = c.value(String.self, forKey: .token, default: "")
+    }
+}
+
+/// `GET /api/v2/gateway/focus`: the server's focused session, if any.
+public struct CloudGatewayFocusResponse: Codable, Equatable, Sendable {
+    public var sessionId: String?
+
+    private enum CodingKeys: String, CodingKey { case sessionId = "session_id" }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
         sessionId = c.optional(String.self, forKey: .sessionId)
-        gatewayWs = c.value(String.self, forKey: .gatewayWs, default: "")
+    }
+}
+
+/// Tokens used in one period (a UTC day or month).
+public struct CloudAuthUsagePeriod: Codable, Equatable, Sendable {
+    public var input: Int
+    public var output: Int
+    public var total: Int
+
+    private enum CodingKeys: String, CodingKey { case input, output, total }
+
+    public init(input: Int = 0, output: Int = 0, total: Int = 0) {
+        self.input = input
+        self.output = output
+        self.total = total
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        input = c.value(Int.self, forKey: .input, default: 0)
+        output = c.value(Int.self, forKey: .output, default: 0)
+        total = c.value(Int.self, forKey: .total, default: 0)
+    }
+}
+
+public struct CloudAuthUsage: Codable, Equatable, Sendable {
+    public var day: CloudAuthUsagePeriod
+    public var month: CloudAuthUsagePeriod
+
+    private enum CodingKeys: String, CodingKey { case day, month }
+
+    public init(day: CloudAuthUsagePeriod = CloudAuthUsagePeriod(), month: CloudAuthUsagePeriod = CloudAuthUsagePeriod()) {
+        self.day = day
+        self.month = month
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        day = c.value(CloudAuthUsagePeriod.self, forKey: .day, default: CloudAuthUsagePeriod())
+        month = c.value(CloudAuthUsagePeriod.self, forKey: .month, default: CloudAuthUsagePeriod())
+    }
+}
+
+/// Token caps. A nil cap means unlimited.
+public struct CloudAuthCaps: Codable, Equatable, Sendable {
+    public var dailyTokens: Int?
+    public var monthlyTokens: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case dailyTokens = "daily_tokens", monthlyTokens = "monthly_tokens"
+    }
+
+    public init(dailyTokens: Int? = nil, monthlyTokens: Int? = nil) {
+        self.dailyTokens = dailyTokens
+        self.monthlyTokens = monthlyTokens
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dailyTokens = c.optional(Int.self, forKey: .dailyTokens)
+        monthlyTokens = c.optional(Int.self, forKey: .monthlyTokens)
+    }
+}
+
+/// `GET /api/v2/auth/me`: the signed-in user with usage against caps.
+public struct CloudAuthMe: Codable, Equatable, Sendable {
+    public var username: String
+    public var usage: CloudAuthUsage
+    public var caps: CloudAuthCaps
+
+    private enum CodingKeys: String, CodingKey { case username, usage, caps }
+
+    public init(username: String, usage: CloudAuthUsage = CloudAuthUsage(), caps: CloudAuthCaps = CloudAuthCaps()) {
+        self.username = username
+        self.usage = usage
+        self.caps = caps
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        username = c.value(String.self, forKey: .username, default: "")
+        usage = c.value(CloudAuthUsage.self, forKey: .usage, default: CloudAuthUsage())
+        caps = c.value(CloudAuthCaps.self, forKey: .caps, default: CloudAuthCaps())
     }
 }
 

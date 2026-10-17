@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 import pytest
 
-from api import gateway_token, graphs, sessions, tokens, usage
+from api import graphs, sessions, tokens, usage
 from api.main import create_app
 from api.models import SessionActionRequest
 
@@ -21,7 +21,6 @@ def test_health_is_typed_json():
     assert health.status_code == 200
     assert set((body := health.json())) >= {"status", "version", "uptime_secs", "commit"}
     assert body["status"] == "live"
-
 
 
 def test_usage_and_tokens_have_structural_parity_with_captured_fixtures(monkeypatch):
@@ -50,19 +49,9 @@ def test_usage_and_tokens_have_structural_parity_with_captured_fixtures(monkeypa
     assert tokens_body["series"][0]["day"] == old_tokens["days"][0]["date"]
 
 
-def test_gateway_graph_and_sessions_routes(monkeypatch, tmp_path):
-    token_file = tmp_path / "token"
-    focused_file = tmp_path / "focused"
+def test_graph_and_sessions_routes(monkeypatch, tmp_path):
     session_dir = tmp_path / "sessions"
     session_dir.mkdir()
-    token_file.write_text("secret-token\n", encoding="utf-8")
-    focused_id = "session_focus_1700000000000_ab"
-    (session_dir / f"{focused_id}.json").write_text('{"status":"Active"}', encoding="utf-8")
-    focused_file.write_text(focused_id, encoding="utf-8")
-    monkeypatch.setattr(gateway_token, "TOKEN_FILE", str(token_file))
-    monkeypatch.setattr(gateway_token, "FOCUSED_SESSION_FILE", str(focused_file))
-    monkeypatch.setattr(gateway_token, "GATEWAY_WS", "ws://gateway.test:7643/ws")
-    monkeypatch.setattr(gateway_token, "_focused_attachable_session", lambda focused, sessions_dir=None: sessions._focused_attachable_session(focused, str(session_dir)))
 
     graph_dir = tmp_path / "graphs"
     graph_dir.mkdir()
@@ -76,13 +65,6 @@ def test_gateway_graph_and_sessions_routes(monkeypatch, tmp_path):
     monkeypatch.setattr(sessions, "INTERNAL_PIDS_DIR", str(tmp_path / "internal"))
 
     client = TestClient(create_app())
-    gateway = client.post("/api/v2/gateway-token")
-    assert gateway.status_code == 200
-    assert gateway.json() == {
-        "token": "secret-token",
-        "session_id": focused_id,
-        "gateway_ws": "ws://gateway.test:7643/ws",
-    }
     graph = client.get("/api/v2/graphs/jcode")
     assert graph.status_code == 200
     assert graph.json() == {"nodes": [], "links": []}
@@ -94,55 +76,6 @@ def test_gateway_graph_and_sessions_routes(monkeypatch, tmp_path):
     assert graphs.graph_names() == {"jcode", "telemetry"}
     assert client.get("/api/v2/graphs/unknown").status_code == 404
     assert client.get("/api/v2/sessions?limit=1").status_code == 200
-
-
-@pytest.mark.parametrize("focused_status", ["missing", "Closed"])
-def test_gateway_token_falls_back_to_latest_session(monkeypatch, tmp_path, focused_status):
-    token_file = tmp_path / "token"
-    focused_file = tmp_path / "focused"
-    session_dir = tmp_path / "sessions"
-    session_dir.mkdir()
-    token_file.write_text("secret-token\n", encoding="utf-8")
-    focused_id = "session_closed_1700000001000_cd"
-    latest_id = "session_latest_1700000002000_ab"
-
-    def write_snapshot(session_id, status, updated_at):
-        snapshot = {
-            "id": session_id,
-            "parent_id": None,
-            "title": session_id,
-            "created_at": "2026-09-26T00:00:00Z",
-            "updated_at": updated_at,
-            "messages": [],
-            "provider_key": "openai",
-            "model": "test-model",
-            "reasoning_effort": "",
-            "working_dir": "/tmp/project",
-            "short_name": session_id,
-            "status": status,
-            "last_active_at": updated_at,
-            "is_debug": False,
-            "saved": False,
-        }
-        (session_dir / f"{session_id}.json").write_text(json.dumps(snapshot), encoding="utf-8")
-
-    if focused_status != "missing":
-        write_snapshot(focused_id, focused_status, "2026-09-26T00:00:00Z")
-        focused_file.write_text(focused_id, encoding="utf-8")
-    write_snapshot(latest_id, "Active", "2026-09-27T00:00:00Z")
-
-    monkeypatch.setattr(sessions, "SESSIONS_DB", str(tmp_path / "missing.sqlite3"))
-    monkeypatch.setattr(sessions, "ACTIVE_PIDS_DIR", str(tmp_path / "active"))
-    monkeypatch.setattr(sessions, "INTERNAL_PIDS_DIR", str(tmp_path / "internal"))
-    monkeypatch.setattr(sessions, "_scan_session_processes", lambda _items, **_kwargs: None)
-
-    result = gateway_token.read_gateway_token(
-        token_file=str(token_file),
-        focused_session_file=str(focused_file),
-        sessions_dir=str(session_dir),
-    )
-
-    assert result["session_id"] == latest_id
 
 
 def test_session_detail_validates_ids_and_reports_missing_files(monkeypatch, tmp_path):
@@ -581,37 +514,15 @@ def test_host_guard_allows_loopback_and_tailnet_hosts(host):
         "https://device.tailabc.ts.net",
     ],
 )
-def test_origin_guard_allows_loopback_and_tailnet_origins(origin, monkeypatch):
-    monkeypatch.setattr(
-        gateway_token,
-        "read_gateway_token",
-        lambda gateway_ws: {"token": "test-token", "gateway_ws": gateway_ws},
-    )
-    response = TestClient(create_app()).post("/api/v2/gateway-token", headers={"Origin": origin})
+def test_origin_guard_allows_loopback_and_tailnet_origins(origin):
+    response = TestClient(create_app()).post("/api/v2/auth/logout", headers={"Origin": origin})
     assert response.status_code == 200
-    assert response.headers["cache-control"] == "no-store"
 
 
-def test_origin_guard_allows_missing_origin_and_gateway_token_is_not_stored(monkeypatch):
-    monkeypatch.setattr(
-        gateway_token,
-        "read_gateway_token",
-        lambda gateway_ws: {"token": "test-token", "gateway_ws": gateway_ws},
-    )
-    response = TestClient(create_app()).post("/api/v2/gateway-token")
-    assert response.status_code == 200
-    assert response.headers["cache-control"] == "no-store"
-
-
-def test_request_guard_rejects_external_origin_and_host(monkeypatch):
-    monkeypatch.setattr(
-        gateway_token,
-        "read_gateway_token",
-        lambda **kwargs: pytest.fail("disallowed origin reached gateway token handler"),
-    )
+def test_request_guard_rejects_external_origin_and_host():
     client = TestClient(create_app())
 
-    origin = client.post("/api/v2/gateway-token", headers={"Origin": "https://evil.example.com"})
+    origin = client.post("/api/v2/auth/logout", headers={"Origin": "https://evil.example.com"})
     host = client.get("/api/v2/health", headers={"Host": "evil.example.com"})
 
     assert origin.status_code == 403
@@ -652,13 +563,6 @@ def test_host_guard_rejects_when_any_x_forwarded_host_entry_is_disallowed():
     )
     assert response.status_code == 403
     assert response.json() == {"detail": "Forbidden host"}
-
-
-def test_gateway_token_error_keeps_500_and_no_store(monkeypatch):
-    monkeypatch.setattr(gateway_token, "read_gateway_token", lambda **kwargs: {"error": "missing"})
-    response = TestClient(create_app()).post("/api/v2/gateway-token")
-    assert response.status_code == 500
-    assert response.headers["cache-control"] == "no-store"
 
 
 def test_sessions_route_passes_query_limit_and_revision(monkeypatch, tmp_path):

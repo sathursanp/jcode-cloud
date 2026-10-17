@@ -1,22 +1,22 @@
 import JCodeKit
 import SwiftUI
 
-/// Settings sheet: paired servers, appearance, notifications and app/server info.
+/// Settings sheet: account (usage against caps, log out), appearance, notifications and app/server info.
 /// Native `List` restyled to tokens: `background` canvas, `surface` rows, `border` separators, eyebrow headers.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State var showPairNew = false
     @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
 
     var body: some View {
         NavigationStack {
             List {
-                SettingsServersSection(showPairNew: $showPairNew)
+                SettingsAccountSection()
                 SettingsAppearanceSection()
                 SettingsNotificationsSection()
                 SettingsInfoSection()
             }
+            .task { await model.refreshAccount() }
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .listStyle(.insetGrouped)
@@ -33,21 +33,9 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(appearance.colorScheme)
-        .sheet(isPresented: $showPairNew) {
-            NavigationStack {
-                PairingView()
-                    .background(Theme.background)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { showPairNew = false }
-                                .foregroundStyle(Theme.accent)
-                        }
-                    }
-            }
-            .preferredColorScheme(appearance.colorScheme)
-        }
-        .onChange(of: model.activeServer?.id) {
-            showPairNew = false
+        .onChange(of: model.activeServer == nil) { _, signedOut in
+            // Logging out, or a rejected token, returns the app to the sign-in screen.
+            if signedOut { dismiss() }
         }
     }
 }

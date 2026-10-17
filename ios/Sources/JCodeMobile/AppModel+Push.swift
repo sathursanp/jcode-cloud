@@ -66,10 +66,10 @@ extension AppModel {
         if let previousID, previousID != server.id,
             let previous = servers.first(where: { $0.id == previousID })
         {
-            try? await CloudAPIClient(gateway: previous.gateway).unregisterPushDevice(token: token)
+            try? await CloudAPIClient(gateway: previous.gateway, bearerToken: previous.token).unregisterPushDevice(token: token)
         }
         do {
-            let device = try await CloudAPIClient(gateway: server.gateway).registerPushDevice(
+            let device = try await CloudAPIClient(gateway: server.gateway, bearerToken: server.token).registerPushDevice(
                 token: token, environment: Self.pushEnvironment, events: pushEvents)
             UserDefaults.standard.set(server.id, forKey: Self.pushServerKey)
             pushConfigured = device.configured
@@ -88,7 +88,7 @@ extension AppModel {
         guard UserDefaults.standard.string(forKey: Self.pushServerKey) == credential.id,
             let token = UserDefaults.standard.string(forKey: Self.pushTokenKey)
         else { return }
-        try? await CloudAPIClient(gateway: credential.gateway).unregisterPushDevice(token: token)
+        try? await CloudAPIClient(gateway: credential.gateway, bearerToken: credential.token).unregisterPushDevice(token: token)
         UserDefaults.standard.removeObject(forKey: Self.pushServerKey)
     }
 

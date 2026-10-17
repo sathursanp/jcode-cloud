@@ -122,6 +122,7 @@ extension AppModel {
                     $0.error = nil
                 }
             } catch {
+                signOutIfUnauthorized(error)
                 markAttachmentFailed(id, error.localizedDescription)
             }
         }
@@ -201,7 +202,7 @@ extension AppModel {
                 cloudState.errorMessage = result.detail ?? "Action failed."
             }
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
         await hydrateSession(sessionID: sessionID)
         return succeeded

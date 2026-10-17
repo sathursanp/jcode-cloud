@@ -43,6 +43,9 @@ class Settings:
     goals_dir: str = "/home/ubuntu/.jcode/goals"
     goal_judge_model: str = "claude:claude-opus-5-5"
     goal_judge_effort: str = "high"
+    auth_db: str = "/home/ubuntu/.jcode/cloud-auth.sqlite3"
+    allowed_hosts: tuple[str, ...] = ()
+    public_origins: tuple[str, ...] = ()
     push_devices: str = "/home/ubuntu/.jcode/push-devices.json"
 
 
@@ -58,6 +61,11 @@ def _float_env(name: str, default: float) -> float:
         return float(os.environ.get(name, default))
     except (TypeError, ValueError):
         return default
+
+
+def _list_env(name: str) -> tuple[str, ...]:
+    raw = os.environ.get(name, "")
+    return tuple(item.strip().lower() for item in raw.split(",") if item.strip())
 
 
 def load_settings() -> Settings:
@@ -107,6 +115,9 @@ def load_settings() -> Settings:
         goals_dir=os.environ.get("JCODE_GOALS_DIR", Settings.goals_dir),
         goal_judge_model=os.environ.get("JCODE_GOAL_JUDGE_MODEL", Settings.goal_judge_model),
         goal_judge_effort=os.environ.get("JCODE_GOAL_JUDGE_EFFORT", Settings.goal_judge_effort),
+        auth_db=os.path.expanduser(os.environ.get("JCODE_AUTH_DB", Settings.auth_db)),
+        allowed_hosts=_list_env("JCODE_ALLOWED_HOSTS"),
+        public_origins=_list_env("JCODE_PUBLIC_ORIGINS"),
         push_devices=os.environ.get("JCODE_PUSH_DEVICES_PATH", Settings.push_devices),
     )
 

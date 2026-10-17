@@ -159,7 +159,7 @@ section.findings code { font-family: var(--font-mono); font-size: 12px; word-bre
 
   <div class="stage">
     <div class="canvas" id="canvas">
-      <svg id="map" role="img" aria-label="Architecture map: clients call the Next.js proxy, which forwards /api/v2 to FastAPI routers and services that read jcode files and talk to the jcode gateway; web and iOS clients also open the gateway WebSocket directly with a token handed out by POST /gateway-token.">
+      <svg id="map" role="img" aria-label="Architecture map: clients call the Next.js proxy, which forwards /api/v2 to FastAPI routers and services that read jcode files and talk to the jcode gateway; web and iOS clients open the gateway WebSocket through the API's /api/v2/gateway/ws proxy, after signing in with POST /auth/login.">
         <defs id="defs"></defs>
         <g id="viewport">
           <g id="lanes"></g>
@@ -342,9 +342,9 @@ function showFlow(f) {
 function intro() {
   insp.innerHTML = `<div class="kicker">Overview</div><h2>Two paths into jcode</h2>
     <p>Every REST call from web and iOS goes through <b>Next.js :8080</b>, which rewrites <span class="mono">/api/v2/*</span> to <b>FastAPI on loopback :8081</b>. FastAPI reads jcode's files and opens its own sockets to the gateway.</p>
-    <p>Live streaming skips the API. Clients get the gateway token from <span class="mono">POST /gateway-token</span> and connect straight to <b>jcode's gateway on :7643</b>.</p>
+    <p>Live streaming goes through the API. Clients open <span class="mono">/api/v2/gateway/ws</span>, and the API relays it to <b>jcode's gateway on :7643</b> with its own device token. Clients never receive a gateway token.</p>
     <p>Two loopback-only side doors exist. The jcode <span class="mono">turn_end</span> hook calls <span class="mono">/internal/turn-end</span> (goals and push), and the Discord bridge has its own <span class="mono">:8090</span> listener.</p>
-    <p>The API has no login; it trusts the network and a Host/Origin allowlist. The gateway does check tokens, against <span class="mono">~/.jcode/devices.json</span>, but the API hands its one device token to any caller.</p>
+    <p>Every /api/v2 route needs a signed-in caller: the session cookie or a per-device Bearer token, except login, health and the loopback turn-end hook. The Host/Origin allowlist still applies first. The gateway checks the API's device token against <span class="mono">~/.jcode/devices.json</span>. Only the API holds that token.</p>
     <h3>Counts</h3><p class="mono">${Object.keys(N).length} nodes · ${E.length} connections · ${E.filter((x) => x.inferred).length} inferred · ${ROUTES.length} REST routes (${ROUTES.filter((x) => !x.callers.length).length} with no caller)</p>
     <h3>Try</h3><p>Pick <b>Auth &amp; live connect</b> above, or click <b>sessions</b> in Services. It is the hub.</p>`;
 }

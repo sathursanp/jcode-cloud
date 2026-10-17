@@ -6,15 +6,7 @@ final class UsagePagerUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        let cloudConnect = app.buttons["Connect to Jcode Cloud"]
-        if cloudConnect.waitForExistence(timeout: 10) {
-            let cloudPreset = app.buttons.matching(
-                NSPredicate(format: "label CONTAINS %@ OR identifier CONTAINS %@", "100.69.126.47", "100.69.126.47")
-            ).firstMatch
-            XCTAssertTrue(cloudPreset.waitForExistence(timeout: 5), "Pairing should offer the 100.69.126.47 host preset")
-            cloudPreset.tap()
-            cloudConnect.tap()
-        }
+        try signInIfNeeded(app)
 
         let dashboardTab = app.buttons["tab_Dashboard"]
         XCTAssertTrue(dashboardTab.waitForExistence(timeout: 20), "Dashboard should be the landing tab")

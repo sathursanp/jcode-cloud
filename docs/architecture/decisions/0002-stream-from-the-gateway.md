@@ -1,6 +1,8 @@
 # 0002. Clients stream directly from the jcode gateway
 
-Status: Accepted (recorded from the existing design)
+> Partly superseded by [0004](0004-login-and-api-front-door.md). Clients no longer open the gateway themselves. They open `/api/v2/gateway/ws` on the API, which relays to the gateway, and the API sends `continue_on_disconnect`. The text below is kept as history.
+
+Status: Partly superseded by [0004](0004-login-and-api-front-door.md)
 
 ## Context
 

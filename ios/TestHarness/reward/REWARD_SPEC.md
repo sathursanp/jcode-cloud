@@ -45,7 +45,7 @@ The dominant category: users touch this app dozens of times per session.
 - `touch_targets` (0.10)   interactive elements >= 44x44pt, adequate spacing.
 - `reachability` (0.08)    primary actions in the comfortable thumb zone.
 - `interaction_cost` (0.12) expected seconds per action for the key flows
-                       (send, interrupt, switch session, change model, pair),
+                       (send, interrupt, switch session, change model, sign in),
                        KLM/Fitts model grounded in real usage logs.
 
 ### C. Visual clarity (weight 0.12) - "easy to parse"

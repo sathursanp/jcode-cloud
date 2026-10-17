@@ -31,3 +31,6 @@ ios/.build/
 ios/*.xcodeproj/
 ios/DerivedData/
 *.xcuserdata/
+
+# Local auth database from the README quick start
+.dev-auth.sqlite3

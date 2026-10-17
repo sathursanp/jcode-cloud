@@ -11,19 +11,24 @@ built against on this machine, without a device, network, or provider cost.
   server gateway. Speaks the exact wire protocol from
   `crates/jcode-base/src/gateway.rs` on one TCP port:
   - `GET /health` -> status/version
-  - `POST /pair` -> token exchange (code `123456` by default)
+  - `POST /pair` -> the jcode gateway's own pairing route (code `123456` by default).
+    The iOS app no longer pairs. The mock serves this route only so the protocol tests can use it.
   - `GET /ws` -> WebSocket upgrade carrying the newline-delimited JSON protocol
+  - the Cloud API slice the iOS app uses: `POST /api/v2/auth/login`
+    (`admin` / `mockpassword` by default), `GET /api/v2/auth/me`,
+    `POST /api/v2/auth/logout`, `GET /api/v2/gateway/focus`, and
+    `GET /api/v2/gateway/ws` (bearer required, 401 otherwise)
   A `message` request triggers a scripted assistant turn (reasoning, text
   deltas, a `bash` tool-call lifecycle, tokens, done). `--push-demo` also pushes
   an out-of-band notification + compaction notice after connect.
 
 - **`protocol_smoke_test.py`** - a stdlib WebSocket/HTTP client that drives the
-  mock and asserts the full happy-path event sequence (pair, subscribe,
+  mock and asserts the full happy-path event sequence (gateway pairing, subscribe,
   history, message stream, set_model). Run it against either the mock or a real
   `jcode` gateway.
 
 - **`run_e2e.sh`** - the one-command pipeline: `swift test` -> build app ->
-  start mock -> smoke test -> boot simulator -> seed a paired credential ->
+  start mock -> smoke test -> boot simulator -> seed a device credential ->
   launch -> screenshot.
 
 ## Usage
@@ -42,11 +47,11 @@ python3 TestHarness/protocol_smoke_test.py --port 7643
 
 ## How auto-connect is seeded
 
-The app stores paired servers in the Keychain, falling back to
+The app keeps its server credential in the Keychain, falling back to
 `Library/Application Support/jcode-servers.json` when the Keychain is
 unavailable (unsigned simulator builds). The harness writes that JSON directly
-into the app's data container so the app auto-connects on launch, bypassing the
-SpringBoard "Open in app?" deep-link confirmation that can't be scripted.
+into the app's data container, so the app connects on launch without going
+through the sign-in screen.
 
 ## Why this exists
 
@@ -112,11 +117,14 @@ aggregator discovers it automatically.
 ## Live Jcode Cloud contract
 
 Run `python3 TestHarness/cloud_contract_smoke_test.py` from `ios/` while the
-Jcode Cloud API and gateway are running. It tries `127.0.0.1:8080`, then
-`127.0.0.1:8081`, and verifies the health, gateway-token, usage, tokens,
-sessions, models, Brain, and `jcode-cloud` graph endpoints. It also authenticates
-to `127.0.0.1:7643/ws` with the returned gateway token, subscribes, and
-gracefully disconnects. The same command checks balanced Swift delimiters,
+Jcode Cloud API is running. The gateway is reached only through the API. It tries `127.0.0.1:8080`, then
+`127.0.0.1:8081`, and verifies the health endpoint. It then signs in with
+`--username`/`--password` (or `JCODE_API_USERNAME`/`JCODE_API_PASSWORD`), checks
+that a wrong password gets 401, and uses the device bearer token for `auth/me`,
+usage, tokens, sessions, models, Brain, `jcode-cloud` graph, and
+`gateway/focus`. It asserts `/api/v2/gateway-token` is gone (404), that every
+route refuses requests without a bearer, that the API gateway WebSocket accepts
+the bearer and refuses an anonymous upgrade, and that logout revokes the token. The same command checks balanced Swift delimiters,
 required Cloud tab/client types, and `ui_lint.py --min 95`.
 
 Run the cross-platform production gate with `./TestHarness/check_production.sh`.

@@ -3,32 +3,34 @@ import Testing
 
 @testable import JCodeKit
 
-// MARK: - Gateway / PairURI
+// MARK: - Gateway (Cloud API endpoints)
 
-@Test func gatewayBuildsEndpoints() {
+@Test func gatewayBuildsCloudEndpoints() {
     let gateway = Gateway(host: "devbox.tailnet.ts.net")
-    #expect(gateway.healthURL.absoluteString == "http://devbox.tailnet.ts.net:7643/health")
-    #expect(gateway.pairURL.absoluteString == "http://devbox.tailnet.ts.net:7643/pair")
-    #expect(gateway.webSocketURL.absoluteString == "ws://devbox.tailnet.ts.net:7643/ws")
+    #expect(gateway.cloudBaseURL.absoluteString == "http://devbox.tailnet.ts.net:8080")
+    #expect(gateway.webSocketURL.absoluteString == "ws://devbox.tailnet.ts.net:8080/api/v2/gateway/ws")
+
+    let secure = Gateway(host: "cloud.example.com", cloudPort: 443, usesTLS: true)
+    #expect(secure.cloudBaseURL.absoluteString == "https://cloud.example.com:443")
+    #expect(secure.webSocketURL.absoluteString == "wss://cloud.example.com:443/api/v2/gateway/ws")
 }
 
-@Test func pairURIParsesQRPayload() {
-    let payload = PairURI.parse("jcode://pair?host=mybox.ts.net&port=7643&code=123456")
-    #expect(payload?.gateway.host == "mybox.ts.net")
-    #expect(payload?.gateway.port == 7643)
-    #expect(payload?.code == "123456")
+@Test func parseServerURLAcceptsHostPortAndScheme() {
+    #expect(Gateway.parseServerURL("mybox.ts.net") == Gateway(host: "mybox.ts.net"))
+    #expect(Gateway.parseServerURL("mybox:9000") == Gateway(host: "mybox", cloudPort: 9000))
+    #expect(
+        Gateway.parseServerURL("https://cloud.example.com")
+            == Gateway(host: "cloud.example.com", cloudPort: 443, usesTLS: true))
+    #expect(Gateway.parseServerURL("  http://mybox.ts.net:8080/ ") == Gateway(host: "mybox.ts.net"))
 }
 
-@Test func pairURIDefaultsPort() {
-    let payload = PairURI.parse("jcode://pair?host=mybox&code=987654")
-    #expect(payload?.gateway.port == Gateway.defaultPort)
-}
-
-@Test func pairURIRejectsGarbage() {
-    #expect(PairURI.parse("https://example.com/pair?host=x&code=1") == nil)
-    #expect(PairURI.parse("jcode://pair?host=&code=1") == nil)
-    #expect(PairURI.parse("jcode://pair?host=x") == nil)
-    #expect(PairURI.parse("not a uri") == nil)
+@Test func parseServerURLRejectsGarbage() {
+    #expect(Gateway.parseServerURL("") == nil)
+    #expect(Gateway.parseServerURL("ftp://mybox") == nil)
+    #expect(Gateway.parseServerURL("https://example.com/api") == nil)
+    #expect(Gateway.parseServerURL("https://user:pw@example.com") == nil)
+    #expect(Gateway.parseServerURL("mybox:0") == nil)
+    #expect(Gateway.parseServerURL("mybox:99999") == nil)
 }
 
 // MARK: - Request encoding (must match crates/jcode-protocol/src/wire.rs)

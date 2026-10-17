@@ -2,15 +2,15 @@
 
 Each flow below follows the code path from the user action to where its data ends up. The same flows can be highlighted on the [interactive map](map.html). File references are to this repo unless marked *jcode*.
 
-- [Auth and live connect (web)](#auth-and-live-connect-web)
-- [iOS pairing](#ios-pairing)
+- [Sign in and live connect (web)](#sign-in-and-live-connect-web)
+- [iOS sign-in](#ios-sign-in)
 - [Send a chat message](#send-a-chat-message)
 - [Goal loop](#goal-loop)
 - [Discord handoff](#discord-handoff)
 - [Save a Brain page](#save-a-brain-page)
 - [Graph rebuild](#graph-rebuild)
 
-## Auth and live connect (web)
+## Sign in and live connect (web)
 
 ```mermaid
 sequenceDiagram
@@ -20,51 +20,57 @@ sequenceDiagram
   participant A as FastAPI :8081
   participant F as ~/.jcode
   participant G as jcode gateway :7643
-  B->>N: POST /api/v2/gateway-token
+  B->>N: POST /api/v2/auth/login {username, password}
   N->>A: rewrite (adds X-Forwarded-*)
   A->>A: tailnet_request_guard: Host / Origin allowlist
-  A->>F: read ui-token, focused session
-  A-->>B: {token, session_id, gateway_ws} (no-store)
-  B->>G: WS ws://<page host>:7643/ws?token=…
-  G->>F: sha256(token) in devices.json?
-  alt unknown token
-    G-->>B: 401 before upgrade
-  else known device
-    G-->>B: 101 Switching Protocols
-    B->>G: {"type":"subscribe", target_session_id, allow_session_takeover}
+  A->>A: scrypt check; new device credential (sha256 stored)
+  A-->>B: device token in the jcode_session cookie (HttpOnly)
+  B->>N: WS /api/v2/gateway/ws (cookie sent with the upgrade)
+  N->>A: proxied upgrade
+  A->>A: authenticate the cookie
+  alt not signed in
+    A-->>B: close, browser goes to /login
+  else signed in
+    A->>F: read ui-token (server side only)
+    A->>G: WS /ws, Authorization: Bearer ui-token
+    G->>F: sha256(ui-token) in devices.json?
+    G-->>A: 101 Switching Protocols
+    B->>A: {"type":"subscribe", target_session_id, allow_session_takeover}
+    A->>G: subscribe (+ continue_on_disconnect)
     G-->>B: history, then streamed events
   end
 ```
 
-- The token is the plaintext token of one paired gateway device. Every browser and the API itself share it. Nothing in this repo or in jcode writes `~/.jcode/ui-token`, so it is set up by hand ([install](../setup/install.md#4-give-the-api-a-gateway-token)).
-- The browser ignores `gateway_ws` in the response and always dials port 7643 on the page's host.
-- Files: `web/src/lib/gateway.ts`, `web/src/lib/gateway-subscribe.ts`, `api/main.py` (`get_gateway_token`), `api/gateway_token.py`; *jcode* `crates/jcode-base/src/gateway.rs`, `gateway/auth.rs`.
+- Login stores only a SHA-256 hash of each device token, and passwords use scrypt (`api/auth.py`). Login attempts are rate limited per client IP and username.
+- The browser never sees the gateway token. `GET /api/v2/gateway/focus` names the session to attach to when a subscribe names none.
+- Files: `web/src/lib/gateway.ts`, `web/src/lib/gateway-url.ts`, `web/src/lib/gateway-subscribe.ts`, `api/auth.py`, `api/main.py` (login, `tailnet_request_guard`, `gateway_focus`), `api/gateway_proxy.py`; *jcode* `crates/jcode-base/src/gateway.rs`, `gateway/auth.rs`.
+- The browser dials `/api/v2/gateway/ws` on its own page host, or on `NEXT_PUBLIC_API_WS_ORIGIN` when that is set (`web/src/lib/gateway-url.ts`).
+- Next forwards the upgrade to the `API_ORIGIN` baked in at `next build` time (default `http://127.0.0.1:8081`), because rewrites are fixed at build. Rebuild after changing it, or point `NEXT_PUBLIC_API_WS_ORIGIN` at the API.
 
-## iOS pairing
+## iOS sign-in
 
 ```mermaid
 sequenceDiagram
   autonumber
-  actor O as Operator
+  actor U as User
   participant P as iPhone (JCodeKit)
+  participant A as jcode Cloud API (via :8080)
   participant G as jcode gateway :7643
   participant D as ~/.jcode/devices.json
-  participant A as jcode Cloud API (via :8080)
-  alt Pair with a code (own device)
-    O->>D: jcode pair → 6-digit code, valid 5 min
-    P->>G: POST /pair {code, device_id, device_name}
-    G->>D: consume code, store sha256 of new token
-    G-->>P: {token}
-  else Connect by host (shared device)
-    P->>A: POST /api/v2/gateway-token
-    A-->>P: shared ui-token
-  end
+  U->>P: username and password
+  P->>A: POST /api/v2/auth/login {client: "device", device_name}
+  A-->>P: {token}, this device's own credential
   P->>P: save token in Keychain
-  P->>G: WS /ws, Authorization: Bearer token
+  P->>A: Cloud calls, Authorization: Bearer token
+  P->>A: POST /api/v2/push/devices (after sign-in only)
+  P->>A: WS /api/v2/gateway/ws, Authorization: Bearer token
+  A->>G: WS /ws with ui-token
   G->>D: validate token hash
 ```
 
-A phone paired with a code is its own device and can be revoked on its own with `jcode pair --revoke <name>`. A phone connected by host shares the web's device.
+- Sign-out calls `POST /auth/logout` after removing the APNs registration, while the token still works.
+- A 401 from the API means the sign-in expired. The app signs the device out and shows the sign-in screen.
+- An operator can list and revoke devices with `api/.venv/bin/python -m api.admin list-devices` and `revoke ID`.
 
 ## Send a chat message
 
@@ -88,8 +94,9 @@ sequenceDiagram
   H->>A: POST /internal/turn-end → push, goal judge
 ```
 
-- The sender's socket doesn't set `continue_on_disconnect`. If it closes before the turn ends (an API restart, or a turn longer than 15 minutes) and no other client is attached, jcode aborts the turn and marks the session Crashed. See [security](../security.md#open-findings).
-- Files: `web/src/components/chat/use-session-chat.ts`, `api/main.py` (`session_action`), `api/sessions.py` (`perform_session_action`, `_send_message_in_background`), `api/attachments.py`.
+- The sender's subscribe sends `continue_on_disconnect: true`, so an API restart or a dropped socket does not abort the turn. Only a jcode daemon restart does. See [remaining gaps](../security.md#remaining-gaps).
+- A `message` action returns `429 Usage cap reached (daily|monthly)` before anything is sent, while a daily or monthly token cap is reached.
+- Files: `web/src/components/chat/use-session-chat.ts`, `api/main.py` (`session_action`), `api/sessions.py` (`perform_session_action`, `_send_message_in_background`), `api/attachments.py`, `api/accounting.py` (caps).
 
 ## Goal loop
 

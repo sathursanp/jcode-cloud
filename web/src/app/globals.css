@@ -500,3 +500,8 @@ select {
     transform: none;
   }
 }
+
+.app-main--bare {
+  margin-left: 0;
+  padding: 0;
+}

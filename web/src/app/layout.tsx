@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import BootScreen from "@/components/shell/BootScreen";
-import IconRail from "@/components/shell/icon-rail";
+import AppFrame from "@/components/shell/app-frame";
 import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import "./globals.css";
 
@@ -17,13 +16,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body>
-        <div className="app-shell">
-          <IconRail />
-          <main id="main-content" className="app-main">
-            {children}
-          </main>
-        </div>
-        <BootScreen />
+        <AppFrame>{children}</AppFrame>
       </body>
     </html>
   );

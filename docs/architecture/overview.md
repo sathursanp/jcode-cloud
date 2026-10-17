@@ -22,16 +22,18 @@ flowchart LR
       FILES[("~/.jcode<br/>sessions, ui-token,<br/>devices.json, config.toml")]
       CLI["jcode CLI"]
     end
+    AUTHDB[("cloud-auth.sqlite3<br/>users, credentials,<br/>caps, usage")]
   end
   EXT["Discord · Apple APNs · Google quota API"]
 
   WEB -- "REST /api/v2/*" --> NEXT
   IOS -- "REST :8080/api/v2/*" --> NEXT
   NEXT -- "rewrite to API_ORIGIN" --> API
-  WEB == "WS :7643/ws?token=" ==> GW
-  IOS == "WS /ws, Bearer token" ==> GW
+  WEB == "WS /api/v2/gateway/ws (cookie)" ==> NEXT
+  IOS == "WS /api/v2/gateway/ws (Bearer)" ==> NEXT
   API == "WS subscribe / message (Bearer ui-token)" ==> GW
   API -- "reads" --> FILES
+  API -- "logins, credentials, caps" --> AUTHDB
   API -- "usage --json, model list --json" --> CLI
   GW -- "spawns after each turn" --> HOOK
   HOOK -- "POST /internal/turn-end" --> API
@@ -42,8 +44,8 @@ flowchart LR
 
 Thick lines carry a gateway credential. Two things about the picture matter most.
 
-1. **REST goes through the API, live streaming does not.** All REST calls go through Next.js to FastAPI. FastAPI reads jcode's files and opens its own short-lived gateway sockets to send messages. Streaming text, tool calls and interrupts reach the browser and the phone over their own WebSocket to the jcode gateway. They get the token for it from `POST /api/v2/gateway-token`.
-2. **There is no login in jcode Cloud.** The API trusts its network: a tailnet, plus a Host/Origin allowlist in `tailnet_request_guard`. The jcode gateway does check tokens, against `~/.jcode/devices.json`, but the API hands its own device token to any caller. See [security](../security.md) and [decision 0001](decisions/0001-trust-the-network.md).
+1. **Every client goes through the API.** REST calls go through Next.js to FastAPI. FastAPI reads jcode's files and opens its own gateway sockets to send messages. Streaming text, tool calls and interrupts reach the browser and the phone over `/api/v2/gateway/ws`, which the API relays to the jcode gateway. The browser and the phone authenticate to the API, and they never receive the gateway token.
+2. **Every browser and phone signs in, and only the API talks to the gateway.** Each client logs in with a username and password and gets its own revocable credential. The API is the only gateway client. It holds one device token (`ui-token`) and uses it on loopback. `tailnet_request_guard` still checks Host and Origin first. jcode checks the token against `~/.jcode/devices.json`. See [security](../security.md) and [decision 0004](decisions/0004-login-and-api-front-door.md).
 
 ## Layers
 
@@ -51,10 +53,10 @@ Thick lines carry a gateway credential. Two things about the picture matter most
 |---|---|---|
 | Clients | Dashboard, Chat, Brain, Graphs pages; iOS app; jcode `turn_end` hook; systemd graph timer | `web/src/app`, `web/src/components`, `ios/Sources`, `scripts/` |
 | Client SDK | `lib/api.ts` (REST), `lib/gateway.ts` (socket), Brain/Graph fetch clients, `CloudAPIClient`, `Transport` | `web/src/lib`, `web/src/components/*/…-client.ts`, `ios/Sources/JCodeKit` |
-| Edge and guards | Next.js rewrite, `tailnet_request_guard`, loopback-only checks, `:8090` listener | `web/next.config.ts`, `api/main.py`, `api/handoff.py` |
-| API routes | 45 routes under `/api/v2` | [API reference](../api/reference.md) |
-| Services | sessions (reader + gateway client), usage, tokens, goals, push, brain, graphs, attachments, Discord bridge | `api/*.py` |
-| Data and external | jcode files and gateway, Brain git repo, graphs dir, Discord, APNs, Google | `~/.jcode/*`, `JCODE_BRAIN_DIR`, `JCODE_GRAPHS_DIR` |
+| Edge and guards | Next.js rewrite, `tailnet_request_guard` (Host, Origin and the login check), loopback-only checks, `:8090` listener | `web/next.config.ts`, `api/main.py`, `api/auth.py`, `api/handoff.py` |
+| API routes | 50 operations on 41 paths under `/api/v2`, counted from [`openapi.json`](../api/openapi.json). The gateway WebSocket proxy is not counted. | [API reference](../api/reference.md) |
+| Services | auth (login, credentials, rate limit), accounting (caps and usage ledger), sessions (reader + gateway client), usage, tokens, goals, push, brain, graphs, attachments, Discord bridge | `api/*.py` |
+| Data and external | jcode files and gateway, auth database, Brain git repo, graphs dir, Discord, APNs, Google | `~/.jcode/*`, `JCODE_AUTH_DB`, `JCODE_BRAIN_DIR`, `JCODE_GRAPHS_DIR` |
 
 ## Background work inside the API process
 
@@ -62,7 +64,7 @@ The API is one uvicorn process. These run inside it as threads:
 
 - **Discord bridge** (`api/handoff.py`): a Discord gateway thread, a live-card loop, and the `:8090` listener. All start in the FastAPI lifespan. Turn them off with `JCODE_HANDOFF_ENABLED=0`.
 - **Push watcher** (`api/push.py`): lists sessions every 15 s and reports running → crashed/stopped. Turn it off with `JCODE_PUSH_WATCHER=0`.
-- **Message sender** (`sessions._send_message_in_background`): one thread per sent message. It holds a gateway socket until the turn's `done`, for up to 15 minutes.
+- **Message sender** (`sessions._send_message_in_background`): one thread per sent message. It holds a gateway socket until the turn's `done`, for up to 15 minutes. Its subscribe sends `continue_on_disconnect`, so an API restart does not abort the turn. Only a jcode daemon restart does; see [remaining gaps](../security.md#remaining-gaps).
 - **Goal judge** (`goals.run_judge_cycle`): one thread per judged turn. It runs a separate judge session.
 - **Usage and token refresh**: background recomputes behind short caches.
 - **Graph rebuild worker**: one serial worker that runs `scripts/graph_refresh.py` as a subprocess.

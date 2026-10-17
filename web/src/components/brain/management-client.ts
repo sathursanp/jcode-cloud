@@ -28,14 +28,25 @@ export class BrainManagementError extends Error {
   }
 }
 
+// Same behaviour as redirectToLogin in lib/auth-redirect.ts. It is inlined because node --test, which runs this
+// module's tests, cannot resolve the "@/" alias that the shared helper is imported through.
+function sendToLogin(): void {
+  if (typeof window === "undefined") return;
+  const { pathname, search } = window.location;
+  if (pathname === "/login" || pathname.startsWith("/login/")) return;
+  window.location.replace(`/login?next=${encodeURIComponent(`${pathname}${search}`)}`);
+}
+
 async function request<T>(path: string, method = "GET", body?: object): Promise<T> {
   const response = await fetch(`/api/v2/brain${path}`, {
     method,
+    credentials: "same-origin",
     cache: "no-store",
     headers: { Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   if (!response.ok) {
+    if (response.status === 401) sendToLogin();
     let detail = "Brain request failed";
     try {
       const payload = await response.json() as { detail?: unknown };

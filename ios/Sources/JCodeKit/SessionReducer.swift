@@ -362,6 +362,10 @@ public enum SessionReducer {
             state.errorBanner = reason
             finishTurn(&state)
             state.isReasoning = false
+        case .unauthorized:
+            state.errorBanner = "Your sign-in has expired. Sign in again to continue."
+            finishTurn(&state)
+            state.isReasoning = false
         case .disconnected, .reconnecting:
             finishTurn(&state)
             state.isReasoning = false

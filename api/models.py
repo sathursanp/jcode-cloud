@@ -369,10 +369,57 @@ class SessionsResponse(APIModel):
     fetched_at: int | None = None
 
 
-class GatewayTokenResponse(APIModel):
+class LoginRequest(APIModel):
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=1024)
+    client: Literal["web", "device"]
+    device_name: str | None = Field(default=None, max_length=200)
+
+
+class LoginWebResponse(APIModel):
+    username: str
+
+
+class LoginDeviceResponse(APIModel):
     token: str
+
+
+class UsageWindow(APIModel):
+    input: int
+    output: int
+    total: int
+
+
+class UsageWindows(APIModel):
+    day: UsageWindow
+    month: UsageWindow
+
+
+class UsageCaps(APIModel):
+    daily_tokens: int | None = None
+    monthly_tokens: int | None = None
+
+
+class MeResponse(APIModel):
+    username: str
+    usage: UsageWindows
+    caps: UsageCaps
+
+
+class DeviceInfo(APIModel):
+    id: int
+    name: str
+    kind: Literal["web", "device"]
+    created_at: str
+    last_used_at: str | None = None
+
+
+class GatewayFocusResponse(APIModel):
     session_id: str | None = None
-    gateway_ws: str
+
+
+class OkResponse(APIModel):
+    ok: bool = True
 
 
 class GoalSetRequest(APIModel):

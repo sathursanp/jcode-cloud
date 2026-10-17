@@ -17,7 +17,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +35,14 @@ try:
     from .usage_tokens import prompt_tokens_from_usage
 except ImportError:  # pragma: no cover - supports `cd api` local imports
     from usage_tokens import prompt_tokens_from_usage
+
+try:
+    from . import accounting
+except ImportError:  # pragma: no cover - supports `cd api` local imports
+    try:
+        import accounting
+    except ImportError:
+        accounting = None
 
 
 SESSIONS_DIR = settings.sessions_dir
@@ -1844,6 +1852,8 @@ class GatewayBusy(GatewayError):
 
 GATEWAY_BUSY_ATTEMPTS = 3
 GATEWAY_BUSY_MAX_WAIT_SECS = 2.0
+# How long a REST message waits for the gateway to dispatch it before reporting failure.
+DISPATCH_TIMEOUT_SECS = 20
 
 
 SESSION_OPEN_ELSEWHERE_DETAIL = (
@@ -1858,7 +1868,7 @@ class GatewayWebSocket:
         self.sock = sock
 
     @classmethod
-    def connect(cls, url: str, timeout: float = 8) -> "GatewayWebSocket":
+    def connect(cls, url: str, timeout: float = 8, token: str | None = None) -> "GatewayWebSocket":
         parsed = urlsplit(url)
         if parsed.scheme != "ws" or not parsed.hostname:
             raise GatewayError("gateway URL must use ws")
@@ -1868,9 +1878,11 @@ class GatewayWebSocket:
             path = parsed.path or "/"
             if parsed.query:
                 path += "?" + parsed.query
+            auth_header = f"Authorization: Bearer {token}\r\n" if token else ""
             request = (
                 f"GET {path} HTTP/1.1\r\nHost: {parsed.netloc}\r\n"
                 "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                f"{auth_header}"
                 f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
             )
             raw.sendall(request.encode("ascii"))
@@ -1903,7 +1915,13 @@ class GatewayWebSocket:
     def _read_exact(self, length: int) -> bytes:
         result = bytearray()
         while len(result) < length:
-            part = self.sock.recv(length - len(result))
+            try:
+                part = self.sock.recv(length - len(result))
+            except (socket.timeout, TimeoutError):
+                # Timeouts keep their own type: callers' deadlines depend on them.
+                raise
+            except OSError as exc:
+                raise GatewayError(f"gateway connection lost: {exc}") from exc
             if not part:
                 raise GatewayError("gateway socket closed")
             result.extend(part)
@@ -1919,7 +1937,12 @@ class GatewayWebSocket:
             header = bytes((0x80 | opcode, 0x80 | 127)) + struct.pack("!Q", size)
         mask = os.urandom(4)
         masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
-        self.sock.sendall(header + mask + masked)
+        try:
+            self.sock.sendall(header + mask + masked)
+        except (socket.timeout, TimeoutError):
+            raise
+        except OSError as exc:
+            raise GatewayError(f"gateway connection lost: {exc}") from exc
 
     def send_json(self, value: dict) -> None:
         self._send_frame(1, json.dumps(value, separators=(",", ":")).encode("utf-8"))
@@ -1984,7 +2007,10 @@ def _gateway_url() -> str:
     parsed = urlsplit(configured)
     if parsed.scheme != "ws" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
         configured = "ws://127.0.0.1:7643/ws"
-        parsed = urlsplit(configured)
+    return configured
+
+
+def _gateway_token() -> str:
     try:
         with open(settings.token_file, "r", encoding="utf-8") as handle:
             token = handle.read().strip()
@@ -1992,9 +2018,7 @@ def _gateway_url() -> str:
         raise GatewayError("gateway token unavailable") from exc
     if not token:
         raise GatewayError("gateway token unavailable")
-    query = parsed.query
-    query += ("&" if query else "") + urlencode({"token": token})
-    return parsed._replace(query=query).geturl()
+    return token
 
 
 def _gateway_connect(timeout: float = 8) -> GatewayWebSocket:
@@ -2002,7 +2026,8 @@ def _gateway_connect(timeout: float = 8) -> GatewayWebSocket:
     deadline = time.monotonic() + 10
     while True:
         try:
-            return GatewayWebSocket.connect(_gateway_url(), timeout)
+            # The token travels in the Authorization header, never in the URL.
+            return GatewayWebSocket.connect(_gateway_url(), timeout, token=_gateway_token())
         except (ConnectionRefusedError, ConnectionResetError):
             if time.monotonic() >= deadline:
                 raise
@@ -2025,6 +2050,15 @@ def _gateway_busy(event: dict) -> GatewayBusy | None:
     return GatewayBusy(message, float(retry_after))
 
 
+def _record_token_usage(event: dict) -> None:
+    if accounting is None:
+        return
+    try:
+        accounting.record_tokens(int(event.get("input") or 0), int(event.get("output") or 0))
+    except Exception:
+        logger.warning("could not record gateway token usage", exc_info=True)
+
+
 def _wait_gateway_done(
     client: GatewayWebSocket,
     request_id: int,
@@ -2036,6 +2070,8 @@ def _wait_gateway_done(
         client.sock.settimeout(max(0.1, deadline - time.monotonic()))
         event = client.recv_json()
         event_type = event.get("type")
+        if event_type == "tokens":
+            _record_token_usage(event)
         matching_request = event.get("id") == request_id
         if event_type == "error" and event.get("id") in (None, request_id):
             if busy := _gateway_busy(event):
@@ -2072,7 +2108,8 @@ def _gateway_subscribe(
         "id": 1,
         "working_dir": working_dir,
         "allow_session_takeover": False,
-        "crash_on_disconnect": False,
+        # Keep a running turn alive when this socket closes (crash_on_disconnect is ignored by the gateway).
+        "continue_on_disconnect": True,
     }
     if takeover:
         request["allow_session_takeover"] = True
@@ -2224,6 +2261,10 @@ def _send_message_in_background(
     images: list[tuple[str, str]] | None = None,
 ) -> dict:
     dispatched = threading.Event()
+    # Set by the caller when it gives up; the worker checks it under send_lock so a late
+    # worker can never send after the caller has reported failure.
+    cancelled = threading.Event()
+    send_lock = threading.Lock()
     result: dict[str, Any] = {}
 
     def run() -> None:
@@ -2239,13 +2280,20 @@ def _send_message_in_background(
                 request["urgent"] = urgent
             if images:
                 request["images"] = images
-            client.send_json(request)
-            result["ok"] = True
-            result["action"] = kind
-            dispatched.set()
+            with send_lock:
+                if cancelled.is_set():
+                    return
+                client.send_json(request)
+                result["ok"] = True
+                result["action"] = kind
+                dispatched.set()
             _wait_gateway_done(client, request_id, timeout=15 * 60, request_type=kind)
         except Exception as exc:
-            result["turn_error" if dispatched.is_set() else "error"] = str(exc)
+            if dispatched.is_set():
+                logger.warning("gateway turn for %s ended with error: %s", session_id, exc)
+                result["turn_error"] = str(exc)
+            else:
+                result["error"] = str(exc)
         finally:
             if not dispatched.is_set():
                 dispatched.set()
@@ -2253,8 +2301,12 @@ def _send_message_in_background(
                 client.close()
 
     threading.Thread(target=run, name=f"session-message-{session_id}", daemon=True).start()
-    if not dispatched.wait(20):
-        return {"ok": False, "detail": "Gateway did not dispatch the message in time"}
+    if not dispatched.wait(DISPATCH_TIMEOUT_SECS):
+        with send_lock:
+            if not dispatched.is_set():
+                cancelled.set()
+                return {"ok": False, "detail": "Gateway did not dispatch the message in time"}
+        # The worker sent while we were timing out; report that send as the outcome.
     if result.get("error"):
         return {"ok": False, "detail": result["error"]}
     return {"ok": True, "delivery": "gateway_background", "detail": result.get("action", "message")}

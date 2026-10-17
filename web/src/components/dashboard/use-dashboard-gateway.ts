@@ -143,7 +143,7 @@ export function useDashboardGateway(): DashboardGatewayState {
     // The API can rotate its preferred session while the dashboard remains open.
     tokenTimer = window.setInterval(async () => {
       try {
-        const latest = await api.gatewayToken();
+        const latest = await api.gatewayFocus();
         if (mounted && latest.session_id !== currentSessionId) connection?.close();
       } catch {
         // Preserve the current socket if the token endpoint has a temporary failure.

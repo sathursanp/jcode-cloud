@@ -14,6 +14,9 @@ public enum ConnectionPhase: Equatable, Sendable {
     /// closed before its `done`). No reconnect is scheduled; the user decides
     /// whether to take the session over.
     case elsewhere
+    /// The API rejected the bearer token (revoked or invalid). No reconnect is
+    /// scheduled; the app signs the device out and asks for a sign-in.
+    case unauthorized
 }
 
 /// Everything the UI observes from a connection: lifecycle changes plus
@@ -199,11 +202,7 @@ public actor Connection {
                     // Retrying with the same token can never succeed.
                     self.transport = nil
                     await transport.close()
-                    emitPhase(
-                        .failed(
-                            reason:
-                                "This device is no longer paired with the server. Re-pair to reconnect."
-                        ))
+                    emitPhase(.unauthorized)
                     return
                 }
             }
@@ -328,6 +327,7 @@ public actor Connection {
         case .reconnecting(let attempt): "phase=reconnecting attempt=\(attempt)"
         case .failed: "phase=failed"
         case .elsewhere: "phase=elsewhere"
+        case .unauthorized: "phase=unauthorized"
         }
     }
 

@@ -1,5 +1,7 @@
 import { api, mocksEnabled } from "@/lib/api";
+import { redirectToLogin } from "@/lib/auth-redirect";
 import { buildSubscribePayload, resolveSubscribeTarget } from "@/lib/gateway-subscribe";
+import { gatewayWsUrl } from "@/lib/gateway-url";
 
 export type GatewayEvent = { type?: unknown; [key: string]: unknown };
 export type GatewayStatus = "connecting" | "connected" | "offline" | "mock";
@@ -14,8 +16,8 @@ export interface GatewayOptions {
   /** Supersede a stale owner of the session. Use for user-initiated opens only; automatic retries leave it off. */
   takeover?: boolean;
   /**
-   * Session the id:1 subscribe attaches to. The token's session_id is the server's focused session, not the one
-   * the tab wants, so callers that know their session pass it here. Without it the token session is used.
+   * Session the id:1 subscribe attaches to. Without it the gateway's focused session is used, because a subscribe
+   * with no target creates a new session on the server.
    */
   targetSessionId?: string | null;
 }
@@ -26,30 +28,34 @@ export interface GatewayConnection {
   close: () => void;
 }
 
+/** Close code the API sends on the gateway socket when the session cookie is missing or expired. */
+const CLOSE_UNAUTHENTICATED = 4401;
+
 /**
- * Usage smoke check: call `connectGateway({ onEvent })` with mocks disabled. In DevTools,
- * verify POST `/api/v2/gateway-token`, then a WebSocket upgrade to
- * `ws(s)://<page-host>:7643/ws?token=...`, followed by a `subscribe` message.
- * Browser WebSocket has no custom-header option, so the issued bearer token is sent
- * as the query token supported by the existing gateway protocol, not an Authorization header.
+ * Opens the gateway through the API's authenticated WebSocket proxy (`/api/v2/gateway/ws`). The browser sends its
+ * session cookie with the upgrade, so no gateway credential ever reaches the page. A 4401 close sends the browser to
+ * the login page.
+ *
+ * Usage smoke check: call `connectGateway({ onEvent })` with mocks disabled. In DevTools, the WebSocket upgrade goes
+ * to `ws(s)://<page-host>/api/v2/gateway/ws`, followed by a `subscribe` message.
  */
 export async function connectGateway(callbacks: GatewayCallbacks, workingDir = "/home/ubuntu", options: GatewayOptions = {}): Promise<GatewayConnection> {
   callbacks.onStatus?.("connecting");
-  const credential = await api.gatewayToken();
-
-  const targetSessionId = resolveSubscribeTarget(options.targetSessionId, credential.session_id);
 
   if (mocksEnabled) {
+    const targetSessionId = resolveSubscribeTarget(options.targetSessionId, null);
     callbacks.onStatus?.("mock");
     return { socket: null, sessionId: targetSessionId, close: () => undefined };
   }
 
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const endpoint = new URL(`${protocol}//${window.location.hostname}:7643/ws`);
-  endpoint.searchParams.set("token", credential.token);
+  // Not caught: a failed focus lookup fails this connection, and the caller retries it.
+  const focus = options.targetSessionId ? null : await api.gatewayFocus();
+  const targetSessionId = resolveSubscribeTarget(options.targetSessionId, focus?.session_id);
 
-  const socket = new WebSocket(endpoint.toString());
+  const socket = new WebSocket(gatewayWsUrl(window.location, process.env.NEXT_PUBLIC_API_WS_ORIGIN));
+  let opened = false;
   socket.addEventListener("open", () => {
+    opened = true;
     socket.send(JSON.stringify(buildSubscribePayload({
       id: 1,
       workingDir,
@@ -70,7 +76,17 @@ export async function connectGateway(callbacks: GatewayCallbacks, workingDir = "
     callbacks.onStatus?.("offline");
     callbacks.onError?.(new Error("Gateway connection failed"));
   });
-  socket.addEventListener("close", () => callbacks.onStatus?.("offline"));
+  socket.addEventListener("close", (event) => {
+    if (event.code === CLOSE_UNAUTHENTICATED) {
+      redirectToLogin();
+      return;
+    }
+    if (!opened) {
+      // A rejected upgrade closes without a gateway code. A 401 from the API sends the browser to login.
+      void api.auth.me().catch(() => undefined);
+    }
+    callbacks.onStatus?.("offline");
+  });
 
   return {
     socket,

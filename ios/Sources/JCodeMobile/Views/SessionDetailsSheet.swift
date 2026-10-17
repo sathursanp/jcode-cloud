@@ -235,6 +235,8 @@ struct SessionDetailsSheet: View {
             ("Elsewhere", Theme.warning, Theme.warning, "Open on another device. Sending a message takes it over.")
         case .failed(let reason):
             ("Offline", Theme.error, Theme.error, reason)
+        case .unauthorized:
+            ("Signed out", Theme.error, Theme.error, "Sign in again to continue.")
         case .disconnected:
             summary?.alive == false
                 ? ("Standby", Theme.warning, Theme.warning, "Session is closed. Sending a message reconnects it.")

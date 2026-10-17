@@ -149,6 +149,7 @@ extension AppModel {
             }
             failure = result.detail ?? "Handoff failed."
         } catch {
+            signOutIfUnauthorized(error)
             failure = error.localizedDescription
         }
         handoffs[sessionID] = .failed(failure)
@@ -163,7 +164,7 @@ extension AppModel {
             switchSession(created.sessionId)
             await refreshDashboard()
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
     }
 
@@ -217,7 +218,7 @@ extension AppModel {
             )
             if !result.ok { cloudState.errorMessage = result.detail ?? "Action failed." }
         } catch {
-            cloudState.errorMessage = error.localizedDescription
+            reportCloudError(error)
         }
     }
 

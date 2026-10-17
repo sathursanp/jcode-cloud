@@ -43,13 +43,53 @@
         "title": "CreateSessionResponse",
         "type": "object"
       },
-      "GatewayTokenResponse": {
+      "DeviceInfo": {
         "additionalProperties": true,
         "properties": {
-          "gateway_ws": {
-            "title": "Gateway Ws",
+          "created_at": {
+            "title": "Created At",
             "type": "string"
           },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "web",
+              "device"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "created_at"
+        ],
+        "title": "DeviceInfo",
+        "type": "object"
+      },
+      "GatewayFocusResponse": {
+        "additionalProperties": true,
+        "properties": {
           "session_id": {
             "anyOf": [
               {
@@ -60,17 +100,9 @@
               }
             ],
             "title": "Session Id"
-          },
-          "token": {
-            "title": "Token",
-            "type": "string"
           }
         },
-        "required": [
-          "token",
-          "gateway_ws"
-        ],
-        "title": "GatewayTokenResponse",
+        "title": "GatewayFocusResponse",
         "type": "object"
       },
       "GoalSetRequest": {
@@ -273,6 +305,72 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "LoginRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "client": {
+            "enum": [
+              "web",
+              "device"
+            ],
+            "title": "Client",
+            "type": "string"
+          },
+          "device_name": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Name"
+          },
+          "password": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "password",
+          "client"
+        ],
+        "title": "LoginRequest",
+        "type": "object"
+      },
+      "MeResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "caps": {
+            "$ref": "#/components/schemas/UsageCaps"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/UsageWindows"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "usage",
+          "caps"
+        ],
+        "title": "MeResponse",
+        "type": "object"
+      },
       "MessagePage": {
         "additionalProperties": true,
         "properties": {
@@ -389,6 +487,18 @@
           "fetched_at"
         ],
         "title": "ModelsResponse",
+        "type": "object"
+      },
+      "OkResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "title": "OkResponse",
         "type": "object"
       },
       "PageWrite": {
@@ -1534,6 +1644,35 @@
         "title": "TranscriptToolCall",
         "type": "object"
       },
+      "UsageCaps": {
+        "additionalProperties": true,
+        "properties": {
+          "daily_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daily Tokens"
+          },
+          "monthly_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Tokens"
+          }
+        },
+        "title": "UsageCaps",
+        "type": "object"
+      },
       "UsageProvider": {
         "additionalProperties": true,
         "properties": {
@@ -1605,7 +1744,7 @@
           },
           "windows": {
             "items": {
-              "$ref": "#/components/schemas/UsageWindow"
+              "$ref": "#/components/schemas/api__models__UsageWindow__1"
             },
             "title": "Windows",
             "type": "array"
@@ -1652,7 +1791,57 @@
         "title": "UsageResponse",
         "type": "object"
       },
-      "UsageWindow": {
+      "UsageWindows": {
+        "additionalProperties": true,
+        "properties": {
+          "day": {
+            "$ref": "#/components/schemas/api__models__UsageWindow__2"
+          },
+          "month": {
+            "$ref": "#/components/schemas/api__models__UsageWindow__2"
+          }
+        },
+        "required": [
+          "day",
+          "month"
+        ],
+        "title": "UsageWindows",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "api__models__UsageWindow__1": {
         "additionalProperties": true,
         "properties": {
           "group": {
@@ -1724,38 +1913,42 @@
         "title": "UsageWindow",
         "type": "object"
       },
-      "ValidationError": {
+      "api__models__UsageWindow__2": {
+        "additionalProperties": true,
         "properties": {
-          "loc": {
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "integer"
-                }
-              ]
-            },
-            "title": "Location",
-            "type": "array"
+          "input": {
+            "title": "Input",
+            "type": "integer"
           },
-          "msg": {
-            "title": "Message",
-            "type": "string"
+          "output": {
+            "title": "Output",
+            "type": "integer"
           },
-          "type": {
-            "title": "Error Type",
-            "type": "string"
+          "total": {
+            "title": "Total",
+            "type": "integer"
           }
         },
         "required": [
-          "loc",
-          "msg",
-          "type"
+          "input",
+          "output",
+          "total"
         ],
-        "title": "ValidationError",
+        "title": "UsageWindow",
         "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "description": "Per-device token from POST /api/v2/auth/login with client \"device\". Send it as Authorization: Bearer <token>. Revoking the device stops it.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "sessionCookie": {
+        "description": "Web session cookie set by POST /api/v2/auth/login with client \"web\". Writes made with this cookie also need an allowed Origin or Referer.",
+        "in": "cookie",
+        "name": "jcode_session",
+        "type": "apiKey"
       }
     }
   },
@@ -1765,6 +1958,158 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v2/auth/devices": {
+      "get": {
+        "operationId": "list_devices_api_v2_auth_devices_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeviceInfo"
+                  },
+                  "title": "Response List Devices Api V2 Auth Devices Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
+          }
+        },
+        "summary": "List Devices"
+      }
+    },
+    "/api/v2/auth/devices/{device_id}": {
+      "delete": {
+        "operationId": "revoke_device_api_v2_auth_devices__device_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke Device"
+      }
+    },
+    "/api/v2/auth/login": {
+      "post": {
+        "operationId": "login_api_v2_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Invalid username or password"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many failed logins; try again later"
+          }
+        },
+        "security": [],
+        "summary": "Login"
+      }
+    },
+    "/api/v2/auth/logout": {
+      "post": {
+        "operationId": "logout_api_v2_auth_logout_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
+          }
+        },
+        "summary": "Logout"
+      }
+    },
+    "/api/v2/auth/me": {
+      "get": {
+        "operationId": "auth_me_api_v2_auth_me_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
+          }
+        },
+        "summary": "Auth Me"
+      }
+    },
     "/api/v2/brain/backlinks/{path}": {
       "get": {
         "operationId": "backlinks_api_v2_brain_backlinks__path__get",
@@ -1796,6 +2141,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -1847,6 +2195,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -1885,6 +2236,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -1922,6 +2276,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Graph"
@@ -1944,6 +2301,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "List Pages"
@@ -1985,6 +2345,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2022,6 +2385,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2071,6 +2437,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2119,6 +2488,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2166,6 +2538,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2197,6 +2572,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "List Trash"
@@ -2237,6 +2615,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2288,6 +2669,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2316,27 +2700,33 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Tree"
       }
     },
-    "/api/v2/gateway-token": {
-      "post": {
-        "operationId": "get_gateway_token_api_v2_gateway_token_post",
+    "/api/v2/gateway/focus": {
+      "get": {
+        "operationId": "gateway_focus_api_v2_gateway_focus_get",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GatewayTokenResponse"
+                  "$ref": "#/components/schemas/GatewayFocusResponse"
                 }
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
-        "summary": "Get Gateway Token"
+        "summary": "Gateway Focus"
       }
     },
     "/api/v2/graphs": {
@@ -2350,6 +2740,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Catalog"
@@ -2377,6 +2770,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2415,6 +2811,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2452,6 +2851,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2477,6 +2879,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Get Handoff Status"
@@ -2497,6 +2902,7 @@
             "description": "Successful Response"
           }
         },
+        "security": [],
         "summary": "Health"
       }
     },
@@ -2511,8 +2917,12 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
+        "security": [],
         "summary": "Turn End"
       }
     },
@@ -2529,6 +2939,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Get Models"
@@ -2555,6 +2968,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2593,6 +3009,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2618,6 +3037,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Push Status"
@@ -2676,6 +3098,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2711,6 +3136,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2751,6 +3179,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2788,6 +3219,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2822,6 +3256,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2879,6 +3316,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2924,6 +3364,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -2972,6 +3415,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3008,6 +3454,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -3053,6 +3502,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -3101,6 +3553,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3140,6 +3595,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3178,6 +3636,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -3233,6 +3694,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           },
           "422": {
             "content": {
@@ -3316,6 +3780,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3363,6 +3830,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3402,6 +3872,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3429,6 +3902,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Get Tokens"
@@ -3447,10 +3923,21 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
           }
         },
         "summary": "Get Usage"
       }
     }
-  }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    },
+    {
+      "sessionCookie": []
+    }
+  ]
 }

@@ -57,7 +57,7 @@ window.JCODE_MAP = {
     "components/dashboard/use-dashboard-gateway.ts",
     "components/dashboard/usage-groups.ts"
    ],
-   "resp": "Quota rings, Token flow chart, recent sessions with search, New session. Keeps a gateway socket for live status and re-checks /gateway-token every 30 s to follow the focused session.",
+   "resp": "Quota rings, Token flow chart, recent sessions with search, New session. Keeps a gateway socket for live status and re-checks GET /gateway/focus every 30 s to follow the focused session.",
    "owns": [
     "route /"
    ]
@@ -130,7 +130,7 @@ window.JCODE_MAP = {
     "ios/Sources/JCodeMobile/Views/*",
     "ios/Sources/JCodeMobile/AppDelegate.swift (APNs)"
    ],
-   "resp": "Dashboard, chat, brain, graphs, goals and push settings. Pairs by QR or pairing code with the gateway, or by host with POST /gateway-token. Registers its APNs device token.",
+   "resp": "Dashboard, chat, brain, graphs, goals and push settings. Signs in with a username and password (POST /auth/login). Registers its APNs device token only after sign-in, with the bearer token.",
    "owns": [
     "credential in Keychain (CredentialStore.swift)"
    ]
@@ -180,7 +180,7 @@ window.JCODE_MAP = {
     "api.health/usage/tokens/sessions/sessionMessages/sessionMeta/models",
     "api.createSession/sessionAction/uploadAttachment/deleteAttachment",
     "api.goal/setGoal/pauseGoal/resumeGoal/clearGoal",
-    "api.gatewayToken/graph",
+    "api.gatewayFocus/graph",
     "brainPages/brainPage/brainPutPage/brainSearch/brainBacklinks",
     "api.session, brainGraph (unused)"
    ]
@@ -193,9 +193,10 @@ window.JCODE_MAP = {
    "s": "connectGateway()",
    "files": [
     "web/src/lib/gateway.ts",
-    "web/src/lib/gateway-subscribe.ts"
+    "web/src/lib/gateway-subscribe.ts",
+    "web/src/lib/gateway-url.ts"
    ],
-   "resp": "Fetches the gateway token, opens ws(s)://<page host>:7643/ws?token=…, sends {type:'subscribe', target_session_id, allow_session_takeover}. Ignores gateway_ws from the token response.",
+   "resp": "Opens the gateway through the API's authenticated proxy at ws(s)://<page host>/api/v2/gateway/ws. The browser's session cookie rides on the upgrade, so no gateway token reaches the page. Sends {type:'subscribe', target_session_id, allow_session_takeover}. A 4401 close sends the browser to /login.",
    "owns": []
   },
   {
@@ -227,10 +228,10 @@ window.JCODE_MAP = {
    ],
    "resp": "REST client against http://host:8080/api/v2 (Next.js, same proxy as the web).",
    "owns": [
-    "health, gateway-token, usage, tokens, sessions, messages, meta, models",
+    "health, auth login/logout/me, gateway/focus, usage, tokens, sessions, messages, meta, models",
     "createSession, performSessionAction, attachments upload",
     "goal get/put/pause/resume/delete",
-    "push status/devices",
+    "push status/devices (Bearer token)",
     "brain pages/page/save/search/backlinks, graphs/{name}"
    ]
   },
@@ -244,10 +245,9 @@ window.JCODE_MAP = {
     "ios/Sources/JCodeKit/Transport.swift",
     "ios/Sources/JCodeKit/Connection.swift",
     "ios/Sources/JCodeKit/Wire.swift",
-    "ios/Sources/JCodeKit/SessionReducer.swift",
-    "ios/Sources/JCodeKit/Pairing.swift"
+    "ios/Sources/JCodeKit/SessionReducer.swift"
    ],
-   "resp": "WebSocket to the gateway with Authorization: Bearer plus ?token=. Keepalive and reconnect. A 401 means the device must re-pair.",
+   "resp": "WebSocket to /api/v2/gateway/ws with the device's Bearer token, through the API proxy. Keepalive and reconnect. A 401 means the sign-in expired, so the app signs the device out.",
    "owns": []
   },
   {
@@ -273,9 +273,10 @@ window.JCODE_MAP = {
    "files": [
     "api/main.py (create_app)"
    ],
-   "resp": "Rejects requests whose Host or X-Forwarded-Host is not loopback, jcode-cloud, *.ts.net or 100.64.0.0/10. On POST/PUT/DELETE/PATCH it also checks Origin, but only if the header is present. This is the only check on every route. There is no user auth.",
+   "resp": "Rejects requests whose Host or X-Forwarded-Host is not loopback, jcode-cloud, *.ts.net or 100.64.0.0/10. On POST/PUT/DELETE/PATCH it also checks Origin, but only if the header is present. Every /api/v2 route then needs a bearer token or the login cookie, except /auth/login, /health and loopback /internal/turn-end. Cookie-authenticated writes must also send an allowed Origin or Referer (CSRF).",
    "owns": [
-    "403 Forbidden host / Forbidden origin"
+    "403 Forbidden host / Forbidden origin",
+    "401 Not authenticated"
    ]
   },
   {
@@ -317,16 +318,22 @@ window.JCODE_MAP = {
    "s": "api/main.py",
    "files": [
     "api/main.py",
-    "api/gateway_token.py",
+    "api/auth.py",
+    "api/accounting.py",
+    "api/gateway_proxy.py",
+    "api/admin.py",
     "api/models.py (pydantic shapes)"
    ],
-   "resp": "Health, models, usage, tokens and the gateway-token handout.",
+   "resp": "Health, login and devices, models, usage, tokens, and the gateway focus and socket proxy.",
    "owns": [
     "GET /health → {status, version, uptime_secs, commit}",
+    "POST /auth/login → device token, sets the session cookie; POST /auth/logout",
+    "GET /auth/me (usage against caps), GET /auth/devices, DELETE /auth/devices/{device_id}",
     "GET /models",
     "GET /usage [?refresh=1]",
     "GET /tokens [?refresh=1]",
-    "POST /gateway-token → {token, session_id, gateway_ws} (no-store)",
+    "GET /gateway/focus → {session_id} (no-store)",
+    "WS /gateway/ws → proxy to jcode's gateway (cookie or Bearer; adds continue_on_disconnect; caps messages; counts tokens)",
     "GET /handoff/status (loopback)"
    ]
   },
@@ -429,7 +436,7 @@ window.JCODE_MAP = {
    "files": [
     "api/push.py"
    ],
-   "resp": "Device registration for APNs. No auth.",
+   "resp": "Device registration for APNs. Requires the same sign-in as every other /api/v2 route.",
    "owns": [
     "GET /push/status",
     "POST /push/devices {token, environment, events}",
@@ -489,7 +496,7 @@ window.JCODE_MAP = {
    "files": [
     "api/sessions.py (2.4k lines)"
    ],
-   "resp": "Reads session JSON, SQLite metadata, PIDs and todos. Normalizes transcripts and paginates with cursors. Has its own raw WebSocket client to the gateway. Serializes per-session dispatch with a lock and dedupes by client_op_id in an LRU ledger. Sends messages on a background thread that waits up to 15 min for done.",
+   "resp": "Reads session JSON, SQLite metadata, PIDs and todos. Normalizes transcripts and paginates with cursors. Has its own raw WebSocket client to the gateway. Serializes per-session dispatch with a lock and dedupes by client_op_id in an LRU ledger. Sends messages on a background thread that waits up to 15 min for done. Its subscribe sends continue_on_disconnect, so an API restart does not abort the turn.",
    "owns": [
     "_send_message_in_background",
     "perform_session_action",
@@ -605,6 +612,37 @@ window.JCODE_MAP = {
    ]
   },
   {
+   "id": "s_auth",
+   "lane": 4,
+   "y": 960,
+   "t": "auth.py",
+   "s": "users · credentials · login limits",
+   "files": [
+    "api/auth.py"
+   ],
+   "resp": "Users with scrypt password hashes. Login creates a credential per client: a random token whose sha256 is stored, with kind web (cookie) or device (Bearer). Authenticates the Bearer header, then the session cookie, then ?access_token= (gateway socket only). Also checks Host and Origin against the allowlist. Failed logins are rate limited in memory, per client IP and username.",
+   "owns": [
+    "users and credentials tables",
+    "authenticate_request, login, logout, revoke",
+    "login_rate_limited, client_ip (last X-Forwarded-For hop from loopback)"
+   ]
+  },
+  {
+   "id": "s_accounting",
+   "lane": 4,
+   "y": 1050,
+   "t": "accounting.py",
+   "s": "usage ledger · daily and monthly caps",
+   "files": [
+    "api/accounting.py"
+   ],
+   "resp": "Adds the input and output tokens of each gateway tokens event to a UTC-day row. Caps live in settings, and NULL means unlimited. cap_exceeded() returns daily or monthly. Checked before a REST message, on each WebSocket message and soft_interrupt frame, and before a goal's next turn.",
+   "owns": [
+    "record_tokens, cap_exceeded, usage_summary",
+    "get_caps, set_caps (python -m api.admin set-caps)"
+   ]
+  },
+  {
    "id": "ext_google",
    "lane": 5,
    "y": -30,
@@ -673,7 +711,7 @@ window.JCODE_MAP = {
     "jcode: crates/jcode-app-core/src/server/client_lifecycle.rs",
     "jcode: crates/jcode-protocol/src/wire.rs"
    ],
-   "resp": "Binds 0.0.0.0:7643 by default. The WebSocket handshake takes a 64-hex token from Authorization: Bearer or ?token= (query auth is logged as deprecated; the two must match if both are sent). It hashes the token with SHA-256 and looks it up in ~/.jcode/devices.json, reloaded on every connect, and answers 401 before the upgrade if unknown. Every frame is bridged to the same newline-JSON protocol the TUI uses, so a device token has full control of every session. When a socket closes mid-turn without continue_on_disconnect and no other client is attached, the turn is aborted and the session marked Crashed. crash_on_disconnect is a legacy no-op. The agent fires the turn_end hook after each turn.",
+   "resp": "Binds 0.0.0.0:7643 by default. The WebSocket handshake takes a 64-hex token from the Authorization: Bearer header (jcode also accepts a deprecated query-string form, which this repo no longer uses; the two must match if both are sent). It hashes the token with SHA-256 and looks it up in ~/.jcode/devices.json, reloaded on every connect, and answers 401 before the upgrade if unknown. Every frame is bridged to the same newline-JSON protocol the TUI uses, so a device token has full control of every session. When a socket closes mid-turn without continue_on_disconnect and no other client is attached, the turn is aborted and the session marked Crashed. crash_on_disconnect is a legacy no-op. The agent fires the turn_end hook after each turn.",
    "owns": [
     "GET /health, POST /pair (CORS *)",
     "subscribe {target_session_id, allow_session_takeover, client_has_local_history, continue_on_disconnect}",
@@ -713,6 +751,21 @@ window.JCODE_MAP = {
    ]
   },
   {
+   "id": "fs_authdb",
+   "lane": 5,
+   "y": 1040,
+   "t": "cloud-auth.sqlite3",
+   "s": "JCODE_AUTH_DB · default /home/ubuntu/.jcode/",
+   "files": [
+    "api/auth.py (SCHEMA)",
+    "api/accounting.py (USAGE_SCHEMA)"
+   ],
+   "resp": "SQLite file owned by the API, outside jcode's files. Holds users, credentials (sha256 token hashes, revoked_at), settings (daily_cap, monthly_cap) and usage_days (UTC day, input, output). Created on first use.",
+   "owns": [
+    "JCODE_AUTH_DB"
+   ]
+  },
+  {
    "id": "fs_tokenfile",
    "lane": 5,
    "y": 380,
@@ -720,7 +773,7 @@ window.JCODE_MAP = {
    "s": "~/.jcode/ui-token",
    "external": true,
    "files": [],
-   "resp": "The plaintext token of one paired gateway device. Neither repo writes this file, so it was provisioned by hand. The API uses it for its own gateway sockets and hands the same token to every browser and to iOS host pairing, so they all share one device identity in devices.json.",
+   "resp": "The plaintext device token the API uses for its own gateway sockets. Neither repo writes this file, so it was provisioned by hand. Only the API reads it. Browsers and iOS never receive it: they sign in and get their own credentials, stored as hashes in the auth database.",
    "owns": [
     "JCODE_UI_TOKEN_FILE"
    ]
@@ -892,7 +945,7 @@ window.JCODE_MAP = {
    "from": "web_gw",
    "to": "web_apits",
    "kind": "auth",
-   "label": "POST /gateway-token",
+   "label": "GET /gateway/focus",
    "bend": 0
   },
   {
@@ -912,9 +965,9 @@ window.JCODE_MAP = {
   {
    "id": "e12",
    "from": "web_gw",
-   "to": "jcode_gw",
+   "to": "r_core",
    "kind": "auth",
-   "label": "WS :7643/ws?token=… → subscribe",
+   "label": "WS /api/v2/gateway/ws (cookie) → proxy",
    "bend": -40
   },
   {
@@ -943,24 +996,16 @@ window.JCODE_MAP = {
    "from": "ios_cloud",
    "to": "next_proxy",
    "kind": "auth",
-   "label": "POST /gateway-token (host pairing)",
+   "label": "POST /auth/login · GET /gateway/focus (Bearer)",
    "bend": 34
   },
   {
    "id": "e17",
    "from": "ios_ws",
-   "to": "jcode_gw",
+   "to": "r_core",
    "kind": "auth",
-   "label": "WS /ws · Bearer + ?token",
+   "label": "WS /api/v2/gateway/ws · Bearer",
    "bend": 20
-  },
-  {
-   "id": "e18",
-   "from": "ios_app",
-   "to": "jcode_gw",
-   "kind": "auth",
-   "label": "POST :7643/pair (QR code → token)",
-   "bend": 60
   },
   {
    "id": "e19",
@@ -974,7 +1019,7 @@ window.JCODE_MAP = {
    "from": "mw_guard",
    "to": "r_core",
    "kind": "sync",
-   "label": "/health /usage /tokens /models /gateway-token"
+   "label": "/health /usage /tokens /models /auth/* /gateway/*"
   },
   {
    "id": "e21",
@@ -1087,10 +1132,9 @@ window.JCODE_MAP = {
   {
    "id": "e36",
    "from": "r_core",
-   "to": "fs_tokenfile",
-   "kind": "auth",
-   "label": "reads ui-token → {token, session_id, gateway_ws}",
-   "bend": -50
+   "to": "s_sessions",
+   "kind": "sync",
+   "label": "focused session → session_id"
   },
   {
    "id": "e37",
@@ -1409,12 +1453,75 @@ window.JCODE_MAP = {
    "label": "one paired device's token (set up by hand)",
    "inferred": true,
    "bend": -20
+  },
+  {
+   "id": "e81",
+   "from": "r_core",
+   "to": "jcode_gw",
+   "kind": "auth",
+   "label": "proxy: Bearer ui-token · subscribe + continue_on_disconnect"
+  },
+  {
+   "id": "e82",
+   "from": "mw_guard",
+   "to": "s_auth",
+   "kind": "auth",
+   "label": "Bearer or cookie → user"
+  },
+  {
+   "id": "e83",
+   "from": "r_core",
+   "to": "s_auth",
+   "kind": "sync",
+   "label": "POST /auth/login · logout · devices"
+  },
+  {
+   "id": "e84",
+   "from": "r_core",
+   "to": "s_accounting",
+   "kind": "sync",
+   "label": "/auth/me caps · proxy cap check · tokens"
+  },
+  {
+   "id": "e85",
+   "from": "s_auth",
+   "to": "fs_authdb",
+   "kind": "sync",
+   "label": "users · credentials · login limits"
+  },
+  {
+   "id": "e86",
+   "from": "s_accounting",
+   "to": "fs_authdb",
+   "kind": "sync",
+   "label": "usage_days · caps"
+  },
+  {
+   "id": "e87",
+   "from": "r_sessions",
+   "to": "s_accounting",
+   "kind": "sync",
+   "label": "message cap check (429)"
+  },
+  {
+   "id": "e88",
+   "from": "s_sessions",
+   "to": "s_accounting",
+   "kind": "sync",
+   "label": "tokens events → record"
+  },
+  {
+   "id": "e89",
+   "from": "s_goals",
+   "to": "s_accounting",
+   "kind": "sync",
+   "label": "cap check before next turn"
   }
  ],
  "flows": [
   {
    "id": "auth",
-   "name": "Auth & live connect",
+   "name": "Sign in & live connect",
    "edges": [
     "e5",
     "e9",
@@ -1426,38 +1533,39 @@ window.JCODE_MAP = {
     "e12",
     "e77",
     "e47",
-    "e48"
+    "e48",
+    "e81",
+    "e82",
+    "e84"
    ],
    "steps": [
     "Chat calls connectGateway() with the session it wants (e5).",
-    "gateway.ts calls POST /api/v2/gateway-token (e9 → e10).",
-    "Next rewrites to FastAPI :8081 and tailnet_request_guard checks Host/Origin (e19 → e20). This is the only check.",
-    "gateway_token.py reads ~/.jcode/ui-token and returns {token, session_id, gateway_ws} with Cache-Control: no-store (e36). That token is one hand-provisioned paired device (e80).",
-    "The browser opens ws://<host>:7643/ws?token=… (e12). Before upgrading, the gateway hashes the token and looks it up in devices.json, answering 401 if unknown (e77). Then the browser sends subscribe with target_session_id.",
-    "Server-side, sessions.py reads the same ui-token and sends it as a Bearer header on its own gateway sockets (e48, e47)."
+    "The login page posts the username and password to POST /api/v2/auth/login through Next (e10 → e19 → e20). The API checks the password, creates a device credential and sets an HttpOnly session cookie. Each browser and phone gets its own credential.",
+    "Every later /api/v2 request passes tailnet_request_guard, which checks Host and Origin and then the bearer token or cookie (e19 → e20).",
+    "The browser opens /api/v2/gateway/ws on its page host (e12). The API authenticates the upgrade and relays frames to jcode, so the browser never sees a gateway token.",
+    "The API reads the hand-provisioned ui-token (e48) and sends it as a Bearer header on the gateway sockets it opens: the browser proxy (e81) and the sender threads (e47). jcode hashes it and looks it up in devices.json before the upgrade, answering 401 if unknown (e77). Then the browser sends subscribe with target_session_id.",
+    "The proxy adds continue_on_disconnect to every subscribe, answers capped message frames itself, and counts tokens events (e84)."
    ]
   },
   {
    "id": "ios",
-   "name": "iOS pairing",
+   "name": "iOS sign-in",
    "edges": [
-    "e78",
-    "e18",
-    "e79",
-    "e14",
-    "e17",
-    "e77",
     "e13",
     "e16",
     "e19",
     "e20",
-    "e36"
+    "e14",
+    "e17",
+    "e77",
+    "e81"
    ],
    "steps": [
-    "QR or pairing-code path: the operator runs `jcode pair`, which writes a 6-digit code valid for 5 minutes (e78). The app POSTs it to :7643/pair (e18). The gateway consumes the code, stores sha256 of a fresh 32-byte token as a new device, and returns the token (e79). This phone can be revoked on its own.",
-    "Host path: CloudAPIClient calls POST :8080/api/v2/gateway-token through Next (e13 → e16 → e19 → e20), which returns the shared ui-token (e36). This phone then shares the web's device identity.",
-    "The token goes into the Keychain. Transport opens the gateway WebSocket with Authorization: Bearer and ?token= (e14 → e17), checked against devices.json (e77).",
-    "A 401 on the socket means the token was revoked and the device must re-pair."
+    "The sign-in screen posts the username and password to POST /api/v2/auth/login (e16 → e19 → e20). The device token it returns goes into the Keychain.",
+    "CloudAPIClient sends that token as Authorization: Bearer on every Cloud call (e13 → e16).",
+    "Push registration runs only after sign-in, with the same token (POST /push/devices).",
+    "Transport opens /api/v2/gateway/ws with the Bearer token (e14 → e17). The API proxy checks it, then the gateway checks the ui-token in devices.json (e77).",
+    "A 401 means the sign-in expired. The app signs the device out and shows the sign-in screen again."
    ]
   },
   {
@@ -1478,13 +1586,15 @@ window.JCODE_MAP = {
     "e28",
     "e29",
     "e43",
-    "e60"
+    "e60",
+    "e87",
+    "e88"
    ],
    "steps": [
     "The Chat composer calls api.sessionAction(id, {action:'message', content, attachment_ids, client_op_id}) (e4 → e10).",
-    "Next → guard → POST /sessions/{id}/messages (e19 → e21 → e39).",
+    "Next → guard → POST /sessions/{id}/messages (e19 → e21 → e39). A message over a token cap gets 429 here, before dispatch (e87).",
     "perform_session_action takes the per-session lock and checks the client_op_id ledger. Attachments resolve into text and images (e52, e55).",
-    "A background thread subscribes to the gateway, reads get_history, and sends 'message', or 'soft_interrupt' if a turn is running (e47). The HTTP call returns once the message is dispatched (≤20 s). That socket stays open waiting for done; it does not set continue_on_disconnect, so if it closes first while no other client is attached, jcode aborts the turn.",
+    "A background thread subscribes to the gateway, reads get_history, and sends 'message', or 'soft_interrupt' if a turn is running (e47). The HTTP call returns once the message is dispatched (≤20 s). That socket stays open waiting for done. Its subscribe sends continue_on_disconnect, so if it drops (for example during an API restart) the turn keeps running. Only a jcode daemon restart aborts it; see docs/security.md, remaining gaps. Its tokens events reach the usage ledger (e88).",
     "The streamed reply reaches the browser over the Chat page's own gateway socket, not the API (e76 → e75).",
     "When the turn ends, the jcode agent spawns the hook, which POSTs /internal/turn-end over loopback (e27 → e28 → e29) and triggers a push to iOS devices (e43 → e60)."
    ]
@@ -1581,6 +1691,49 @@ window.JCODE_MAP = {
   }
  ],
  "routes": [
+  {
+   "method": "GET",
+   "path": "/api/v2/auth/devices",
+   "node": "r_core",
+   "callers": [
+    "web"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v2/auth/devices/{device_id}",
+   "node": "r_core",
+   "callers": [
+    "web"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v2/auth/login",
+   "node": "r_core",
+   "callers": [
+    "web",
+    "ios"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v2/auth/logout",
+   "node": "r_core",
+   "callers": [
+    "web",
+    "ios"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v2/auth/me",
+   "node": "r_core",
+   "callers": [
+    "web",
+    "ios"
+   ]
+  },
   {
    "method": "GET",
    "path": "/api/v2/brain/backlinks/{path:path}",
@@ -1697,8 +1850,8 @@ window.JCODE_MAP = {
    ]
   },
   {
-   "method": "POST",
-   "path": "/api/v2/gateway-token",
+   "method": "GET",
+   "path": "/api/v2/gateway/focus",
    "node": "r_core",
    "callers": [
     "web",

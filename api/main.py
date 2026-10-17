@@ -1,25 +1,43 @@
 from __future__ import annotations
 
-import ipaddress
 import os
 import re
 import subprocess
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 try:
-    from . import attachments, brain, gateway_token, goals, graphs, handoff, push, sessions, tokens, usage
+    from . import (
+        accounting,
+        attachments,
+        auth,
+        brain,
+        config,
+        gateway_proxy,
+        goals,
+        graphs,
+        handoff,
+        push,
+        sessions,
+        tokens,
+        usage,
+    )
     from .models import (
         CreateSessionRequest,
         CreateSessionResponse,
-        GatewayTokenResponse,
+        DeviceInfo,
+        GatewayFocusResponse,
         HealthResponse,
+        LoginDeviceResponse,
+        LoginRequest,
+        LoginWebResponse,
+        MeResponse,
         ModelsResponse,
+        OkResponse,
         SessionActionRequest,
         SessionActionResponse,
         SessionDetailResponse,
@@ -30,9 +48,12 @@ try:
         UsageResponse,
     )
 except ImportError:  # pragma: no cover - supports `cd api` local imports
+    import accounting
     import attachments
+    import auth
     import brain
-    import gateway_token
+    import config
+    import gateway_proxy
     import goals
     import graphs
     import handoff
@@ -43,9 +64,15 @@ except ImportError:  # pragma: no cover - supports `cd api` local imports
     from models import (
         CreateSessionRequest,
         CreateSessionResponse,
-        GatewayTokenResponse,
+        DeviceInfo,
+        GatewayFocusResponse,
         HealthResponse,
+        LoginDeviceResponse,
+        LoginRequest,
+        LoginWebResponse,
+        MeResponse,
         ModelsResponse,
+        OkResponse,
         SessionActionRequest,
         SessionActionResponse,
         SessionDetailResponse,
@@ -58,35 +85,11 @@ except ImportError:  # pragma: no cover - supports `cd api` local imports
 
 
 API_VERSION = os.environ.get("JCODE_API_VERSION", "2.0")
-
-
-def _is_allowed_hostname(hostname: str | None) -> bool:
-    if not hostname:
-        return False
-    name = hostname.strip().strip("[]").rstrip(".").lower()
-    if name in {"127.0.0.1", "localhost", "::1", "jcode-cloud", "testserver"}:
-        return True
-    if name.endswith(".ts.net") and name[:-7]:
-        return True
-    try:
-        address = ipaddress.ip_address(name)
-    except ValueError:
-        return False
-    return address.version == 4 and (
-        address in ipaddress.ip_network("100.64.0.0/10")
-        or address in ipaddress.ip_network("127.0.0.0/8")
-    )
-
-
-def _host_header_hostname(host: str) -> str:
-    value = host.strip()
-    if value.startswith("["):
-        closing = value.find("]")
-        if closing >= 0:
-            return value[1:closing]
-    if value.count(":") == 1:
-        return value.rsplit(":", 1)[0]
-    return value
+API_PREFIX = "/api/v2"
+PUBLIC_PATHS = {f"{API_PREFIX}/auth/login", f"{API_PREFIX}/health"}
+TURN_END_PATH = f"{API_PREFIX}/internal/turn-end"
+UNSAFE_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
+LOOPBACK_HOSTS = {"127.0.0.1", "::1"}
 
 
 def _live_commit() -> str | None:
@@ -125,6 +128,20 @@ def _require_loopback(request: Request) -> None:
         raise HTTPException(403, "Forbidden")
 
 
+def _is_local_turn_end(request: Request) -> bool:
+    # The jcode turn_end hook calls from loopback; proxied requests carry X-Forwarded-For.
+    client_host = request.client.host if request.client else ""
+    return client_host in LOOPBACK_HOSTS and not request.headers.get("x-forwarded-for")
+
+
+def _uses_session_cookie(request: Request) -> bool:
+    return not request.headers.get("authorization") and auth.COOKIE_NAME in request.cookies
+
+
+def _secure_cookie(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="jcode API", version=API_VERSION, lifespan=_lifespan)
     app.state.started_at = time.monotonic()
@@ -132,23 +149,30 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def tailnet_request_guard(request: Request, call_next):
-        host = request.headers.get("host")
-        if host is not None and not _is_allowed_hostname(_host_header_hostname(host)):
+        if not auth.request_host_allowed(request.headers):
             return JSONResponse(status_code=403, content={"detail": "Forbidden host"})
-        forwarded_host = request.headers.get("x-forwarded-host")
-        if forwarded_host is not None and not all(
-            _is_allowed_hostname(_host_header_hostname(entry)) for entry in forwarded_host.split(",")
-        ):
-            return JSONResponse(status_code=403, content={"detail": "Forbidden host"})
-        if request.method in {"POST", "PUT", "DELETE", "PATCH"}:
-            origin = request.headers.get("origin")
-            if origin is not None:
-                try:
-                    origin_host = urlsplit(origin).hostname
-                except ValueError:
-                    origin_host = None
-                if not _is_allowed_hostname(origin_host):
-                    return JSONResponse(status_code=403, content={"detail": "Forbidden origin"})
+        origin = request.headers.get("origin")
+        if request.method in UNSAFE_METHODS and origin is not None:
+            if not auth.allowed_origin(origin):
+                return JSONResponse(status_code=403, content={"detail": "Forbidden origin"})
+        path = request.url.path
+        if not path.startswith(f"{API_PREFIX}/"):
+            return await call_next(request)
+        if path in PUBLIC_PATHS:
+            return await call_next(request)
+        if path == TURN_END_PATH and _is_local_turn_end(request):
+            return await call_next(request)
+
+        principal = auth.authenticate_request(request.headers, request.cookies)
+        if principal is None:
+            return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
+        request.state.principal = principal
+
+        # Cookie-authenticated writes must come from a browser page on an allowed origin (CSRF).
+        if request.method in UNSAFE_METHODS and _uses_session_cookie(request) and origin is None:
+            referer = request.headers.get("referer")
+            if not referer or not auth.allowed_origin(referer):
+                return JSONResponse(status_code=403, content={"detail": "Forbidden origin"})
         return await call_next(request)
 
     router = APIRouter(prefix="/api/v2")
@@ -258,6 +282,10 @@ def create_app() -> FastAPI:
     def session_action(session_id: str, body: SessionActionRequest):
         if not re.fullmatch(r"session_[A-Za-z0-9_-]+", session_id):
             raise HTTPException(status_code=400, detail="Invalid session id")
+        if body.action == "message":
+            exceeded = accounting.cap_exceeded()
+            if exceeded:
+                raise HTTPException(status_code=429, detail=f"Usage cap reached ({exceeded})")
         result = sessions.perform_session_action(session_id, body.model_dump())
         if result.get("conflict") is True:
             raise HTTPException(
@@ -268,26 +296,87 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Session not found")
         return {**result, "session_id": session_id, "action": body.action}
 
-    @router.post("/gateway-token", response_model=GatewayTokenResponse)
-    def get_gateway_token(request: Request):
-        configured = gateway_token.GATEWAY_WS
-        if configured:
-            gateway_ws = configured
+    @router.post("/auth/login")
+    def login(body: LoginRequest, request: Request):
+        client_ip = auth.client_ip(request)
+        if auth.login_rate_limited(client_ip, body.username):
+            raise HTTPException(status_code=429, detail="Too many failed logins; try again later")
+        if body.client == "web":
+            name = body.device_name or "Web browser"
         else:
-            host = request.url.hostname or "127.0.0.1"
-            scheme = "wss" if request.url.scheme == "https" else "ws"
-            gateway_ws = f"{scheme}://{host}:7643/ws"
-        payload = gateway_token.read_gateway_token(gateway_ws=gateway_ws)
-        return JSONResponse(
-            status_code=500 if payload.get("error") else 200,
-            content=payload,
-            headers={"Cache-Control": "no-store"},
+            name = body.device_name or "Device"
+        token = auth.login(body.username, body.password, body.client, name)
+        if token is None:
+            auth.record_login_failure(client_ip, body.username)
+            raise HTTPException(status_code=401, detail="Invalid username or password")
+        auth.clear_login_failures(client_ip, body.username)
+        if body.client == "device":
+            return LoginDeviceResponse(token=token)
+        response = JSONResponse(content=LoginWebResponse(username=body.username.strip()).model_dump())
+        response.set_cookie(
+            key=auth.COOKIE_NAME,
+            value=token,
+            max_age=auth.COOKIE_MAX_AGE_SECS,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=_secure_cookie(request),
         )
+        return response
+
+    @router.post("/auth/logout", response_model=OkResponse)
+    def logout(request: Request):
+        auth.revoke(request.state.principal.credential_id)
+        response = JSONResponse(content={"ok": True})
+        response.delete_cookie(
+            key=auth.COOKIE_NAME,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=_secure_cookie(request),
+        )
+        return response
+
+    @router.get("/auth/me", response_model=MeResponse)
+    def auth_me(request: Request):
+        return {
+            "username": request.state.principal.username,
+            "usage": accounting.usage_summary(),
+            "caps": accounting.get_caps(),
+        }
+
+    @router.get("/auth/devices", response_model=list[DeviceInfo])
+    def list_devices(request: Request):
+        return [
+            {
+                "id": item["id"],
+                "name": item["name"],
+                "kind": item["kind"],
+                "created_at": item["created_at"],
+                "last_used_at": item["last_used_at"],
+            }
+            for item in auth.list_credentials(user_id=request.state.principal.user_id)
+        ]
+
+    @router.delete("/auth/devices/{device_id}", response_model=OkResponse)
+    def revoke_device(device_id: int, request: Request):
+        if not auth.revoke(device_id, user_id=request.state.principal.user_id):
+            raise HTTPException(status_code=404, detail="Device not found")
+        return {"ok": True}
+
+    @router.get("/gateway/focus", response_model=GatewayFocusResponse)
+    def gateway_focus():
+        # Session the web and iOS clients should attach to first; replaces the old /gateway-token session field.
+        session_id = sessions._focused_attachable_session(config.settings.focused_session_file, None)
+        if session_id is None:
+            session_id = sessions._latest_attachable_session(None)
+        return JSONResponse(content={"session_id": session_id}, headers={"Cache-Control": "no-store"})
 
     router.include_router(attachments.router)
     router.include_router(brain.router)
     router.include_router(graphs.router)
     router.include_router(goals.router)
+    router.include_router(gateway_proxy.router)
     router.include_router(push.router)
 
     app.include_router(router)

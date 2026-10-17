@@ -1,4 +1,5 @@
 import { api, mocksEnabled, type GraphName, type GraphResponse } from "@/lib/api";
+import { redirectToLogin } from "@/lib/auth-redirect";
 
 export interface GraphJob {
   id: string;
@@ -12,10 +13,12 @@ export interface GraphJob {
 
 async function graphRequest<T>(path: string, init: RequestInit): Promise<T> {
   const response = await fetch(`/api/v2/graphs/${path}`, {
+    credentials: "same-origin",
     ...init,
     headers: { Accept: "application/json" },
   });
   if (!response.ok) {
+    if (response.status === 401) redirectToLogin();
     let detail = "";
     try {
       const body = await response.json() as { detail?: unknown };

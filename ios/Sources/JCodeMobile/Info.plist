@@ -29,20 +29,6 @@
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
-    <key>CFBundleURLTypes</key>
-    <array>
-        <dict>
-            <key>CFBundleURLName</key>
-            <string>com.jcode.mobile.pair</string>
-            <key>CFBundleURLSchemes</key>
-            <array>
-                <string>jcode</string>
-                <string>jcode-cloud</string>
-            </array>
-        </dict>
-    </array>
-    <key>NSCameraUsageDescription</key>
-    <string>Scan the QR code shown by `jcode pair` to connect to your server.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>

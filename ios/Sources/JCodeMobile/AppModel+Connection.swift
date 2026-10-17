@@ -3,43 +3,7 @@ import JCodeKit
 
 @MainActor
 extension AppModel {
-    func pair(gateway: Gateway, code: String, deviceName: String) async throws {
-        let host = gateway.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        try validateGatewayHost(host)
-        guard gateway.port > 0, gateway.cloudPort > 0 else { throw AppModelError.invalidPort }
-        let validatedGateway = Gateway(host: host, port: gateway.port, cloudPort: gateway.cloudPort)
-        let response = try await PairingClient().pair(
-            gateway: validatedGateway,
-            code: code,
-            deviceID: deviceID(),
-            deviceName: deviceName
-        )
-        let credential = ServerCredential(
-            host: host,
-            port: validatedGateway.port,
-            cloudPort: validatedGateway.cloudPort,
-            token: response.token,
-            serverName: response.serverName,
-            serverVersion: response.serverVersion
-        )
-        store.save(credential)
-        servers = store.loadAll()
-        activeServer = credential
-        connect(to: credential)
-        await bootstrapFromBackend()
-    }
-
-    func removeServer(_ credential: ServerCredential) {
-        Task { await unregisterPush(from: credential) }
-        store.remove(id: credential.id)
-        servers = store.loadAll()
-        if activeServer?.id == credential.id {
-            disconnect()
-            activeServer = servers.last
-        }
-    }
-
-    /// User-initiated connect (open or select a session, pair, new session).
+    /// User-initiated connect (open or select a session, new session).
     /// It takes the session over from another device ("last device wins").
     func connect(
         to credential: ServerCredential,
@@ -69,7 +33,7 @@ extension AppModel {
             guard sendAfterTakeover else { return }
             sendAfterTakeover = false
             sendDraft()
-        case .elsewhere, .failed, .disconnected:
+        case .elsewhere, .failed, .disconnected, .unauthorized:
             sendAfterTakeover = false
         case .connecting, .reconnecting:
             break
@@ -119,6 +83,11 @@ extension AppModel {
                 resumeSessionID: sessionID, workingDir: workingDir, takeover: takeover)
             for await output in stream {
                 guard let self else { return }
+                // The API rejected the bearer token: forget it and ask for a sign-in.
+                if case .phase(.unauthorized) = output {
+                    self.signOutLocally(notice: CloudAPIError.unauthorized.localizedDescription)
+                    return
+                }
                 let wasProcessing = self.session.isProcessing
                 self.session = SessionReducer.reduce(self.session, output)
                 self.resolveDeferredSend()
@@ -155,14 +124,6 @@ extension AppModel {
         Task {
             try? await connection.send(build)
         }
-    }
-
-    func deviceID() -> String {
-        let key = "jcode.device.id"
-        if let existing = UserDefaults.standard.string(forKey: key) { return existing }
-        let fresh = UUID().uuidString
-        UserDefaults.standard.set(fresh, forKey: key)
-        return fresh
     }
 
     func validateGatewayHost(_ host: String) throws {
