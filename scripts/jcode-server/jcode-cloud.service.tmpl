@@ -1,0 +1,18 @@
+[Unit]
+Description=jcode cloud control plane (Next.js)
+After=network-online.target jcode-api-beta.service
+Wants=network-online.target jcode-api-beta.service
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@REPO@/web
+Environment=HOME=@HOME@
+Environment=PORT=8080
+Environment=NODE_OPTIONS=--max-old-space-size=1024
+ExecStart=/usr/bin/env npx next start -p 8080
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

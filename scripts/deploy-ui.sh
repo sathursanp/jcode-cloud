@@ -44,6 +44,25 @@ fi
 
 (
   cd "$ROOT/web"
+  # Reinstall only when node_modules is missing or a package npm installs on this
+  # platform is absent or at another version than package-lock.json. Comparing
+  # content instead of mtimes avoids reinstalling a tree that is already current.
+  if ! node -e '
+    const fs = require("fs");
+    const packages = (file) => JSON.parse(fs.readFileSync(file, "utf8")).packages;
+    let lock, installed;
+    try { lock = packages("package-lock.json"); installed = packages("node_modules/.package-lock.json"); }
+    catch { process.exit(1); }
+    for (const [key, entry] of Object.entries(lock)) {
+      if (!key.startsWith("node_modules/") || entry.link) continue;
+      const have = installed[key];
+      if (have ? have.version === entry.version : (entry.optional || entry.os || entry.cpu)) continue;
+      process.exit(1);
+    }
+  '; then
+    printf 'Installing web dependencies with npm ci...\n'
+    npm ci
+  fi
   npx tsc --noEmit
   npm run lint
 )

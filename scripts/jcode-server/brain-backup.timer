@@ -1,0 +1,7 @@
+[Unit]
+Description=Nightly Brain backup push
+[Timer]
+OnCalendar=*-*-* 04:30:00 America/Toronto
+Persistent=true
+[Install]
+WantedBy=timers.target

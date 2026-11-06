@@ -1,0 +1,18 @@
+[Unit]
+Description=jcode cloud API beta (FastAPI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@REPO@/api
+Environment=HOME=@HOME@
+Environment=JCODE_RUNTIME_DIR=@HOME@/.jcode/run
+Environment=JCODE_GRAPHS_DIR=@HOME@/.jcode/graphs
+ExecStart=@REPO@/api/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8081
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

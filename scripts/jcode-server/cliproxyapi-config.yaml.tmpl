@@ -1,0 +1,23 @@
+host: 127.0.0.1
+port: 8317
+auth-dir: @HOME@/.local/share/cliproxyapi-antigravity/auth
+api-keys:
+- "@CLIPROXY_API_KEY@"
+request-retry: 0
+quota-exceeded:
+  switch-project: false
+  switch-preview-model: false
+  antigravity-credits: false
+proxy-url: ''
+logging-to-file: false
+usage-statistics-enabled: false
+discovery:
+  enabled: false
+remote-management:
+  allow-remote: false
+  secret-key: "@CLIPROXY_MGMT_SECRET@"
+  disable-control-panel: true
+pprof:
+  enable: false
+plugins:
+  enabled: false

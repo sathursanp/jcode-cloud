@@ -1,0 +1,14 @@
+# /etc/systemd/system/jcode-update.service
+[Unit]
+Description=Update jcode from the stable release channel
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Run as the user directly: under `su -` jcode update exited at once without checking or logging.
+User=@USER@
+Environment=HOME=@HOME@
+ExecStart=@HOME@/.local/bin/jcode update
+# Record the version that is installed after the run.
+ExecStartPost=@HOME@/.local/bin/jcode version

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Nightly Brain backup (brain-backup.service): commit anything left uncommitted, then push to
+# the private GitHub repo. Files written outside the /brain UI (agents, scripts) are never
+# committed by the UI, so without this step the push has nothing new to send.
+set -euo pipefail
+
+BRAIN="${BRAIN_DIR:-$HOME/brain}"
+cd "$BRAIN"
+
+# Same lock the brain API holds while it writes and commits (api/brain.py), so a save in
+# progress is never half-committed.
+exec 9>>.brain-write.lock
+flock -x 9
+
+git add -A
+if git diff --cached --quiet; then
+  printf 'Nothing to commit.\n'
+else
+  printf 'Committing %d changed path(s):\n' "$(git diff --cached --name-only | wc -l)"
+  git diff --cached --name-status | sed 's/^/  /'
+  git commit -q -m "backup: auto-commit $(TZ=America/Toronto date '+%Y-%m-%d %H:%M %Z')"
+fi
+
+flock -u 9
+git push origin HEAD:main

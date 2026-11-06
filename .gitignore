@@ -34,3 +34,4 @@ ios/DerivedData/
 
 # Local auth database from the README quick start
 .dev-auth.sqlite3
+.shots-*

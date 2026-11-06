@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Boot-time loader for jcode (installed to /usr/local/sbin by scripts/bootstrap-jcode.sh).
+# Fetches the provider keys and the Tailscale auth key from AWS SSM, writes the protected
+# env files, and joins the tailnet. It does NOT write ~/.jcode/config.toml: bootstrap owns it.
+set -euo pipefail
+
+# Overridable through /etc/jcode/bootstrap.env (systemd EnvironmentFile) or the environment.
+REGION="${JCODE_SSM_REGION:-us-east-1}"
+SSM_PREFIX="${JCODE_SSM_PREFIX:-/jcode}"
+TS_HOSTNAME="${JCODE_TS_HOSTNAME:-jcode-cloud}"
+JUSER="${JCODE_USER:-ubuntu}"
+
+JHOME="$(getent passwd "$JUSER" | cut -d: -f6)"
+[ -n "$JHOME" ] || { echo "jcode-load-env: user $JUSER does not exist" >&2; exit 1; }
+JGROUP="$(id -gn "$JUSER")"
+
+install -d -o root -g "$JGROUP" -m 750 /etc/jcode
+install -d -o "$JUSER" -g "$JGROUP" -m 700 "$JHOME/.jcode"
+install -d -o "$JUSER" -g "$JGROUP" -m 700 "$JHOME/.jcode/run"
+command -v aws >/dev/null 2>&1 || { echo "jcode-load-env: aws CLI not found" >&2; exit 1; }
+umask 077
+
+# 750 root:<group> matters: the user must be able to traverse this directory
+# to read the 0640 env file. A 700 root:root dir makes the file unreadable
+# to the jcode user even though the file's own mode is fine.
+
+# Fetch secrets only into shell variables or protected files. Do not echo them.
+ssm() {
+  aws ssm get-parameter --region "$REGION" --name "$SSM_PREFIX/$1" --with-decryption \
+    --query 'Parameter.Value' --output text
+}
+deepseek_key="$(ssm deepseek_api_key)"
+zai_key="$(ssm zai_api_key)"
+tailscale_key="$(ssm tailscale_authkey)"
+
+env_file="$(mktemp /etc/jcode/env.XXXXXX)"
+trap 'rm -f "$env_file"' EXIT
+
+{
+  printf 'DEEPSEEK_API_KEY='
+  printf '%q' "$deepseek_key"
+  printf '\nZHIPU_API_KEY='
+  printf '%q' "$zai_key"
+  printf '\nJCODE_RUNTIME_DIR=%s/.jcode/run\n' "$JHOME"
+} > "$env_file"
+chown root:"$JGROUP" "$env_file"
+chmod 640 "$env_file"
+mv -f "$env_file" /etc/jcode/env
+
+# jcode's own credential files. Shell profile files are only read by
+# interactive shells, so anything launched non-interactively (systemd,
+# cron, `ssh host cmd`) would otherwise start without provider keys.
+# jcode reads these two paths natively for every launch context.
+install -d -o "$JUSER" -g "$JGROUP" -m 700 "$JHOME/.config/jcode"
+printf 'DEEPSEEK_API_KEY=%s\n' "$deepseek_key" > "$JHOME/.config/jcode/deepseek.env"
+# Z.AI's catalog entry reads ZHIPU_API_KEY from zai.env, not ZAI_API_KEY.
+printf 'ZHIPU_API_KEY=%s\n' "$zai_key" > "$JHOME/.config/jcode/zai.env"
+chown "$JUSER:$JGROUP" "$JHOME/.config/jcode/deepseek.env" "$JHOME/.config/jcode/zai.env"
+chmod 600 "$JHOME/.config/jcode/deepseek.env" "$JHOME/.config/jcode/zai.env"
+
+# Header files for the Z.AI MCP servers in ~/.jcode/mcp-optional.json (mcp-remote --header-file).
+# Each holds one line, "Authorization: Bearer <key>". Rewritten on every boot, like the env files.
+install -d -o "$JUSER" -g "$JGROUP" -m 700 "$JHOME/.jcode/zai"
+for header_name in search-headers reader-headers; do
+  header_tmp="$(mktemp "$JHOME/.jcode/zai/.$header_name.XXXXXX")"
+  printf 'Authorization: Bearer %s\n' "$zai_key" > "$header_tmp"
+  chown "$JUSER:$JGROUP" "$header_tmp"
+  chmod 600 "$header_tmp"
+  mv -f "$header_tmp" "$JHOME/.jcode/zai/$header_name"
+done
+unset header_name header_tmp
+
+# --ssh enables Tailscale SSH, replacing public SSH access.
+tailscale up --authkey="$tailscale_key" --hostname="$TS_HOSTNAME" --ssh
+
+unset deepseek_key zai_key tailscale_key
+trap - EXIT

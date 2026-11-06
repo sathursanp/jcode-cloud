@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Control the local jcode Discord handoff bridge."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+DEFAULT_PORT = "8090"
+DEFAULT_LABEL = "jcode"
+REQUEST_TIMEOUT = 5
+
+
+class HandoffError(Exception):
+    """A user-facing handoff error."""
+
+
+def bridge_url(path):
+    port = os.environ.get("JCODE_HANDOFF_PORT", DEFAULT_PORT)
+    try:
+        if not 1 <= int(port) <= 65535:
+            raise ValueError
+    except ValueError:
+        raise HandoffError(f"invalid JCODE_HANDOFF_PORT: {port!r}")
+    return f"http://127.0.0.1:{port}{path}"
+
+
+def request(path, method="GET", payload=None):
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    headers = {"Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    url = bridge_url(path)
+    try:
+        with urlopen(Request(url, data=data, headers=headers, method=method), timeout=REQUEST_TIMEOUT) as response:
+            body = response.read().decode("utf-8")
+    except HTTPError as error:
+        detail = error.read().decode("utf-8", "replace").strip()
+        suffix = f": {detail}" if detail else ""
+        raise HandoffError(f"handoff bridge returned HTTP {error.code}{suffix}")
+    except (OSError, TimeoutError, URLError) as error:
+        raise HandoffError(
+            f"cannot reach handoff bridge at {url} ({error}); is the jcode-handoff service running?"
+        )
+    try:
+        return json.loads(body)
+    except json.JSONDecodeError as error:
+        raise HandoffError(f"handoff bridge returned invalid JSON: {error}")
+
+
+def session_id(value):
+    if value:
+        value = value.strip()
+    if value:
+        return value
+
+    value = os.environ.get("JCODE_SESSION_ID", "").strip()
+    if value:
+        return value
+
+    path = Path.home() / ".jcode" / "last_focused_client_session"
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError as error:
+        raise HandoffError(
+            f"cannot resolve active session: {path} is missing or unreadable ({error}); "
+            "pass --session ID or set JCODE_SESSION_ID"
+        )
+    if not value:
+        raise HandoffError(
+            f"cannot resolve active session: {path} is empty; "
+            "pass --session ID or set JCODE_SESSION_ID"
+        )
+    return value
+
+
+def print_start(args):
+    current = session_id(args.session)
+    label = (args.label or DEFAULT_LABEL).strip() or DEFAULT_LABEL
+    result = request("/handoff/start", "POST", {"session_id": current, "label": label})
+    url = result.get("thread_url")
+    if not url:
+        raise HandoffError("handoff bridge response did not include thread_url")
+    state = "already active" if result.get("already") else "started"
+    print(f"Discord handoff {state}")
+    print(f"Thread URL: {url}")
+    print(f"Session: {current}")
+    print("Replies in this thread now reach the session.")
+
+
+def print_stop(args):
+    current = session_id(args.session)
+    result = request("/handoff/stop", "POST", {"session_id": current})
+    if result.get("stopped"):
+        print(f"Stopped Discord handoff for session {current}.")
+    else:
+        print(f"No active Discord handoff for session {current}.")
+
+
+def print_status(_args):
+    result = request("/handoff/status")
+    connected = "connected" if result.get("gateway_connected") else "not connected"
+    active = result.get("active") or {}
+    print(f"Discord gateway: {connected}")
+    print(f"Active handoffs: {len(active)}")
+    if not active:
+        print("  none")
+        return
+    for current, handoff in active.items():
+        handoff = handoff or {}
+        print(f"  - {current}: {handoff.get('label', 'jcode')}")
+        print(f"    thread: {handoff.get('thread_name', '(unnamed)')}")
+        print(f"    URL: {handoff.get('thread_url', '(none)')}")
+
+
+def parser():
+    result = argparse.ArgumentParser(prog="handoff-discord", description="Hand a jcode session off to Discord.")
+    result.add_argument("--session", help="session id (otherwise JCODE_SESSION_ID or the focused-session file)")
+    commands = result.add_subparsers(dest="command", required=True)
+
+    start = commands.add_parser("start", help="start or reuse a Discord thread")
+    start.add_argument("label", nargs="?", help="thread label (default: jcode)")
+    start.add_argument("--session", dest="session", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    start.set_defaults(run=print_start)
+
+    stop = commands.add_parser("stop", help="stop the active Discord handoff")
+    stop.add_argument("--session", dest="session", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    stop.set_defaults(run=print_stop)
+
+    status = commands.add_parser("status", help="show Discord handoff status")
+    status.set_defaults(run=print_status)
+    return result
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        args.run(args)
+    except HandoffError as error:
+        print(f"handoff-discord: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
